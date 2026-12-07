@@ -43,7 +43,12 @@ impl TableName {
 
     /// The name, quoted for the driver, with its schema when it has one.
     pub(crate) fn quoted(&self, driver: Driver) -> String {
-        self.in_schema(driver, &self.name)
+        let prefix = table_prefix();
+        // 마이그레이션 기록 테이블은 프레임워크가 SQL 을 직접 쓰므로 접두사를 붙이지 않는다.
+        if prefix.is_empty() || self.name == "migrations" {
+            return self.in_schema(driver, &self.name);
+        }
+        self.in_schema(driver, &format!("{prefix}{}", self.name))
     }
 
     /// Another name in the table's schema, such as one of its indexes, quoted for the driver.
@@ -110,4 +115,15 @@ mod tests {
         assert!(!is_identifier_path("cache\"; DROP TABLE users; --"));
         assert!(!is_identifier_path("app."));
     }
+}
+
+static TABLE_PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Sets a prefix written before every table name. Experimental.
+pub fn set_table_prefix(prefix: impl Into<String>) {
+    let _ = TABLE_PREFIX.set(prefix.into());
+}
+
+pub(crate) fn table_prefix() -> &'static str {
+    TABLE_PREFIX.get_or_init(|| std::env::var("DB_PREFIX").unwrap_or_default())
 }

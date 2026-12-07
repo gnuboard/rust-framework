@@ -345,6 +345,9 @@ impl Compiler<'_> {
                 if let Some(alias) = alias {
                     self.sql.push_str(" as ");
                     self.identifier(alias);
+                } else if !crate::db::identifier::table_prefix().is_empty() {
+                    self.sql.push_str(" as ");
+                    self.identifier(&name.name);
                 }
             }
             SourceKind::Subquery { query, alias } => {
@@ -1448,6 +1451,9 @@ impl Compiler<'_> {
         if let Some(table_alias) = table_alias.as_ref().filter(|_| alias) {
             self.sql.push_str(" as ");
             self.identifier(table_alias);
+        } else if alias && !crate::db::identifier::table_prefix().is_empty() {
+            self.sql.push_str(" as ");
+            self.identifier(&name.name);
         }
 
         Ok(())
