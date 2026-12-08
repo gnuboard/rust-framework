@@ -1411,11 +1411,19 @@ impl Compiler<'_> {
         single_table("delete", query)?;
         self.sql.push_str("delete ");
         // MySQL deletes from an aliased table only when the alias names the target...
+        // ...and a prefixed table is always aliased by its unprefixed name, so columns qualified
+        // with that name still resolve. MariaDB before 11.6 and MySQL before 8.0.16 reject
+        // `delete from t as a`, while every version takes `delete a from t as a`.
         if matches!(self.driver, Driver::MySql | Driver::MariaDb)
-            && let SourceKind::Table { alias: Some(alias), .. } = &query.from.0
+            && let SourceKind::Table { name, alias } = &query.from.0
         {
-            self.identifier(alias);
-            self.sql.push(' ');
+            if let Some(alias) = alias {
+                self.identifier(alias);
+                self.sql.push(' ');
+            } else if !crate::db::identifier::table_prefix().is_empty() {
+                self.identifier(&name.name);
+                self.sql.push(' ');
+            }
         }
         self.sql.push_str("from ");
         self.table("delete", &query.from, true)?;
