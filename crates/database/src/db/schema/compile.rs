@@ -486,7 +486,7 @@ impl Ddl {
     fn add_index(&mut self, blueprint: &Blueprint, index: &IndexDefinition) -> Result<()> {
         let name = match &index.name {
             Some(name) => name.clone(),
-            None => index_name(&blueprint.table.to_string(), &index.columns, index.kind.suffix()),
+            None => index_name(&blueprint.table.for_constraint_names(), &index.columns, index.kind.suffix()),
         };
         let table = self.table(&blueprint.table);
         let quoted = self.quote(&name);
@@ -581,7 +581,7 @@ impl Ddl {
     fn foreign(&self, blueprint: &Blueprint, foreign: &ForeignKeyDefinition) -> String {
         let name = match &foreign.name {
             Some(name) => name.clone(),
-            None => index_name(&blueprint.table.to_string(), &foreign.columns, "foreign"),
+            None => index_name(&blueprint.table.for_constraint_names(), &foreign.columns, "foreign"),
         };
         let mut sql = format!(
             "constraint {} foreign key ({}) references {} ({})",

@@ -41,14 +41,29 @@ impl TableName {
         self.schema.as_deref().unwrap_or("main")
     }
 
-    /// The name, quoted for the driver, with its schema when it has one.
-    pub(crate) fn quoted(&self, driver: Driver) -> String {
+    /// The name the table has in the database: the table prefix, then the name.
+    pub(crate) fn prefixed(&self) -> String {
         let prefix = table_prefix();
         // 마이그레이션 기록 테이블은 프레임워크가 SQL 을 직접 쓰므로 접두사를 붙이지 않는다.
         if prefix.is_empty() || self.name == "migrations" {
-            return self.in_schema(driver, &self.name);
+            return self.name.clone();
         }
-        self.in_schema(driver, &format!("{prefix}{}", self.name))
+        format!("{prefix}{}", self.name)
+    }
+
+    /// The name that conventional index and constraint names start with: the schema when it has
+    /// one, then the prefixed name. The prefix keeps constraint names unique when two installations
+    /// share a database.
+    pub(crate) fn for_constraint_names(&self) -> String {
+        match &self.schema {
+            Some(schema) => format!("{schema}.{}", self.prefixed()),
+            None => self.prefixed(),
+        }
+    }
+
+    /// The name, quoted for the driver, with its schema when it has one.
+    pub(crate) fn quoted(&self, driver: Driver) -> String {
+        self.in_schema(driver, &self.prefixed())
     }
 
     /// Another name in the table's schema, such as one of its indexes, quoted for the driver.
