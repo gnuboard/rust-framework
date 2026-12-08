@@ -139,6 +139,15 @@ pub fn set_table_prefix(prefix: impl Into<String>) {
     let _ = TABLE_PREFIX.set(prefix.into());
 }
 
+/// The name `table` has in the database: the table prefix, then the name, after the schema when
+/// the name is qualified. For SQL that the framework writes itself, such as the database
+/// assertions of a test.
+#[doc(hidden)]
+#[must_use]
+pub fn prefixed_table(table: &str) -> String {
+    TableName::parse(table).for_constraint_names()
+}
+
 pub(crate) fn table_prefix() -> &'static str {
     TABLE_PREFIX.get_or_init(|| std::env::var("DB_PREFIX").unwrap_or_default())
 }

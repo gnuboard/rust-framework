@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::Application;
 use crate::db::AssertSqlSafe;
-use crate::db::identifier::{is_identifier_path, quote};
+use crate::db::identifier::{is_identifier_path, prefixed_table, quote};
 use crate::db::{Connection, DatabaseManager, Driver};
 use crate::model::Model;
 use crate::numeric::Decimal;
@@ -305,7 +305,8 @@ impl DatabaseAssertion {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let sql = format!("SELECT {selected} FROM {}", quote(driver, &self.table));
+        // 접두사: 행 수를 세는 쪽은 질의 빌더가 붙인다. 직접 쓰는 이 SQL 에도 같은 이름을 쓴다.
+        let sql = format!("SELECT {selected} FROM {}", quote(driver, &prefixed_table(&self.table)));
 
         let found = connection
             .query(AssertSqlSafe(sql))
