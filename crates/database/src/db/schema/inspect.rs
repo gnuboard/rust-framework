@@ -157,7 +157,7 @@ impl<'a> Schema<'a> {
                             .into(),
                     )
                     .bind(table.schema.clone())
-                    .bind(table.name.clone()),
+                    .bind(table.prefixed()),
                 Driver::Sqlite => {
                     let master = format!("{}.sqlite_master", quote(driver, table.sqlite_schema()));
                     on.query(format!(
@@ -337,7 +337,7 @@ impl<'a> Schema<'a> {
                             .into(),
                     )
                     .bind(table.schema.clone())
-                    .bind(table.name.clone()),
+                    .bind(table.prefixed()),
                 // SQLite numbers a table's foreign keys from the last one declared...
                 Driver::Sqlite => on
                     .query(
@@ -508,7 +508,7 @@ impl<'a> Schema<'a> {
                             .into(),
                     )
                     .bind(table.schema.clone())
-                    .bind(table.name.clone())
+                    .bind(table.prefixed())
                 }
                 Driver::Sqlite => {
                     let master = format!("{}.sqlite_master", quote(driver, table.sqlite_schema()));
@@ -588,7 +588,7 @@ async fn indexes(
                     .into(),
             )
             .bind(table.schema.clone())
-            .bind(table.name.clone())
+            .bind(table.prefixed())
         }
         Driver::Sqlite => {
             on.query(
