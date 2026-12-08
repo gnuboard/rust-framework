@@ -2440,6 +2440,8 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "inertia-laravel-rust",
  "inventory",
  "jiff 1.0.0",
