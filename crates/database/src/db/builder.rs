@@ -235,6 +235,41 @@ pub(crate) struct Select {
     pub(crate) limit: Option<u64>,
     pub(crate) offset: Option<u64>,
     pub(crate) lock: Option<Lock>,
+    /// The soft-delete scope of a query of a model declared with `#[model(soft_deletes)]`. The
+    /// compiler adds its condition to the `where` clause, so every statement that reads the
+    /// select, such as a subquery or an aggregate, keeps it.
+    pub(crate) soft_deletes: Option<SoftDeleteScope>,
+}
+
+/// Which rows of a soft-deleting model's table a query matches, by the table's `deleted_at`
+/// column.
+#[derive(Clone, Debug)]
+pub(crate) struct SoftDeleteScope {
+    /// The `deleted_at` column, qualified with the model's table.
+    pub(crate) column: Expr,
+    pub(crate) rows: Trashed,
+}
+
+/// The rows that a [`SoftDeleteScope`] keeps.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Trashed {
+    /// Only the rows that aren't soft deleted, which is what a model query matches by default.
+    Without,
+    /// Every row.
+    With,
+    /// Only the soft-deleted rows.
+    Only,
+}
+
+impl SoftDeleteScope {
+    /// The condition the scope adds to a `where` clause, or `None` when it keeps every row.
+    pub(crate) fn condition(&self) -> Option<Condition> {
+        match self.rows {
+            Trashed::Without => Some(self.column.clone().is_null()),
+            Trashed::With => None,
+            Trashed::Only => Some(self.column.clone().is_not_null()),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -283,6 +318,12 @@ impl Select {
             && self.filter.is_empty()
             && self.group_by.is_empty()
             && self.having.is_empty()
+            && self.soft_delete_condition().is_none()
+    }
+
+    /// The condition of the query's soft-delete scope, if it has one that leaves rows out.
+    pub(crate) fn soft_delete_condition(&self) -> Option<Condition> {
+        self.soft_deletes.as_ref().and_then(SoftDeleteScope::condition)
     }
 
     fn new(from: Source) -> Self {
@@ -298,6 +339,7 @@ impl Select {
             limit: None,
             offset: None,
             lock: None,
+            soft_deletes: None,
         }
     }
 }
@@ -379,6 +421,15 @@ impl<M> Builder<M> {
         let mut query = self.clone();
         query.select = Select::new(from.into());
         query
+    }
+
+    /// This query matching `rows` of a soft-deleting model's table. A query without a soft-delete
+    /// scope, such as one from [`db::table`](table), comes back unchanged.
+    pub(crate) fn trashed(mut self, rows: Trashed) -> Self {
+        if let Some(scope) = &mut self.select.soft_deletes {
+            scope.rows = rows;
+        }
+        self
     }
 
     /// A query of this query's rows, as a subquery under `alias`, on the same connection.

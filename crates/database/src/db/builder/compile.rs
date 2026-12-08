@@ -254,7 +254,7 @@ impl Compiler<'_> {
                 self.condition(on, Group::Top)?;
             }
         }
-        self.filter(" where ", &query.filter)?;
+        self.where_clause(query)?;
         if !query.group_by.is_empty() {
             self.sql.push_str(" group by ");
             self.list(&query.group_by)?;
@@ -364,6 +364,20 @@ impl Compiler<'_> {
         }
 
         Ok(())
+    }
+
+    /// The `where` clause of a select, an update, or a delete: the query's filter, and the
+    /// condition of its soft-delete scope when a model query has one.
+    fn where_clause(&mut self, query: &Select) -> Result<()> {
+        let Some(scope) = query.soft_delete_condition() else {
+            return self.filter(" where ", &query.filter);
+        };
+        self.sql.push_str(" where ");
+        for condition in &query.filter {
+            self.condition(condition, Group::And)?;
+            self.sql.push_str(" and ");
+        }
+        self.condition(&scope, Group::And)
     }
 
     fn filter(&mut self, keyword: &str, conditions: &[Condition]) -> Result<()> {
@@ -1393,7 +1407,7 @@ impl Compiler<'_> {
         self.table("update", &query.from, true)?;
         self.sql.push_str(" set ");
         self.assignments(values)?;
-        self.filter(" where ", &query.filter)?;
+        self.where_clause(query)?;
         if returning {
             if !matches!(self.driver, Driver::Postgres | Driver::Sqlite) {
                 return Err(crate::error::fail(format!(
@@ -1427,7 +1441,7 @@ impl Compiler<'_> {
         }
         self.sql.push_str("from ");
         self.table("delete", &query.from, true)?;
-        self.filter(" where ", &query.filter)
+        self.where_clause(query)
     }
 
     fn truncate(&mut self, table: &Source) -> Result<()> {

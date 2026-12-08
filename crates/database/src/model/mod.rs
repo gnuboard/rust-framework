@@ -18,6 +18,7 @@ mod morph;
 pub mod query;
 mod queued;
 mod relation;
+mod soft_deletes;
 mod update;
 #[doc(hidden)]
 pub mod write;
@@ -87,6 +88,9 @@ pub use self::relation::{
     Eager, ForeignKey, IntoAggregate, IntoCount, IntoEager, IntoHas, ModelList, Relation, RelationQuery,
 };
 #[doc(hidden)]
+pub use self::soft_deletes::{__force_delete, __restore, __trashed};
+pub use self::soft_deletes::{DeletedAt, SoftDeletes};
+#[doc(hidden)]
 pub use self::update::save;
 #[doc(hidden)]
 pub use self::update::{__update_values, MassUpdateBuilder, UpdateBuilder, Updates};
@@ -114,6 +118,10 @@ pub trait Model:
 
     /// The model's table, key, and columns.
     const META: Meta<Self>;
+
+    /// The model's `deleted_at` column, when `#[model(soft_deletes)]` declares the model, or
+    /// `None` for a model whose `delete` removes its row.
+    const SOFT_DELETES: Option<DeletedAt<Self>> = None;
 
     /// The builder that `create` returns, such as `PostCreate`, which has a setter for each column.
     type Create: From<CreateBuilder<Self>> + Into<CreateBuilder<Self>> + IntoFuture<Output = crate::Result<Self>> + Send;

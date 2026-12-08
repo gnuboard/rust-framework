@@ -18,7 +18,7 @@ use super::aggregate::{AGGREGATE, Aggregate, Function, Numeric, Ordered, Relatio
 use super::join_row::{JoinColumn, JoinItem, JoinRow};
 use super::loaded::Slot;
 use super::morph::{JoinMorphPath, MorphPair, MorphType, Variant, fill_morph};
-use super::query::__query;
+use super::query::{__query, with_trashed};
 use super::write::attributes;
 use super::{
     Column, CreateBuilder, Creates, Entries, InlineColumn, Loader, ManyToMany, Model, ModelKey, Parent, QueryTable,
@@ -2151,7 +2151,10 @@ where
         location: &'static Location<'static>,
     ) -> Result<HashMap<K, Row>> {
         let mut rows = HashMap::new();
-        let mut owners = on_parents(__query::<P>(), parents).retyped::<()>().called_at(location);
+        // The parents may be soft deleted, as models that a `with_trashed` query returned are...
+        let mut owners = on_parents(with_trashed::<P>(), parents)
+            .retyped::<()>()
+            .called_at(location);
         if let Some(value) = self.correlated_aggregate(&related, &owners.on, &through, aggregate, location)? {
             if self.parent_column != P::META.key.name() {
                 owners.select.group_by = vec![self.parent_column()];
@@ -2469,6 +2472,9 @@ where
             self.related_column
         )));
         let query = query.join(source, on).filter(self.condition());
+        // A soft-deleted intermediate row doesn't reach its related rows...
+        let query =
+            query.filter(P::SOFT_DELETES.map(|deleted_at| col(format!("{parent}.{}", deleted_at.name)).is_null()));
         query.filter(morph.as_ref().map(MorphColumn::condition))
     }
 }

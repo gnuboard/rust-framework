@@ -13,18 +13,30 @@ use super::{Column, ComparableTo, InlineColumn, Loader, Model, ModelNotFound, Qu
 use crate::Result;
 use crate::db::{
     Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, MultipleRecordsFound, On,
-    RecordNotFound, Row, Source, col, read,
+    RecordNotFound, Row, SoftDeleteScope, Source, Trashed, col, read,
 };
 use crate::error::ErrorInternals as _;
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
 /// Returns a new query of `M` on the model's connection.
+///
+/// The query of a model declared with `#[model(soft_deletes)]` leaves out the soft-deleted rows.
 #[doc(hidden)]
 pub fn __query<M: Model>() -> Builder<M> {
     let mut query = Builder::new(on::<M>(), Source::from(M::META.table));
     query.timestamps = Timestamps::of::<M>();
     query.model_table = Some(M::META.table);
+    query.select.soft_deletes = M::SOFT_DELETES.map(|deleted_at| SoftDeleteScope {
+        column: Expr::qualified(M::META.table, deleted_at.name),
+        rows: Trashed::Without,
+    });
     query
+}
+
+/// Returns a new query of `M` that also matches the soft-deleted rows, for reads and writes of
+/// rows that the caller already knows.
+pub(crate) fn with_trashed<M: Model>() -> Builder<M> {
+    __query::<M>().trashed(Trashed::With)
 }
 
 /// Returns the connection that queries of `M` run on.
@@ -111,15 +123,16 @@ impl std::hash::Hash for __Connection {
 /// Returns a `db::table` query of `M`'s table, on `M`'s connection and with its timestamps, for
 /// writes of rows that aren't read back as models.
 pub(crate) fn table_of<M: Model>() -> Builder {
-    let mut table = __query::<M>().retyped::<()>();
+    let mut table = with_trashed::<M>().retyped::<()>();
     table.timestamps = Timestamps::of::<M>();
     table
 }
 
 /// Returns a query of `M` on the connection that `model` was read from, for the model's own writes
-/// and reloads.
+/// and reloads. It also matches a soft-deleted row, so a soft-deleted model still writes and
+/// reloads.
 pub fn query_of<M: Model>(model: &M) -> Builder<M> {
-    let mut query = __query::<M>();
+    let mut query = with_trashed::<M>();
     if let Some(name) = &model.__connection().0 {
         query.on = On::Named(name.to_string());
     }

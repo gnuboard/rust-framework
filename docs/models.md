@@ -36,6 +36,7 @@
     - [Updating many rows](#updating-many-rows)
     - [Reloading from the database](#reloading-from-the-database)
 - [Deleting models](#deleting-models)
+    - [Soft deleting](#soft-deleting)
 - [Serializing models](#serializing-models)
 - [Hooks](#hooks)
 - [Events](#events)
@@ -1459,6 +1460,66 @@ let drafts = Post::query()
 update!(drafts { published_at: laravel::now() }).await?;
 ```
 
+<a name="soft-deleting"></a>
+### Soft deleting
+
+A soft-deleted model keeps its row: deleting it only records the time in a `deleted_at` column, and the model's queries leave those rows out. Add `soft_deletes` to `#[model(..)]` and declare a `deleted_at: Option<Timestamp>` field, which matches the column that [`table.soft_deletes()`](schema.md#column-types) creates. The option is a compile error without that field:
+
+```rust
+#[model(soft_deletes)]
+pub struct Post {
+    pub id: i64,
+    pub title: String,
+    pub updated_at: Timestamp,
+    pub deleted_at: Option<Timestamp>,
+}
+```
+
+`Post::query()` and everything built on it, such as `all`, `find`, `count`, `paginate`, and [route model binding](#route-model-binding), now match only the rows whose `deleted_at` is NULL. The condition names the model's own table, so it stays correct in a join, and [`db::table`](queries.md) queries never get it. Call `with_trashed` anywhere in a query to include the soft-deleted rows, `only_trashed` to match only them, and `without_trashed` to return to the default:
+
+```rust
+let posts = Post::all().await?;
+let every_post = Post::query().with_trashed().order_by(Post::id).get().await?;
+let trash = Post::query().only_trashed().filter(Post::user_id.eq(user.id)).get().await?;
+```
+
+On a soft-deleting model, `delete`, `delete_quietly`, and `destroy` set `deleted_at` to the current time, along with `updated_at` when the model has it. They still run the `deleting` hook and dispatch `Deleted`. `trashed` reports whether a model is soft deleted, `restore` clears `deleted_at`, and `force_delete` removes the row:
+
+```rust
+post.delete().await?;
+
+let mut post = Post::query().with_trashed().find_or_fail(id).await?;
+
+if post.trashed() {
+    post.restore().await?;
+}
+
+post.force_delete().await?;
+```
+
+`restore` is an update of the model, so it runs the `updating` hook and dispatches `Updated`. `force_delete` runs the `deleting` hook and dispatches `Deleted`. A soft-deleted model that you loaded with `with_trashed` still updates, reloads with `fresh` and `refresh`, and [replicates](#replicating-models) into a row that isn't deleted.
+
+The bulk writes of a query follow the same rows as its reads. `delete` soft deletes the matching rows, `update` and the other [bulk updates](#updating-many-rows) change only the rows that aren't soft deleted unless you call `with_trashed`, and `force_delete` removes the rows the query matches. `restore` clears `deleted_at` on the matching soft-deleted rows, without needing `with_trashed`:
+
+```rust
+let trashed = Post::query().filter(Post::votes.eq(0)).delete().await?;
+let restored = Post::query().filter(Post::user_id.eq(user.id)).restore().await?;
+let purged = Post::query().only_trashed().force_delete().await?;
+```
+
+[Relationships](model-relationships.md) to a soft-deleting model leave out its soft-deleted rows everywhere: in the relationship's query, in `with` and `load`, and in `has`, `with_count`, and the other existence and aggregate methods. A `#[has_many_through]` or `#[has_one_through]` relationship also skips soft-deleted intermediate rows, and a `#[belongs_to_many]` relationship keeps the join rows of a soft-deleted model. Include the soft-deleted rows through the relationship's query:
+
+```rust
+let posts = user.posts().with_trashed().get().await?;
+
+let users = User::query()
+    .with(User::posts.query(|posts| posts.with_trashed()))
+    .get()
+    .await?;
+```
+
+Because a `#[belongs_to]` or `#[morph_to]` relationship doesn't find a soft-deleted parent, declare it as `BelongsTo<Option<User>>` or `MorphTo<Option<Commentable>>` when the parent soft deletes, even when the foreign key column isn't an `Option`. A relationship declared `BelongsTo<User>` fails to load when its parent is soft deleted.
+
 <a name="serializing-models"></a>
 ## Serializing models
 
@@ -1657,7 +1718,9 @@ Hooks and events run only for writes that operate on model instances. Bulk query
 | `first_or_create` and `update_or_create` | `creating` on insert, `updating` on update | `Created` on insert, `Updated` on update |
 | `update!`, `update`, `increment`, and `decrement` | `updating` | `Updated` |
 | `delete` and `destroy` | `deleting` | `Deleted` for each model |
-| `insert`, `upsert`, `update_values`, and `update!`, `update`, and `delete` on a query | None | None |
+| `force_delete` on a [soft-deleting](#soft-deleting) model | `deleting` | `Deleted` |
+| `restore` on a [soft-deleting](#soft-deleting) model | `updating` | `Updated` |
+| `insert`, `upsert`, `update_values`, and `update!`, `update`, `delete`, `restore`, and `force_delete` on a query | None | None |
 
 <a name="testing"></a>
 ## Testing

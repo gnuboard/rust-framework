@@ -6,12 +6,13 @@
 use std::ops::{Add, Sub};
 use std::panic::Location;
 
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, Either};
 
 use super::lifecycle::{Changes, Draft, Updated, fire};
 use super::loaded::Slot;
 use super::morph::{IntoMorph, MorphField, MorphSlot};
 use super::query::{key_is, query_of};
+use super::soft_deletes::trash_rows;
 use super::write::{Assignments, FillValue, key_of};
 use super::{Column, ColumnsOf, Fill, ForeignKey, Model};
 use crate::Result;
@@ -432,7 +433,7 @@ impl<M: Model> std::fmt::Debug for MassUpdateBuilder<M> {
 /// The subquery reads the keys through a derived table. MySQL can't update a table that a
 /// subquery reads directly, as a self-relation's `has` does, and it rejects a `LIMIT` directly
 /// inside `IN`.
-fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
+pub(super) fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     let select = &query.select;
     let filters_its_table = select.joins.is_empty()
         && !select.filter.iter().any(Condition::has_subquery)
@@ -469,7 +470,7 @@ pub async fn save<M: Model>(
     dispatch_updated(event).await
 }
 
-async fn write_changes<M: Model>(
+pub(super) async fn write_changes<M: Model>(
     model: &mut M,
     key: M::Key,
     before: M,
@@ -521,7 +522,7 @@ async fn write_changes<M: Model>(
     }))
 }
 
-async fn dispatch_updated<M: Model>(event: Option<Updated<M>>) -> Result<()> {
+pub(super) async fn dispatch_updated<M: Model>(event: Option<Updated<M>>) -> Result<()> {
     if let Some(event) = event {
         fire(event).await?;
     }
@@ -613,6 +614,10 @@ impl<M: Model> Builder<M> {
     /// Deletes every row that the query matches, without loading the rows, and returns the number
     /// of deleted rows.
     ///
+    /// For a model declared with `#[model(soft_deletes)]`, the delete sets `deleted_at` on the
+    /// matching rows instead, and `updated_at` when the model has it. Its `force_delete` removes
+    /// the rows.
+    ///
     /// The delete runs no hooks and dispatches no events. When the query joins other tables,
     /// filters with a subquery, orders, limits, or offsets, it deletes the rows whose keys the
     /// query selects, like [`update`](Self::update). Examples include a `#[belongs_to_many]`
@@ -632,7 +637,11 @@ impl<M: Model> Builder<M> {
     /// Returns an error when the query has a `having` or a union, or when the query fails.
     #[track_caller]
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
-        single_table(self.clone().called_at(self.call_site())).delete_rows()
+        let query = single_table(self.clone().called_at(self.call_site()));
+        match M::SOFT_DELETES {
+            Some(deleted_at) => Either::Left(trash_rows(query, deleted_at)),
+            None => Either::Right(query.delete_rows()),
+        }
     }
 
     /// Starts an update that adds `amount` to `column` in every row the query matches, as

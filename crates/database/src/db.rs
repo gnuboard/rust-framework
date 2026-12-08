@@ -57,6 +57,7 @@ pub use self::builder::{
 };
 pub(crate) use self::builder::{ColumnName, ExprKind, On, Requalify, SourceKind, row_number};
 pub(crate) use self::builder::{Creates, Entries, InlineColumn, Loader, Timestamps};
+pub(crate) use self::builder::{SoftDeleteScope, Trashed};
 pub use self::callbacks::{AfterCommitError, after_commit};
 pub use self::connection::Connection;
 pub use self::diagnostics::{

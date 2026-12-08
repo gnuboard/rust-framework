@@ -13,6 +13,7 @@ use super::Entries;
 use super::create::{CreateBuilder, IntoCreate, IntoRow, PASS_PARENTS};
 use super::lifecycle::{Deleted, Draft, fire};
 use super::query::{__query, key_is, query_of, table_of};
+use super::soft_deletes::trash;
 use super::update::Updates;
 use super::{Column, ColumnsOf, Model};
 use crate::Result;
@@ -507,13 +508,21 @@ pub fn __delete<M: Model>(model: M) -> impl Future<Output = Result<()>> + Send {
 
 /// Deletes the model's row after the `deleting` hook, dispatches `Deleted`, and returns the number
 /// of deleted rows.
-async fn delete<M: Model>(model: M, location: &'static Location<'static>) -> Result<u64> {
+///
+/// A model declared with `#[model(soft_deletes)]` keeps its row, which gets the current time in
+/// `deleted_at`, and in `updated_at` when the model has it.
+async fn delete<M: Model>(mut model: M, location: &'static Location<'static>) -> Result<u64> {
     model.deleting().await?;
-    let deleted = query_of(&model)
-        .called_at(location)
-        .filter(key_is::<M>(key_of(&model)))
-        .delete()
-        .await?;
+    let deleted = match M::SOFT_DELETES {
+        Some(deleted_at) => trash(&mut model, deleted_at, location).await?,
+        None => {
+            query_of(&model)
+                .called_at(location)
+                .filter(key_is::<M>(key_of(&model)))
+                .delete()
+                .await?
+        }
+    };
     fire(Deleted { model }).await?;
 
     Ok(deleted)

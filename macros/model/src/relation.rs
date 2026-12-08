@@ -656,13 +656,8 @@ impl Relation {
                         self.related_name
                     ),
                 )),
-                (true, false) => Err(syn::Error::new_spanned(
-                    &self.ty,
-                    format!(
-                        "`{name}` isn't an `Option`, so `{field}` always has a row; declare the field `MorphTo<{}>`",
-                        self.related_name
-                    ),
-                )),
+                // A column that always holds a key may still refer to a soft-deleted row, which the
+                // relation doesn't find, so it may be declared `MorphTo<Option<..>>`.
                 _ => Ok(column),
             }
         };
@@ -1058,12 +1053,8 @@ impl Relation {
                     "`{name}` is an `Option`, so `{field}` can be empty; declare the field `BelongsTo<Option<{related}>>`"
                 ),
             )),
-            (true, false) => Err(syn::Error::new_spanned(
-                &self.ty,
-                format!(
-                    "`{name}` isn't an `Option`, so `{field}` always has a row; declare the field `BelongsTo<{related}>`"
-                ),
-            )),
+            // A column that always holds a key may still refer to a soft-deleted row, which the
+            // relation doesn't find, so it may be declared `BelongsTo<Option<..>>`.
             _ => Ok(foreign),
         }
     }
