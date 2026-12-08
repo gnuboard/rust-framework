@@ -144,7 +144,7 @@ pub(crate) use laravel_http::validation::*;
 pub use laravel_http::validation::{
     Field, FromInput, InputNumber, InputObject, InputValue, IntoRules, InvalidInput, Message, Number, PasswordRule,
     Rule, RuleError, RuleValue, Rules, Sometimes, Valid, ValidRequest, Validate, ValidatesRequest, ValidationError,
-    ValidationRule, regex,
+    ValidationRule, Wording, regex, set_wording,
 };
 
 /// Derives [`Validate`] from `#[validate(..)]` attributes on a named struct's fields.

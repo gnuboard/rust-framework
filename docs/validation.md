@@ -1730,6 +1730,30 @@ pub struct StoreTickets {
 
 The `invalid` message only replaces the message for a value that doesn't fit the field's type. Failures of the rules you declare (`required`, `max_length`, and so on) keep their own messages.
 
+### Wording for every field
+
+To word the built-in messages for the whole application, in another language for example, implement `Wording` and set it once while the application starts. The framework asks it while writing each message, inside the request that failed, so it may answer in that request's language:
+
+```rust
+use laravel::validation::{Wording, set_wording};
+
+struct Korean;
+
+impl Wording for Korean {
+    fn rule(&self, rule: &str) -> Option<String> {
+        (rule == "required").then(|| ":attribute 항목은 필수입니다.".to_owned())
+    }
+
+    fn attribute(&self, path: &str) -> Option<String> {
+        (path == "email").then(|| "이메일".to_owned())
+    }
+}
+
+set_wording(Korean);
+```
+
+`rule` receives the rule's name from the list of [available rules](#available-rules), and `attribute` receives the field's path, such as `user.email`. Returning `None` keeps the English default. A message chained onto a rule and a field's `label` or `invalid` still win over the application's wording.
+
 <a name="custom-rules"></a>
 ## Custom rules
 

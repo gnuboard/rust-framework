@@ -1,5 +1,63 @@
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
 use crate::http::input::InputValue;
 use crate::str::Str;
+
+/// The application's wording for built-in rule messages and field names, such as translations.
+///
+/// The framework asks while it writes each message, inside the request that failed, so an
+/// implementation may answer in that request's language. Returning `None` keeps the English
+/// default. A message set with [`Rule::message`](super::Rule::message) and a field's `label` or
+/// `invalid` still win over this wording.
+///
+/// ```
+/// use laravel::validation::{Wording, set_wording};
+///
+/// struct Korean;
+///
+/// impl Wording for Korean {
+///     fn rule(&self, rule: &str) -> Option<String> {
+///         (rule == "required").then(|| ":attribute 항목은 필수입니다.".to_owned())
+///     }
+///
+///     fn attribute(&self, path: &str) -> Option<String> {
+///         (path == "email").then(|| "이메일".to_owned())
+///     }
+/// }
+///
+/// set_wording(Korean);
+/// ```
+pub trait Wording: Send + Sync + 'static {
+    /// The template for a built-in rule, named as in the rule list, such as `required` or
+    /// `max_length`. It may use the rule's placeholders.
+    fn rule(&self, rule: &str) -> Option<String> {
+        let _ = rule;
+        None
+    }
+
+    /// The name shown for the field at a dotted path, such as `user.email`, when the field has no
+    /// label.
+    fn attribute(&self, path: &str) -> Option<String> {
+        let _ = path;
+        None
+    }
+}
+
+static WORDING: OnceLock<Box<dyn Wording>> = OnceLock::new();
+
+/// Sets the application's [`Wording`]. Call it once while the application starts. Returns `false`
+/// and keeps the first wording when one is already set.
+pub fn set_wording(wording: impl Wording) -> bool {
+    WORDING.set(Box::new(wording)).is_ok()
+}
+
+fn worded(rule: &str) -> Cow<'static, str> {
+    WORDING
+        .get()
+        .and_then(|wording| wording.rule(rule))
+        .map_or_else(|| Cow::Borrowed(default(rule)), Cow::Owned)
+}
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Presentation {
@@ -85,17 +143,20 @@ impl Message {
     /// `invalid` message or the default type message instead of a rule-specific message.
     pub(super) fn render(&self, path: &str, presentation: &Presentation, overridden: Option<&str>) -> String {
         let template = match &self.template {
-            Template::Text(text) => overridden.unwrap_or(text),
-            Template::Rule(rule) if self.from_type => presentation.invalid.as_deref().unwrap_or_else(|| default(rule)),
+            Template::Text(text) => Cow::Borrowed(overridden.unwrap_or(text)),
+            Template::Rule(rule) if self.from_type => presentation
+                .invalid
+                .as_deref()
+                .map_or_else(|| worded(rule), Cow::Borrowed),
             Template::Rule(rule) => overridden
                 .or_else(|| {
                     (*rule == "invalid")
                         .then_some(presentation.invalid.as_deref())
                         .flatten()
                 })
-                .unwrap_or_else(|| default(rule)),
+                .map_or_else(|| worded(rule), Cow::Borrowed),
         };
-        render(template, path, presentation, &self.replacements)
+        render(&template, path, presentation, &self.replacements)
     }
 }
 
@@ -145,6 +206,9 @@ fn render(template: &str, path: &str, presentation: &Presentation, replacements:
 }
 
 pub(super) fn display_name(path: &str) -> String {
+    if let Some(name) = WORDING.get().and_then(|wording| wording.attribute(path)) {
+        return name;
+    }
     if path.split('.').any(|segment| segment.parse::<usize>().is_ok()) {
         path.to_owned()
     } else {

@@ -78,6 +78,10 @@ name = "testing_attribute"
 path = "tests/testing_attribute.rs"
 
 [[test]]
+name = "validation_wording"
+path = "tests/validation_wording.rs"
+
+[[test]]
 name = "feature_names"
 path = "tests/feature_names.rs"
 
