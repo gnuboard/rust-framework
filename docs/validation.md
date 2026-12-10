@@ -1775,7 +1775,7 @@ Application::configure().with_services(|app| {
 })
 ```
 
-`rule` receives the rule's name from the list of [available rules](#available-rules), and `attribute` receives the field's path, such as `user.email`. Returning `None` keeps the English default. A message chained onto a rule and a field's `label` or `invalid` still win over the application's wording.
+`rule` receives the rule's name from the list of [available rules](#rules), and `attribute` receives the field's path, such as `user.email`. Returning `None` keeps the English default. A message chained onto a rule and a field's `label` or `invalid` still win over the application's wording.
 
 To choose a template by the rule's values, such as a singular message for `min_items(1)`, implement `rule_with` instead of `rule`. It receives the values that fill the rule's placeholders, such as `min`, `max`, `value`, or `size`:
 

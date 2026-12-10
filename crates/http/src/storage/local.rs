@@ -398,7 +398,6 @@ fn file_metadata(path: &str, metadata: &cap_std::fs::Metadata) -> Result<Metadat
     })
 }
 
-/// Treats a file or directory that's already gone as removed.
 /// Creates a directory and its missing parents, with `mode` on Unix when it's set.
 fn create_directories(dir: &Dir, path: &Path, mode: Option<u32>) -> io::Result<()> {
     let Some(mode) = mode else {
@@ -416,6 +415,7 @@ fn create_directories(dir: &Dir, path: &Path, mode: Option<u32>) -> io::Result<(
     }
 }
 
+/// Treats a file or directory that's already gone as removed.
 fn ignore_missing(result: io::Result<()>) -> Result<()> {
     match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

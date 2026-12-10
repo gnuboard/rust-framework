@@ -149,6 +149,9 @@ cache.add_store("file", FileStore::default());
 
 Writes lock the value's file, so processes on the same server, or servers that share the directory, share the store's values, counters, and [atomic locks](#atomic-locks). Locks are files in the `locks` directory inside the store's directory, or in the directory you give to `lock_path`. Flushing the store deletes every value and leaves that directory alone. To give the files a mode other than your process's default, such as for a directory that several users share, chain `.permission(0o664)`.
 
+<a name="failing-over"></a>
+### Failing over
+
 
 If your primary cache store becomes unavailable, requests that read or write the cache will fail unless you configure failover. A `failover` store tries a list of stores in order, falling back to the next store whenever an operation fails. The built-in `failover` store tries `database` first, then `memory`:
 
