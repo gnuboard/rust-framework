@@ -27,6 +27,20 @@ async fn now_is_utc_even_with_a_legacy_timezone_setting_and_zoned_time_travel() 
 }
 
 #[tokio::test]
+async fn now_or_system_follows_the_application_and_works_outside_it() {
+    let app = app();
+    let midnight = civil::date(2026, 10, 5).at(0, 0, 0, 0).in_tz("UTC").unwrap();
+    app.travel_to(&midnight);
+
+    let inside = app.scope(async || laravel::now_or_system()).await;
+    assert_eq!(inside.timestamp(), midnight.timestamp());
+
+    let outside = std::thread::spawn(laravel::now_or_system).join().unwrap();
+    assert!(outside.year() >= 2026, "{outside}");
+    assert_eq!(outside.time_zone(), &laravel::time::tz::TimeZone::UTC);
+}
+
+#[tokio::test]
 async fn time_travels_by_calendar_units_in_utc() {
     let app = app();
     let end_of_january = civil::date(2026, 1, 31).at(23, 0, 0, 0).in_tz("UTC").unwrap();

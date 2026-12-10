@@ -54,7 +54,7 @@ pub mod validation;
 #[doc(hidden)]
 pub use inventory as __inventory;
 
-pub use crate::clock::now;
+pub use crate::clock::{now, now_or_system};
 pub use crate::config::config;
 pub use crate::container::resolve;
 pub use crate::context::{once, once_for};

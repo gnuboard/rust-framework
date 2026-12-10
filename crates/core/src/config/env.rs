@@ -128,6 +128,33 @@ impl Env {
         }
     }
 
+    /// Returns a variable as PHP's `env()` reads it, so that a variable set to an empty value
+    /// replaces a default rather than leaving it in place, as [`get`](Env::get) does.
+    ///
+    /// It returns `None` when the variable isn't set, [`EnvValue::Null`] for `null` or `(null)`,
+    /// in any letter case, and [`EnvValue::Text`] otherwise, which is empty for an empty value,
+    /// `empty`, or `(empty)`. A matching pair of quotes around the value is removed.
+    ///
+    /// ```
+    /// use laravel::config::{Env, EnvValue};
+    ///
+    /// let env = Env::from_iter([("MAIL_FROM_NAME", ""), ("MAIL_EHLO_DOMAIN", "null")]);
+    ///
+    /// assert_eq!(env.get::<String>("MAIL_FROM_NAME"), None);
+    /// assert_eq!(env.defined("MAIL_FROM_NAME"), Some(EnvValue::Text(String::new())));
+    /// assert_eq!(env.defined("MAIL_EHLO_DOMAIN"), Some(EnvValue::Null));
+    /// assert_eq!(env.defined("MAIL_HOST"), None);
+    /// ```
+    #[must_use]
+    pub fn defined(&self, key: &str) -> Option<EnvValue> {
+        let value = unquote(self.vars.get(key)?);
+        Some(match value.to_ascii_lowercase().as_str() {
+            "null" | "(null)" => EnvValue::Null,
+            "empty" | "(empty)" => EnvValue::Text(String::new()),
+            _ => EnvValue::Text(value.to_owned()),
+        })
+    }
+
     /// Returns a variable the application can't run without, parsed into `T`.
     ///
     /// ```
@@ -293,6 +320,15 @@ impl fmt::Debug for Env {
     }
 }
 
+/// A variable that's set, as [`Env::defined`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvValue {
+    /// The variable is `null` or `(null)`, which PHP's `env()` reads as `null`.
+    Null,
+    /// The variable's text, which is empty for an empty value, `empty`, or `(empty)`.
+    Text(String),
+}
+
 /// The error that [`Env::validate`] returns.
 ///
 /// `InvalidEnv` lists every variable that was invalid or required but missing, and any problem
@@ -350,6 +386,25 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[test]
+    fn defined_variables_read_as_php_reads_them() {
+        let env = Env::from_iter([
+            ("EMPTY", ""),
+            ("WORD", "(Empty)"),
+            ("NULL", "NULL"),
+            ("QUOTED", "\"My App\""),
+            ("BLANK_QUOTES", "''"),
+        ]);
+
+        assert_eq!(env.defined("EMPTY"), Some(EnvValue::Text(String::new())));
+        assert_eq!(env.defined("WORD"), Some(EnvValue::Text(String::new())));
+        assert_eq!(env.defined("NULL"), Some(EnvValue::Null));
+        assert_eq!(env.defined("QUOTED"), Some(EnvValue::Text("My App".to_owned())));
+        assert_eq!(env.defined("BLANK_QUOTES"), Some(EnvValue::Text(String::new())));
+        assert_eq!(env.defined("MISSING"), None);
+        assert!(env.validate().is_ok(), "reading doesn't record problems");
+    }
 
     #[rstest]
     #[case::one("1", true)]

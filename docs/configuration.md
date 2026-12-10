@@ -110,6 +110,18 @@ let lifetime: u64 = env.get("SESSION_LIFETIME").unwrap_or(120);
 let domain: Option<String> = env.get("SESSION_DOMAIN");
 ```
 
+`get` also returns `None` for an empty value, so `MAIL_FROM_NAME=` keeps the default. To read variables as PHP's `env()` does, where a variable set to an empty value replaces the default, use `defined`. It returns `None` only when the variable isn't set, `EnvValue::Null` for `null`, and `EnvValue::Text` otherwise:
+
+```rust
+use laravel::config::EnvValue;
+
+let from_name = match env.defined("MAIL_FROM_NAME") {
+    None => Some("Example".to_owned()),
+    Some(EnvValue::Null) => None,
+    Some(EnvValue::Text(name)) => Some(name),
+};
+```
+
 <a name="required-variables"></a>
 Read a variable your application can't run without (like an API key) with `require` instead:
 

@@ -36,6 +36,23 @@ pub fn now() -> ZonedDateTime {
     utc(Context::expect("laravel::now()").clock().now())
 }
 
+/// The current time in UTC, as [`now`] returns it inside the application, or the system's time
+/// outside it.
+///
+/// Use it in code that may run without the application's context, such as a library function
+/// that a unit test calls directly or a thread started with `std::thread::spawn`. Inside the
+/// application, a test that [travels](crate::Application::travel) moves it, as it moves `now`.
+///
+/// ```
+/// let year = laravel::now_or_system().year();
+///
+/// assert!(year >= 2024);
+/// ```
+#[must_use]
+pub fn now_or_system() -> ZonedDateTime {
+    utc(system_now())
+}
+
 pub fn system_now() -> SystemTime {
     Context::current().map_or_else(SystemTime::now, |context| context.clock().now())
 }

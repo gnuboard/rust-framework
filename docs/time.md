@@ -43,6 +43,8 @@ now.weekday();       // Monday
 
 Always read the time with `laravel::now()`, not Jiff's `ZonedDateTime::now()` or the standard library's `SystemTime::now()`, so your [tests](#testing) can move the clock. For today's date without a time, call `laravel::time::today()`, which returns a `civil::Date` in UTC.
 
+`laravel::now()` panics outside your application, such as in a unit test that calls a function directly or in a thread started with `std::thread::spawn`. Code that may run there can call `laravel::now_or_system()`, which returns the same time inside your application, so tests can still move it, and the system's time outside it.
+
 <a name="timezones"></a>
 ### Timezones
 
