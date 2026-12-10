@@ -262,7 +262,19 @@ impl InputValue {
 
     /// Converts this value into JSON, leaving out [`InputValue::File`] entries. Returns `None` for
     /// a file or for a non-empty list or object whose entries are all files.
-    pub(crate) fn to_json(&self) -> Option<Value> {
+    ///
+    /// A number keeps the digits it was submitted with when JSON can hold them, and becomes a
+    /// string otherwise.
+    ///
+    /// ```
+    /// use laravel::validation::InputValue;
+    /// use serde_json::json;
+    ///
+    /// let value = InputValue::from(json!({ "tags": ["a", "b"], "count": 2 }));
+    /// assert_eq!(value.to_json(), Some(json!({ "tags": ["a", "b"], "count": 2 })));
+    /// ```
+    #[must_use]
+    pub fn to_json(&self) -> Option<Value> {
         match self {
             Self::Null => Some(Value::Null),
             Self::Bool(value) => Some(Value::Bool(*value)),

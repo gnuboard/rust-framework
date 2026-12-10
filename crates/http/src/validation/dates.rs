@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::fmt::strtime::BrokenDownTime;
+use jiff::tz::TimeZone;
 
 use super::Field;
 use super::decoded::Decoded;
@@ -79,9 +80,35 @@ fn instant(value: &Decoded<'_>) -> Option<Timestamp> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 enum Temporal {
     Calendar(Date),
     Instant(Timestamp),
+}
+
+/// A literal date or timestamp that a rule compares values with, and its text for messages.
+#[derive(Clone, Debug)]
+pub(super) struct Bound {
+    text: String,
+    value: Temporal,
+}
+
+impl Bound {
+    pub(super) fn parse(text: &str) -> Result<Self, jiff::Error> {
+        let value = calendar_str(text)
+            .map(Temporal::Calendar)
+            .or_else(|| instant_str(text).map(Temporal::Instant))
+            .ok_or_else(|| {
+                jiff::Error::from_args(format_args!(
+                    "expected a date such as 2026-01-01, or a timestamp such as 2026-01-01T09:00:00Z"
+                ))
+            })?;
+
+        Ok(Self {
+            text: text.to_owned(),
+            value,
+        })
+    }
 }
 
 impl Temporal {
@@ -228,13 +255,51 @@ pub(super) fn compare(
     })
 }
 
-/// Compares a date, or a timestamp's date in UTC, with today's date in UTC.
-pub(super) fn against_today(field: &Field<'_>, rule: &'static str, expected: fn(Ordering) -> bool) -> Option<Message> {
+/// Compares a date, or a timestamp's date, with today's date, in `zone` or in UTC.
+pub(super) fn against_today(
+    field: &Field<'_>,
+    rule: &'static str,
+    expected: fn(Ordering) -> bool,
+    zone: Option<&TimeZone>,
+) -> Option<Message> {
     let date = match Temporal::parse(field.value, field.decoded) {
         Some(Temporal::Calendar(date)) => date,
-        Some(Temporal::Instant(timestamp)) => jiff::tz::Offset::UTC.to_datetime(timestamp).date(),
+        Some(Temporal::Instant(timestamp)) => match zone {
+            Some(zone) => zone.to_datetime(timestamp).date(),
+            None => jiff::tz::Offset::UTC.to_datetime(timestamp).date(),
+        },
         None => return Some(Message::rule("date").implied_by_type()),
     };
+    let today = match zone {
+        Some(zone) => crate::now().with_time_zone(zone.clone()).date(),
+        None => crate::time::today(),
+    };
 
-    (!expected(date.cmp(&crate::time::today()))).then(|| Message::rule(rule))
+    (!expected(date.cmp(&today))).then(|| Message::rule(rule))
+}
+
+/// Compares a date or timestamp with a literal one. A timestamp compares with a date by its date, and a date with a
+/// timestamp from the start of its day, in `zone` or in UTC.
+pub(super) fn against_bound(
+    field: &Field<'_>,
+    bound: &Bound,
+    rule: &'static str,
+    expected: fn(Ordering) -> bool,
+    zone: Option<&TimeZone>,
+) -> Option<Message> {
+    let Some(value) = Temporal::parse(field.value, field.decoded) else {
+        return Some(Message::rule("date").implied_by_type());
+    };
+    let zone = zone.cloned().unwrap_or(TimeZone::UTC);
+    let order = match (value, bound.value) {
+        (Temporal::Calendar(value), Temporal::Calendar(bound)) => Some(value.cmp(&bound)),
+        (Temporal::Instant(value), Temporal::Instant(bound)) => Some(value.cmp(&bound)),
+        (Temporal::Instant(value), Temporal::Calendar(bound)) => Some(zone.to_datetime(value).date().cmp(&bound)),
+        (Temporal::Calendar(value), Temporal::Instant(bound)) => value
+            .to_zoned_datetime(zone)
+            .ok()
+            .map(|start| start.timestamp().cmp(&bound)),
+    };
+
+    (!order.is_some_and(expected)).then(|| Message::rule(rule).with("date", bound.text.clone()))
 }

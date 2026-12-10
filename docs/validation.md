@@ -984,6 +984,15 @@ pub struct StoreOrder {
 }
 ```
 
+<a name="php-type-rules"></a>
+When you build rules in code for input that isn't typed, such as rules that come from a database, `Rule::integer()`, `Rule::numeric()`, `Rule::boolean()`, and `Rule::array()` check a value's type as PHP Laravel's rules of the same names do. `integer` accepts what PHP's `filter_var($value, FILTER_VALIDATE_INT)` accepts, such as `42`, `"42"`, `" -7 "`, and `true`, but not `"012"` or `"1.0"`. `numeric` accepts any number, and text that PHP's `is_numeric` accepts, such as `".5"` or `"1e3"`. `boolean` accepts `true`, `false`, `0`, `1`, `"0"`, and `"1"`. `array` accepts a list or an object:
+
+```rust
+rules
+    .field("quantity", [Rule::required(), Rule::integer()])
+    .field("subscribed", [Rule::boolean()])
+```
+
 <a name="comparing-numeric-fields"></a>
 `gt`, `gte`, `lt`, and `lte` always name another field, never a literal number. Use `min_value`, `max_value`, or `between` for a fixed limit. A comparison fails when the other field is missing, so add `required` to that field if clients must send it:
 
@@ -1051,6 +1060,19 @@ pub struct StoreBooking {
 
 In this example, a guest may book a stay that starts today or later, and ends on or after the day it starts. Laravel compares dates with today's date in UTC, the time zone its clock uses, so today may already be tomorrow for a user in another part of the world.
 
+<a name="literal-dates-and-time-zones"></a>
+To compare a field with a fixed date, as PHP Laravel's `after:2026-01-01` does, use `Rule::after_date`, `Rule::after_or_equal_date`, `Rule::before_date`, or `Rule::before_or_equal_date` with a date or a timestamp. They return an error for text that's neither. A submitted timestamp compares with a fixed date by its date, and a submitted date compares with a fixed timestamp from the start of its day. To use another time zone than UTC for that and for the `today` rules, as PHP Laravel uses the application's time zone, call `in_time_zone` on the rule:
+
+```rust
+use laravel::time::tz::TimeZone;
+
+let seoul = TimeZone::get("Asia/Seoul")?;
+
+rules
+    .field("starts_on", [Rule::today_or_after().in_time_zone(seoul.clone())])
+    .field("issued_on", [Rule::after_date("2026-01-01")?.in_time_zone(seoul)])
+```
+
 `timezone` accepts a name from the IANA time zone database, such as `America/Chicago` or `UTC`. Declare the field as a `String`, and pass it to `in_tz` when you'd like to show a time in the user's time zone. For example, `laravel::now().in_tz(&form.timezone)?` returns the current time in that zone, as a `ZonedDateTime`. To learn more, check out the dates and time guide's section on [timezones](time.md#timezones).
 
 <a name="date-times"></a>
@@ -1110,6 +1132,7 @@ The date comparison rules (`after`, `today_or_after`, and the rest) only underst
 | `email` | An email address |
 | `url` | An `http` or `https` URL |
 | `url("https", "wss")` | A URL with one of the schemes |
+| `Rule::any_url()` | A URL with any scheme in `laravel::validation::URL_SCHEMES`, the schemes PHP Laravel's `url` rule accepts |
 | `uuid` | A UUID in its hyphenated form |
 | `uuid(7)` | A UUID of version 7 |
 | `ulid` | A ULID |
@@ -1167,6 +1190,25 @@ pub struct StoreProduct {
 ```
 
 Rust's regex syntax doesn't support look-around or backreferences.
+
+<a name="php-patterns"></a>
+To use a pattern written for PHP Laravel's `regex` rule, such as one stored in your database, pass it with its delimiters and modifiers to `Rule::php_regex` or `Rule::php_not_regex`. `laravel::validation::php_regex` translates the pattern into a Rust regex that matches what it matches in PHP, and returns a `PhpRegexError` that names any syntax Rust doesn't support:
+
+```rust
+rules.field("sku", [Rule::php_regex("/^[A-Z]{3}-\\d{4}$/i")?])
+```
+
+The two engines differ in these ways, which the translation handles as shown:
+
+| PHP (PCRE) | Rust `regex` | Translation |
+| --- | --- | --- |
+| Delimiters and modifiers, `/…/imsxuUAD` | Inline flags, `(?imsxU)` | `i`, `m`, `s`, `x`, and `U` become flags, `A` anchors the start, `D` is applied to `$`, `S` and `X` are ignored, other modifiers are an error |
+| `$` and `\Z` also match before a final newline, unless `m` or `D` | `$` matches only at the end | `\n?\z` |
+| `\d`, `\w`, `\s`, and `\b` are ASCII without `u`, Unicode with it | Unicode | ASCII classes without `u` |
+| `\e`, an escaped delimiter such as `\/` | `\x1B`, `/` | Rewritten |
+| A literal `{` that isn't a count, `(?#…)` comments, `(?'name'…)` groups | Errors | `\{`, removed, `(?P<name>…)` |
+| Lookahead, lookbehind, backreferences, atomic groups, possessive quantifiers, recursion, conditionals, `\K`, `\G`, `\Q…\E`, `\R`, `\X`, `\h`, `\v`, octal escapes | Not supported | `PhpRegexError::Unsupported` |
+| Without `u`, `.` matches one byte of a multibyte character | `.` matches one character | Not translated |
 
 <a name="presence-and-acceptance"></a>
 ### Presence and acceptance

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use futures_util::{FutureExt, future::BoxFuture};
 
+use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::messages::Message;
@@ -174,6 +175,10 @@ enum Kind {
 
     String,
     StringType,
+    Integer,
+    Numeric,
+    Boolean,
+    Array,
     Password,
     /// A rule the field's type implies, such as `uuid` for a `Uuid` field, whose message the
     /// field's `invalid` message may word.
@@ -188,6 +193,7 @@ enum Kind {
     Uppercase,
     Email,
     UrlSchemes(Vec<String>),
+    AnyUrl,
     HexColor,
     Ip,
     Ipv4,
@@ -240,12 +246,20 @@ enum Kind {
     DateEquals(String),
     After(String),
     AfterOrEqual(String),
-    AfterToday,
-    TodayOrAfter,
-    BeforeToday,
-    TodayOrBefore,
+    /// Today in this time zone, or in UTC.
+    AfterToday(Option<TimeZone>),
+    TodayOrAfter(Option<TimeZone>),
+    BeforeToday(Option<TimeZone>),
+    TodayOrBefore(Option<TimeZone>),
     Before(String),
     BeforeOrEqual(String),
+    /// A date or timestamp compared with a literal one, such as `after:2026-01-01`.
+    ComparedToDate {
+        rule: &'static str,
+        bound: super::dates::Bound,
+        expected: fn(Ordering) -> bool,
+        zone: Option<TimeZone>,
+    },
 
     MinItems(usize),
     MaxItems(usize),
@@ -322,6 +336,59 @@ impl Rule {
     #[must_use]
     pub const fn string() -> Self {
         Self::new(Kind::String)
+    }
+
+    /// Requires an integer, as PHP Laravel's `integer` rule judges one: a JSON integer within a
+    /// 64-bit integer, a JSON number with no fractional part under 10<sup>14</sup>, `true`, or text
+    /// such as `"42"`, `" -7 "`, or `"+3"` that holds a 64-bit integer without leading zeros.
+    ///
+    /// The rule runs PHP's `filter_var($value, FILTER_VALIDATE_INT)` on the value as PHP would
+    /// have decoded it, so `false`, null, `"012"`, `"1.0"`, and `"1e3"` fail.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("quantity", [Rule::required(), Rule::integer()]);
+    /// ```
+    #[must_use]
+    pub const fn integer() -> Self {
+        Self::new(Kind::Integer)
+    }
+
+    /// Requires a number, as PHP Laravel's `numeric` rule judges one: any JSON number, or text
+    /// that PHP's `is_numeric` accepts, such as `"12"`, `" -1.5"`, `".5"`, or `"1e3"`. Booleans,
+    /// null, and hexadecimal text fail.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("price", [Rule::required(), Rule::numeric()]);
+    /// ```
+    #[must_use]
+    pub const fn numeric() -> Self {
+        Self::new(Kind::Numeric)
+    }
+
+    /// Requires a boolean, as PHP Laravel's `boolean` rule judges one: `true`, `false`, the
+    /// integers `0` and `1`, or the text `"0"` and `"1"`. Other text, such as `"true"`, fails.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("subscribed", [Rule::boolean()]);
+    /// ```
+    #[must_use]
+    pub const fn boolean() -> Self {
+        Self::new(Kind::Boolean)
+    }
+
+    /// Requires a list or an object, which PHP decodes into an array, as PHP Laravel's `array`
+    /// rule does. To allow only some keys, add [`Rule::allowed_keys`].
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("tags", [Rule::array()]);
+    /// ```
+    #[must_use]
+    pub const fn array() -> Self {
+        Self::new(Kind::Array)
     }
 
     /// Requires at least this many Unicode scalar values in a string.
@@ -804,7 +871,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn after_today() -> Self {
-        Self::new(Kind::AfterToday)
+        Self::new(Kind::AfterToday(None))
     }
 
     /// Requires today's date or a later one, compared as [`Rule::after_today`] compares.
@@ -815,7 +882,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn today_or_after() -> Self {
-        Self::new(Kind::TodayOrAfter)
+        Self::new(Kind::TodayOrAfter(None))
     }
 
     /// Requires a date before today, compared as [`Rule::after_today`] compares.
@@ -826,7 +893,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn before_today() -> Self {
-        Self::new(Kind::BeforeToday)
+        Self::new(Kind::BeforeToday(None))
     }
 
     /// Requires today's date or an earlier one, compared as [`Rule::after_today`] compares.
@@ -837,7 +904,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn today_or_before() -> Self {
-        Self::new(Kind::TodayOrBefore)
+        Self::new(Kind::TodayOrBefore(None))
     }
 
     /// Requires a date or timestamp before another submitted field of the same kind.
@@ -862,6 +929,95 @@ impl Rule {
     /// ```
     pub fn before_or_equal(field: impl Into<String>) -> Self {
         Self::new(Kind::BeforeOrEqual(field.into()))
+    }
+
+    /// Requires a date or timestamp after a literal one, as PHP Laravel's `after:2026-01-01` does.
+    ///
+    /// The literal is a calendar date that [`Rule::date`] accepts, such as `2026-01-01`, or a
+    /// timestamp that [`Rule::datetime`] accepts, such as `2026-01-01T09:00:00Z`. The submitted value
+    /// is one of those too. Two dates or two timestamps compare directly. A submitted timestamp
+    /// compares with a literal date by its date, and a submitted date compares with a literal
+    /// timestamp from the start of its day, both in UTC unless [`Rule::in_time_zone`] names another
+    /// time zone. The message's `:date` is the literal as given.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the literal is neither a date nor a timestamp.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("starts_on", [Rule::after_date("2026-01-01")?]);
+    /// # Ok::<(), laravel::time::Error>(())
+    /// ```
+    pub fn after_date(date: impl AsRef<str>) -> Result<Self, jiff::Error> {
+        Self::compared_to_date("after", date.as_ref(), Ordering::is_gt)
+    }
+
+    /// Requires a date or timestamp on or after a literal one, compared as for
+    /// [`Rule::after_date`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the literal is neither a date nor a timestamp.
+    pub fn after_or_equal_date(date: impl AsRef<str>) -> Result<Self, jiff::Error> {
+        Self::compared_to_date("after_or_equal", date.as_ref(), Ordering::is_ge)
+    }
+
+    /// Requires a date or timestamp before a literal one, compared as for [`Rule::after_date`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the literal is neither a date nor a timestamp.
+    pub fn before_date(date: impl AsRef<str>) -> Result<Self, jiff::Error> {
+        Self::compared_to_date("before", date.as_ref(), Ordering::is_lt)
+    }
+
+    /// Requires a date or timestamp on or before a literal one, compared as for
+    /// [`Rule::after_date`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the literal is neither a date nor a timestamp.
+    pub fn before_or_equal_date(date: impl AsRef<str>) -> Result<Self, jiff::Error> {
+        Self::compared_to_date("before_or_equal", date.as_ref(), Ordering::is_le)
+    }
+
+    fn compared_to_date(rule: &'static str, date: &str, expected: fn(Ordering) -> bool) -> Result<Self, jiff::Error> {
+        Ok(Self::new(Kind::ComparedToDate {
+            rule,
+            bound: super::dates::Bound::parse(date)?,
+            expected,
+            zone: None,
+        }))
+    }
+
+    /// Compares dates in this time zone, rather than in UTC, as PHP Laravel compares them in the
+    /// application's time zone.
+    ///
+    /// The time zone sets the day that [`Rule::after_today`], [`Rule::today_or_after`],
+    /// [`Rule::before_today`], and [`Rule::today_or_before`] call today, and the date of a submitted
+    /// timestamp. For [`Rule::after_date`] and the rules like it, it sets the date of a submitted
+    /// timestamp and the start of a submitted date's day. Other rules ignore it.
+    ///
+    /// ```
+    /// use laravel::time::tz::TimeZone;
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let seoul = TimeZone::get("Asia/Seoul")?;
+    /// let rules = Rules::new().field("starts_on", [Rule::after_today().in_time_zone(seoul)]);
+    /// # Ok::<(), laravel::time::Error>(())
+    /// ```
+    #[must_use]
+    pub fn in_time_zone(mut self, time_zone: TimeZone) -> Self {
+        match &mut self.kind {
+            Kind::AfterToday(zone)
+            | Kind::TodayOrAfter(zone)
+            | Kind::BeforeToday(zone)
+            | Kind::TodayOrBefore(zone)
+            | Kind::ComparedToDate { zone, .. } => *zone = Some(time_zone),
+            _ => {}
+        }
+        self
     }
 
     /// Requires a date or timestamp equal to another submitted field of the same kind.
@@ -905,6 +1061,21 @@ impl Rule {
     /// ```
     pub fn url(schemes: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self::new(Kind::UrlSchemes(schemes.into_iter().map(Into::into).collect()))
+    }
+
+    /// Requires an absolute URL with a host and any of the schemes in
+    /// [`URL_SCHEMES`](super::URL_SCHEMES), the list that PHP Laravel's `url` rule accepts when it
+    /// names no schemes, such as `https`, `ftp`, `mailto`, or `ssh`.
+    ///
+    /// The URL is checked as for [`Rule::url`].
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("link", [Rule::any_url()]);
+    /// ```
+    #[must_use]
+    pub const fn any_url() -> Self {
+        Self::new(Kind::AnyUrl)
     }
 
     /// Requires a UUID in canonical form, of this version. Pass a version from 1 through 8, or 0
@@ -1022,6 +1193,36 @@ impl Rule {
     /// ```
     pub fn not_regex(pattern: impl AsRef<str>) -> Result<Self, regex::Error> {
         regex::Regex::new(pattern.as_ref()).map(|pattern| Self::new(Kind::NotRegex(pattern)))
+    }
+
+    /// Compiles a PHP regular expression, as Laravel's `regex` rule takes it, such as
+    /// `/^[a-z]+$/i`, that a submitted string or number must match. [`php_regex`](super::php_regex)
+    /// translates the pattern, so it matches what it matches in PHP, including a `$` that matches
+    /// before a final newline.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the pattern has no delimiters, has an unsupported modifier, or uses
+    /// syntax that Rust's regex engine doesn't support, such as a lookahead.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let rules = Rules::new().field("code", [Rule::php_regex("/^[A-Z]{3}-\\d{4}$/")?]);
+    /// # Ok::<(), laravel::validation::PhpRegexError>(())
+    /// ```
+    pub fn php_regex(pattern: &str) -> Result<Self, super::PhpRegexError> {
+        super::php_regex(pattern).map(Self::from)
+    }
+
+    /// Compiles a PHP regular expression, as Laravel's `not_regex` rule takes it, that a submitted
+    /// string or number must not match, translated as for [`Rule::php_regex`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error as [`Rule::php_regex`] does.
+    pub fn php_not_regex(pattern: &str) -> Result<Self, super::PhpRegexError> {
+        super::php_regex(pattern).map(|pattern| Self::new(Kind::NotRegex(pattern)))
     }
 
     /// Requires a value that is present, not null, and not empty. Zero and `false` pass.
@@ -1692,6 +1893,10 @@ impl Kind {
             Self::FromType(inner) => inner.is_format_or_type_rule(),
             Self::String
             | Self::StringType
+            | Self::Integer
+            | Self::Numeric
+            | Self::Boolean
+            | Self::Array
             | Self::Password
             | Self::Uuid(_)
             | Self::Ulid
@@ -1785,6 +1990,10 @@ impl Kind {
 
             Self::String => (!field.decoded.is_string_like()).then(|| Message::rule("string")),
             Self::StringType => text::string_type(field).map(Message::implied_by_type),
+            Self::Integer => super::types::integer(field),
+            Self::Numeric => super::types::numeric(field),
+            Self::Boolean => super::types::boolean(field),
+            Self::Array => super::types::array(field),
             Self::Password => text::string_type(field)
                 .or_else(|| text::password(field))
                 .map(Message::implied_by_type),
@@ -1798,6 +2007,9 @@ impl Kind {
             Self::Uppercase => text::string(field, "uppercase", text::uppercase),
             Self::Email => text::string(field, "email", super::addresses::valid_email),
             Self::UrlSchemes(schemes) => text::string(field, "url", |s| super::addresses::valid_url(s, schemes)),
+            Self::AnyUrl => text::string(field, "url", |s| {
+                super::addresses::valid_url(s, super::addresses::URL_SCHEMES)
+            }),
             Self::HexColor => text::string(field, "hex_color", text::hex_color),
             Self::Ip => text::string(field, "ip", text::ip),
             Self::Ipv4 => text::string(field, "ipv4", text::ipv4),
@@ -1849,10 +2061,16 @@ impl Kind {
             Self::DateEquals(other) => dates::compare(field, other, "date_equals", Ordering::is_eq),
             Self::After(other) => dates::compare(field, other, "after", Ordering::is_gt),
             Self::AfterOrEqual(other) => dates::compare(field, other, "after_or_equal", Ordering::is_ge),
-            Self::AfterToday => dates::against_today(field, "after_today", Ordering::is_gt),
-            Self::TodayOrAfter => dates::against_today(field, "today_or_after", Ordering::is_ge),
-            Self::BeforeToday => dates::against_today(field, "before_today", Ordering::is_lt),
-            Self::TodayOrBefore => dates::against_today(field, "today_or_before", Ordering::is_le),
+            Self::AfterToday(zone) => dates::against_today(field, "after_today", Ordering::is_gt, zone.as_ref()),
+            Self::TodayOrAfter(zone) => dates::against_today(field, "today_or_after", Ordering::is_ge, zone.as_ref()),
+            Self::BeforeToday(zone) => dates::against_today(field, "before_today", Ordering::is_lt, zone.as_ref()),
+            Self::TodayOrBefore(zone) => dates::against_today(field, "today_or_before", Ordering::is_le, zone.as_ref()),
+            Self::ComparedToDate {
+                rule,
+                bound,
+                expected,
+                zone,
+            } => dates::against_bound(field, bound, rule, *expected, zone.as_ref()),
             Self::Before(other) => dates::compare(field, other, "before", Ordering::is_lt),
             Self::BeforeOrEqual(other) => dates::compare(field, other, "before_or_equal", Ordering::is_le),
 
@@ -1925,6 +2143,10 @@ impl Kind {
             | Self::StrongPassword(_)
             | Self::String
             | Self::StringType
+            | Self::Integer
+            | Self::Numeric
+            | Self::Boolean
+            | Self::Array
             | Self::Password
             | Self::MinLength(_)
             | Self::MaxLength(_)
@@ -1936,6 +2158,7 @@ impl Kind {
             | Self::Uppercase
             | Self::Email
             | Self::UrlSchemes(_)
+            | Self::AnyUrl
             | Self::HexColor
             | Self::Ip
             | Self::Ipv4
@@ -1976,10 +2199,11 @@ impl Kind {
             | Self::DateEquals(_)
             | Self::After(_)
             | Self::AfterOrEqual(_)
-            | Self::AfterToday
-            | Self::TodayOrAfter
-            | Self::BeforeToday
-            | Self::TodayOrBefore
+            | Self::AfterToday(_)
+            | Self::TodayOrAfter(_)
+            | Self::BeforeToday(_)
+            | Self::TodayOrBefore(_)
+            | Self::ComparedToDate { .. }
             | Self::Before(_)
             | Self::BeforeOrEqual(_)
             | Self::MinItems(_)

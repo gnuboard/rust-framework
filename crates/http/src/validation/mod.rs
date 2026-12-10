@@ -26,7 +26,7 @@ pub use validation_error::ValidationError;
 
 mod addresses;
 #[doc(hidden)]
-pub use addresses::valid_email;
+pub use addresses::{URL_SCHEMES, valid_email};
 mod collections;
 pub(crate) mod decoded;
 mod passwords;
@@ -37,7 +37,9 @@ mod files;
 #[doc(hidden)]
 pub mod messages;
 mod numeric;
+mod php_regex;
 pub use numeric::Number;
+pub use php_regex::{PhpRegexError, php_regex};
 mod presence;
 mod query;
 pub use query::{Lenient, Query, QueryInput};
@@ -48,6 +50,7 @@ mod sizes;
 mod text;
 #[doc(hidden)]
 pub mod typed;
+mod types;
 use messages::Presentation;
 pub use messages::{Message, MessageInternals, Placeholders, Wording, builtin_messages};
 /// The [regex](https://docs.rs/regex) crate that [`Rule::regex`] uses. Use it to compile a pattern
