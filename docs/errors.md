@@ -485,6 +485,36 @@ Inside reporters, responders, and tests, you may inspect a `laravel::Error` with
 | `chain()` | Its context messages, followed by the error and its causes. |
 | `location()` | Where it was created (for example, `src/http/handlers/orders.rs:42:31`). |
 
+The errors that Laravel creates have types of their own, so you may tell them apart the same way:
+
+| Type | The error |
+| --- | --- |
+| `laravel::errors::HttpError` | An error from `abort!`, `abort`, `abort_with`, `abort_if`, `abort_unless`, or `or_abort`. Its `message()` is the message you gave, or the status's reason. |
+| `laravel::routing::RouteNotFound` | The `404` of a request that no route matches. Its `path()` is the request's path. A `404` that a handler returns, such as a missing model or `abort!(404)`, isn't one. |
+| `laravel::routing::MethodNotAllowed` | The `405` of a request whose path has routes, but none for its method. Its `method()` and `path()` are the request's, and its `allowed()` lists the methods the path takes. |
+| `laravel::auth::Unauthenticated` | The `401` of a guest where a logged-in user is needed. |
+| `laravel::model::ModelNotFound` | The `404` of `find_or_fail`, `first_or_fail`, and [route model binding](models.md#route-model-binding). |
+| `laravel::validation::InvalidInput` | The `422` of [invalid input](#invalid-input). |
+| `laravel::http::middleware::TokenMismatch` | The `403` of an expired or missing CSRF token. |
+| `laravel::cache::LockTimeout` | The `423` of a [lock](cache.md#atomic-locks) that wasn't free in time. |
+
+For example, this renderer answers a request for a page that doesn't exist differently from a missing record:
+
+```rust
+use laravel::routing::{MethodNotAllowed, RouteNotFound};
+
+errors.respond(|response, error, _request| {
+    if let Some(missing) = error.downcast_ref::<RouteNotFound>() {
+        // No route matches `missing.path()`...
+    }
+    if let Some(refused) = error.downcast_ref::<MethodNotAllowed>() {
+        // `refused.allowed()` lists the methods the path takes...
+    }
+
+    response
+});
+```
+
 <a name="testing-errors"></a>
 ## Testing errors
 

@@ -9,7 +9,7 @@ use tower::ServiceExt;
 
 use super::domain::Domain;
 use super::table::{RouteIdentity, attach_current_route};
-use crate::error::abort;
+use crate::error::routing::method_not_allowed;
 use crate::http::middleware::limits::Limits;
 
 pub(super) struct HostRoutes {
@@ -112,18 +112,20 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
                 .iter()
                 .map(|(key, value)| (key.to_owned(), value.to_owned())),
         );
+        let (method, path) = (method.clone(), path.to_owned());
         let (mut parts, _) = request.into_parts();
         if let Some(route) = api
             && let Some(response) = attach_current_route(&mut parts, route, params, None, Limits::default())
         {
             return Ok(response);
         }
+        let allow = allow(allowed.clone());
         let mut response = if options {
             StatusCode::OK.into_response()
         } else {
-            abort(405).into_response()
+            method_not_allowed(method, &path, allowed).into_response()
         };
-        response.headers_mut().insert(header::ALLOW, allow(allowed));
+        response.headers_mut().insert(header::ALLOW, allow);
         return Ok(response);
     }
 

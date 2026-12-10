@@ -27,7 +27,7 @@ use super::pattern::{Placeholder, Segment, encode_text};
 use super::router::{ANY, Route, ScopedBindings, Target, method_filter};
 use super::url::{Params, encode_path, encode_segment};
 use crate::context::{Context, Internals};
-use crate::error::{Error, Result, abort};
+use crate::error::{Error, Result};
 use crate::head::Head;
 use crate::http::middleware::limits::{self, Limits, RouteLimits};
 use crate::http::{MiddlewareConfig, MiddlewareGroup, call_next};
@@ -779,8 +779,8 @@ fn compile_fallback<B: BoundaryLayer>(
     })
 }
 
-pub(super) async fn not_found() -> Error {
-    abort(404)
+pub(super) async fn not_found(uri: http::Uri) -> Error {
+    crate::error::routing::not_found(uri.path())
 }
 
 fn identity(route: &Route) -> Arc<RouteIdentity> {
@@ -1013,7 +1013,10 @@ where
             .iter()
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect(),
-        Err(RawPathParamsRejection::InvalidUtf8InPathParam(_)) => return abort(404).into_response(),
+        // A path that isn't UTF-8 names no route...
+        Err(RawPathParamsRejection::InvalidUtf8InPathParam(_)) => {
+            return crate::error::routing::not_found(parts.uri.path()).into_response();
+        }
         Err(_) => Vec::new(),
     };
 

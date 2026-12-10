@@ -39,12 +39,17 @@ impl Middleware for Authenticate {
     }
 }
 
-/// A guest where a logged-in user is needed. The error handler sends a browser to the login
-/// page, remembering a `GET` request's page for [`Redirect::intended`]. A request that expects
-/// JSON, or an application without a login page, gets a `401`.
-#[derive(Debug, thiserror::Error)]
+/// The `401` error of a guest where a logged-in user is needed, which the [`Authenticate`]
+/// middleware and the [`Authenticated`](super::Authenticated) extractor return. Match it with
+/// `error.is::<Unauthenticated>()`.
+///
+/// The error handler sends a browser to the login page, remembering a `GET` request's page for
+/// [`Redirect::intended`]. A request that expects JSON, or an application without a login page,
+/// gets a `401`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, thiserror::Error)]
 #[error("Unauthenticated.")]
-struct Unauthenticated;
+#[non_exhaustive]
+pub struct Unauthenticated;
 
 /// The error that rejects a guest.
 #[track_caller]

@@ -620,7 +620,8 @@ async fn guests_log_in_and_arrive_at_the_page_they_wanted() {
     app.get("/dashboard")
         .header("accept", "application/json")
         .await
-        .assert_unauthorized();
+        .assert_unauthorized()
+        .assert_error::<laravel::auth::Unauthenticated>();
 }
 
 #[tokio::test]

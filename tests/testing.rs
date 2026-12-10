@@ -855,7 +855,7 @@ async fn failures_show_the_page_rather_than_its_head() {
     assert!(message.contains("\n<body"), "{message}");
     assert!(!message.contains("<style"), "{message}");
     assert!(
-        message.ends_with("The error: Not Found (laravel::error::HttpError)"),
+        message.ends_with("The error: Not Found (laravel::error::RouteNotFound)"),
         "{message}"
     );
 }

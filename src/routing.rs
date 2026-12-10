@@ -19,6 +19,8 @@
 //! }
 //! ```
 
+#[doc(inline)]
+pub use laravel_core::error::{MethodNotAllowed, RouteNotFound};
 pub(crate) use laravel_http::routing::*;
 #[doc(hidden)]
 pub use laravel_http::routing::{__AddAction, __Missing, __Parameter, __Probe, __SkipAction, __debug};

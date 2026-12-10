@@ -369,7 +369,7 @@ pub trait ErrorInternals: Sized {
 
 impl ErrorInternals for Error {
     fn is_abort(&self) -> bool {
-        self.0.inner.is::<HttpError>()
+        self.0.inner.is::<HttpError>() || self.0.inner.is::<RouteNotFound>() || self.0.inner.is::<MethodNotAllowed>()
     }
 
     fn without_context(&self) -> &anyhow::Error {
@@ -601,10 +601,114 @@ impl fmt::Debug for Error {
     }
 }
 
-/// The cause inside an [`Error`] created by an abort helper: its message, or else its status's reason.
+/// The cause inside an [`Error`] that an abort helper created, such as [`abort!`](crate::abort!),
+/// [`abort`], or [`OrAbort::or_abort`]: its message, or else its status's reason. Match it with
+/// `error.is::<HttpError>()`.
+///
+/// ```
+/// use laravel::errors::HttpError;
+///
+/// let error = laravel::abort_with(409, "The name is taken.");
+///
+/// assert!(error.is::<HttpError>());
+/// assert_eq!(error.downcast_ref::<HttpError>().unwrap().message(), "The name is taken.");
+/// assert!(!laravel::Error::msg("the disk is full").is::<HttpError>());
+/// ```
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-struct HttpError(String);
+pub struct HttpError(String);
+
+impl HttpError {
+    /// The message the abort helper was given, or the status's reason, such as `Forbidden`.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The `404` error of a request that no route matches. Match it with
+/// `error.is::<RouteNotFound>()`, to tell it from a `404` that a handler returned, such as a
+/// missing model or an [`abort!(404)`](crate::abort!), and read the request's path from
+/// [`path`](Self::path).
+///
+/// ```
+/// use laravel::routing::RouteNotFound;
+///
+/// assert!(!laravel::abort(404).is::<RouteNotFound>());
+/// ```
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("Not Found")]
+pub struct RouteNotFound {
+    path: String,
+}
+
+impl RouteNotFound {
+    /// The path of the request, such as `/posts/42`, without its query string.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+/// The `405` error of a request whose path has routes, but none for its method. Match it with
+/// `error.is::<MethodNotAllowed>()`, and read the request's [`method`](Self::method) and
+/// [`path`](Self::path), and the methods that the path's routes take from
+/// [`allowed`](Self::allowed). The response lists them in its `Allow` header.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("Method Not Allowed")]
+pub struct MethodNotAllowed {
+    method: http::Method,
+    path: String,
+    allowed: Vec<http::Method>,
+}
+
+impl MethodNotAllowed {
+    /// The method of the request, which none of the path's routes take.
+    #[must_use]
+    pub const fn method(&self) -> &http::Method {
+        &self.method
+    }
+
+    /// The path of the request, such as `/posts/42`, without its query string.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The methods that the routes of the request's path take, sorted by name and without
+    /// duplicates. `HEAD` is one of them when `GET` is.
+    #[must_use]
+    pub fn allowed(&self) -> &[http::Method] {
+        &self.allowed
+    }
+}
+
+/// The errors that the router creates, for the framework's own routing code.
+#[doc(hidden)]
+pub mod routing {
+    use super::{Error, MethodNotAllowed, RouteNotFound};
+
+    /// The error of a request for `path`, which no route matches.
+    #[track_caller]
+    pub fn not_found(path: &str) -> Error {
+        Error::new(404, RouteNotFound { path: path.to_owned() })
+    }
+
+    /// The error of a `method` request for `path`, which only has routes for the `allowed` methods.
+    #[track_caller]
+    pub fn method_not_allowed(method: http::Method, path: &str, mut allowed: Vec<http::Method>) -> Error {
+        allowed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+        allowed.dedup();
+        Error::new(
+            405,
+            MethodNotAllowed {
+                method,
+                path: path.to_owned(),
+                allowed,
+            },
+        )
+    }
+}
 
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{0}")]

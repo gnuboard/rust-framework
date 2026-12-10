@@ -1604,3 +1604,96 @@ async fn error_pages_have_no_nonce_without_one() {
         .assert_see_html("<style>")
         .assert_dont_see_html("nonce=");
 }
+
+#[tokio::test]
+async fn the_framework_s_errors_are_told_apart_by_type() {
+    use laravel::errors::HttpError;
+    use laravel::http::Method;
+    use laravel::routing::{MethodNotAllowed, RouteNotFound};
+
+    let kinds = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&kinds);
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/aborted", || async { Err::<(), _>(laravel::abort(404)) });
+                route.get("/taken", || async {
+                    Err::<(), _>(laravel::abort_with(409, "The name is taken."))
+                });
+                route.get("/disk", disk);
+                route.get("/posts", || async { "posts" });
+                route.post("/posts", || async { "created" });
+            });
+            routing.api(|route: &mut Router| {
+                route.put("/posts/{post}", || async { "updated" });
+            });
+        })
+        .with_errors(move |errors, _| {
+            let seen = Arc::clone(&seen);
+            errors.respond(move |response, error, _request| {
+                let kind = if error.is::<RouteNotFound>() {
+                    "route not found".to_owned()
+                } else if let Some(refused) = error.downcast_ref::<MethodNotAllowed>() {
+                    let allowed: Vec<&str> = refused.allowed().iter().map(Method::as_str).collect();
+                    format!("method not allowed: {}", allowed.join(", "))
+                } else if let Some(aborted) = error.downcast_ref::<HttpError>() {
+                    format!("aborted: {}", aborted.message())
+                } else {
+                    "another error".to_owned()
+                };
+                seen.lock().unwrap().push(kind);
+                response
+            });
+        })
+        .create();
+
+    let missing = app.get("/no-such-page").await;
+    missing
+        .assert_not_found()
+        .assert_error_where(|error: &RouteNotFound| error.path() == "/no-such-page");
+    assert!(missing.text().contains("Not Found"));
+    app.get("/api/no-such-page")
+        .await
+        .assert_not_found()
+        .assert_error::<RouteNotFound>()
+        .assert_json(json!({"message": "Not Found"}));
+
+    let aborted = app.get("/aborted").await;
+    aborted.assert_not_found().assert_error::<HttpError>();
+    aborted.assert_error_where(|error: &HttpError| error.message() == "Not Found");
+    app.get("/taken")
+        .await
+        .assert_status(409)
+        .assert_error_where(|error: &HttpError| error.message() == "The name is taken.");
+    app.get("/disk").await.assert_server_error();
+
+    let refused = app.delete("/posts").await;
+    refused
+        .assert_method_not_allowed()
+        .assert_header("allow", "GET, HEAD, POST")
+        .assert_error_where(|error: &MethodNotAllowed| {
+            error.method() == Method::DELETE
+                && error.path() == "/posts"
+                && error.allowed() == [Method::GET, Method::HEAD, Method::POST]
+        });
+    app.get("/api/posts/1")
+        .await
+        .assert_method_not_allowed()
+        .assert_header("allow", "PUT")
+        .assert_error_where(|error: &MethodNotAllowed| error.allowed() == [Method::PUT])
+        .assert_json(json!({"message": "Method Not Allowed"}));
+
+    assert_eq!(
+        *kinds.lock().unwrap(),
+        [
+            "route not found",
+            "route not found",
+            "aborted: Not Found",
+            "aborted: The name is taken.",
+            "another error",
+            "method not allowed: GET, HEAD, POST",
+            "method not allowed: PUT",
+        ]
+    );
+}

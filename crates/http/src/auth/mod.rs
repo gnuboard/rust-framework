@@ -24,7 +24,9 @@ pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
 pub use self::guard::{AuthCache, RequestUser};
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;
-pub use self::middleware::{Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequireVerifiedEmail};
+pub use self::middleware::{
+    Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequireVerifiedEmail, Unauthenticated,
+};
 pub(crate) use self::middleware::{GuestRejected, redirect_guest};
 #[doc(hidden)]
 pub use self::pages::Pages;
