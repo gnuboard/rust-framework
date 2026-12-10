@@ -992,3 +992,42 @@ async fn cache_prune_runs_on_any_store() -> laravel::Result<()> {
     assert_eq!(app.scope(async || cache::get::<i64>("kept").await).await?, Some(1));
     Ok(())
 }
+
+#[tokio::test]
+async fn stores_can_change_while_the_application_runs() -> laravel::Result<()> {
+    let app = app();
+    app.scope(async || {
+        let manager = cache::manager();
+        let before = manager.default_store()?;
+        before.put("theme", "dark", MINUTE).await?;
+
+        manager.set_default_store("other")?;
+        assert_eq!(manager.default_store_name(), "other");
+        assert_eq!(manager.default_store()?.get::<String>("theme").await?, None);
+        assert_eq!(
+            before.get::<String>("theme").await?.as_deref(),
+            Some("dark"),
+            "a repository taken before keeps its store"
+        );
+
+        let other = manager.store("other")?;
+        other.put("theme", "light", MINUTE).await?;
+        manager.set_store("other", StoreConfig::Discard)?;
+        assert_eq!(
+            manager.store("other")?.get::<String>("theme").await?,
+            None,
+            "the new configuration"
+        );
+        assert_eq!(other.get::<String>("theme").await?.as_deref(), Some("light"));
+
+        assert!(manager.set_default_store("missing").is_err());
+        assert!(
+            manager
+                .set_store("broken", StoreConfig::custom("unregistered").into())
+                .is_err()
+        );
+        assert!(!manager.store_names().contains(&"broken".to_owned()));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}

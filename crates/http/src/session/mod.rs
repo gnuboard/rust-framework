@@ -3,6 +3,7 @@
 
 mod drivers;
 mod forgery;
+mod manager;
 mod middleware;
 mod redirect;
 #[cfg(feature = "redis")]
@@ -24,6 +25,7 @@ use serde_json::{Map, Value};
 
 pub use self::drivers::{Drivers, DriversInternals};
 pub use self::forgery::{PreventRequestForgery, TokenMismatch};
+pub use self::manager::SessionManager;
 pub use self::middleware::StartSession;
 pub(crate) use self::redirect::previous_url;
 use self::store::FileStore;
@@ -358,10 +360,16 @@ impl Session {
     }
 
     /// The lifetime that [`set_lifetime`](Self::set_lifetime) gave the session during this
-    /// request, or `None` when the session keeps the configured lifetime.
+    /// request, or that [`SessionManager::set_lifetime`] gave every session, or `None` when the
+    /// session keeps the configured lifetime.
     #[must_use]
     pub fn lifetime(&self) -> Option<Duration> {
         self.store().lifetime
+    }
+
+    /// Keep the session for `lifetime`, as the application's [`SessionManager`] says.
+    pub(crate) fn keep_for(&self, lifetime: Duration) {
+        self.store().lifetime = Some(lifetime);
     }
 
     pub(crate) fn set_previous_url(&self, url: &str) {

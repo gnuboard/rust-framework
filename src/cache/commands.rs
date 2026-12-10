@@ -25,7 +25,7 @@ struct Clear {
 #[crate::console::command]
 impl Clear {
     async fn handle(self, cache: Inject<CacheManager>, console: &mut Console) -> Result<()> {
-        let store = cache.store(self.store.as_deref().unwrap_or(cache.default_store_name()))?;
+        let store = cache.store(&self.store.clone().unwrap_or_else(|| cache.default_store_name()))?;
         store.flush().await?;
 
         if matches!(
@@ -53,7 +53,7 @@ struct Prune {
 #[crate::console::command]
 impl Prune {
     async fn handle(self, cache: Inject<CacheManager>, console: &mut Console) -> Result<()> {
-        let store = cache.store(self.store.as_deref().unwrap_or(cache.default_store_name()))?;
+        let store = cache.store(&self.store.clone().unwrap_or_else(|| cache.default_store_name()))?;
         if !store.prune().await? {
             console.info(format!(
                 "Cache store `{}` expires its entries itself, so there's nothing to prune.",

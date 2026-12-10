@@ -125,7 +125,7 @@ impl<J: Job> TestJob<J> {
         application
             .scope(async move || {
                 let context = Context::expect("laravel::testing::RunsJobs::job()");
-                let connection = crate::queue::manager().default_connection().to_owned();
+                let connection = crate::queue::manager().default_connection();
                 let queue = J::options().queue.unwrap_or("default");
                 let ran = match EncodedJob::new(job).map(|job| Payload::new(job, &context.values())) {
                     Ok(mut payload) => {

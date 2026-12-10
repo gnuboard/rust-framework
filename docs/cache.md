@@ -167,6 +167,19 @@ cache.add_store("failover", StoreConfig::failover(["redis", "database"]));
 
 Laravel logs a warning whenever a store starts failing. Values are not copied between stores during failover, and [atomic locks](#atomic-locks) never fail over: locks always target the first store in the list so locking fails cleanly while that store is down.
 
+<a name="changing-stores-while-the-application-runs"></a>
+### Changing stores while the application runs
+
+When an administrator changes the cache settings, you don't have to restart the application. `set_store` replaces a store's configuration, and `set_default_store` makes another defined store the default. The next lookup uses the new store, while a request that already took a store finishes with it:
+
+```rust
+use laravel::config::cache::StoreConfig;
+
+let cache = laravel::cache::manager();
+cache.set_store("sessions", StoreConfig::Memory)?;
+cache.set_default_store("database")?;
+```
+
 <a name="defining-your-own-stores"></a>
 ### Defining your own stores
 

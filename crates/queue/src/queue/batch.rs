@@ -222,10 +222,7 @@ async fn push(
         if let Err((error, unpushed)) = bulk.flush(context).await {
             return skip(store, id, error, [unpushed, members].concat(), jobs, context).await;
         }
-        let connection = chain
-            .connection
-            .clone()
-            .unwrap_or_else(|| manager.default_connection().to_owned());
+        let connection = chain.connection.clone().unwrap_or_else(|| manager.default_connection());
         let Err(error) = chain.dispatch_next(context, Arc::clone(values), Some(id)).await else {
             continue;
         };

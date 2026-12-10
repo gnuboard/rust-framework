@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::middleware::Backend;
 use super::{Identity, SessionStore, Write};
-use crate::container::Bindings;
+use crate::container::{Bindings, Container};
 use crate::error::Result;
 use crate::redis::client::{ExistenceCheck, SetExpiry, SetOptions};
 use crate::redis::{Commands, Connection, RedisManager, milliseconds};
@@ -12,6 +12,19 @@ struct RedisStore {
     redis: Arc<RedisManager>,
     connection: Option<String>,
     prefix: String,
+}
+
+/// The store of the `redis` driver, for a [`SessionManager`](super::SessionManager) that switches to it.
+pub(super) async fn backend(app: Container) -> Result<Backend> {
+    let config = app.config();
+    let (connection, prefix) = (config.session.connection.clone(), config.cache.prefix.clone());
+    let redis = app.resolve::<RedisManager>().await?;
+
+    Ok(Backend::Store(Box::new(RedisStore {
+        redis,
+        connection,
+        prefix,
+    })))
 }
 
 pub(super) fn register(app: &mut Bindings) {

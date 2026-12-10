@@ -74,6 +74,8 @@ When you dispatch a job without specifying a queue, it's pushed onto the connect
 laravel queue:work --queue=high,default
 ```
 
+To send jobs to another connection while the application runs, such as after an administrator changes the queue settings, call `queue::manager().set_default_connection("redis")`. Jobs dispatched afterwards without a connection of their own go there, while running workers keep the connections they started with.
+
 <a name="configuration"></a>
 ## Configuration
 

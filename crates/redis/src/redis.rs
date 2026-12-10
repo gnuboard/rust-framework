@@ -34,7 +34,9 @@ pub use ::redis::AsyncTypedCommands as Commands;
 ///
 /// Resolve it with [`manager`] or inject it with `Inject<RedisManager>`.
 pub struct RedisManager {
-    default: String,
+    /// The default connection's name, which [`set_default_connection`](Self::set_default_connection)
+    /// may change.
+    default: std::sync::RwLock<String>,
     registry: Mutex<Registry>,
 }
 
@@ -47,7 +49,7 @@ impl RedisManager {
     /// Build a manager from configuration, without connecting.
     pub fn new(config: &RedisConfig) -> Self {
         Self {
-            default: config.default.clone(),
+            default: std::sync::RwLock::new(config.default.clone()),
             registry: Mutex::new(Registry {
                 definitions: config.connections.clone(),
                 connections: BTreeMap::new(),
@@ -61,7 +63,37 @@ impl RedisManager {
     ///
     /// Fails when the default connection isn't defined, or when its configuration is invalid.
     pub fn default_connection(&self) -> Result<Connection> {
-        self.connection(&self.default)
+        self.connection(&self.default_connection_name())
+    }
+
+    /// The default connection's name, from `config.redis.default` or
+    /// [`set_default_connection`](Self::set_default_connection).
+    #[must_use]
+    pub fn default_connection_name(&self) -> String {
+        self.default.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Makes another defined connection the default connection while the application runs, such
+    /// as after an administrator changes the Redis settings. Later lookups of the default
+    /// connection return it, and handles taken before keep the connection they had. To change a
+    /// connection's own settings, replace it with [`add_connection`](Self::add_connection).
+    ///
+    /// ```no_run
+    /// # fn example() -> laravel::Result<()> {
+    /// laravel::redis::manager().set_default_connection("cache")?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when no connection has the name.
+    pub fn set_default_connection(&self, name: &str) -> Result<()> {
+        if !self.lock().definitions.contains_key(name) {
+            return Err(crate::error::fail(format!("Redis connection `{name}` isn't defined")));
+        }
+        name.clone_into(&mut self.default.write().unwrap_or_else(PoisonError::into_inner));
+
+        Ok(())
     }
 
     /// Get a connection by name, without opening it. Every lookup of a name shares one connection.
@@ -137,7 +169,7 @@ impl std::fmt::Debug for RedisManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<String> = self.lock().definitions.keys().cloned().collect();
         f.debug_struct("RedisManager")
-            .field("default", &self.default)
+            .field("default", &self.default_connection_name())
             .field("connections", &names)
             .finish()
     }
@@ -196,7 +228,19 @@ pub fn milliseconds(lifetime: std::time::Duration) -> u64 {
 mod tests {
     use std::time::Duration;
 
-    use super::milliseconds;
+    use super::{RedisConfig, RedisManager, milliseconds};
+
+    #[test]
+    fn the_default_connection_can_change_while_the_application_runs() {
+        let manager = RedisManager::new(&RedisConfig::default());
+        assert_eq!(manager.default_connection_name(), "default");
+
+        manager.set_default_connection("cache").unwrap();
+        assert_eq!(manager.default_connection_name(), "cache");
+        assert_eq!(manager.default_connection().unwrap().name(), "cache");
+        assert!(manager.set_default_connection("missing").is_err());
+        assert_eq!(manager.default_connection_name(), "cache");
+    }
 
     #[test]
     fn lifetimes_are_whole_milliseconds_redis_accepts() {

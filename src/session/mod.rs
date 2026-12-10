@@ -36,7 +36,7 @@ pub(crate) mod database;
 pub(crate) use laravel_http::session::*;
 #[doc(inline)]
 pub use laravel_http::session::{
-    Drivers, Identity, MemoryStore, Session, SessionStore, StartSession, Write, csrf_field, csrf_token,
+    Drivers, Identity, MemoryStore, Session, SessionManager, SessionStore, StartSession, Write, csrf_field, csrf_token,
 };
 
 /// Define a migration's `migrate` function to create the `database` session driver's table.

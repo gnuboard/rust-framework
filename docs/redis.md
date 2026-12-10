@@ -344,4 +344,4 @@ Application::configure().booted(async |app| {
 });
 ```
 
-You can also call `redis::manager().add_connection(..)` and `redis::manager().remove_connection(..)` directly from handlers or console commands. Any requests already using a replaced or removed connection will finish normally, and the old connection closes once they're done. Because registered connections stay in memory until removed, be sure to call `remove_connection` when retiring dynamic connections such as per-tenant servers.
+You can also call `redis::manager().add_connection(..)` and `redis::manager().remove_connection(..)` directly from handlers or console commands, and `redis::manager().set_default_connection(..)` to make another connection the default. Any requests already using a replaced or removed connection will finish normally, and the old connection closes once they're done. Because registered connections stay in memory until removed, be sure to call `remove_connection` when retiring dynamic connections such as per-tenant servers.

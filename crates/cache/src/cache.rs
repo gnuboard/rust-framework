@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use jiff::ZonedDateTimeArithmetic;
 use serde::Serialize;
@@ -40,7 +40,8 @@ pub use self::store::{DiscardStore, ErasedStore, LocksUnsupported, Store, add_to
 ///
 /// Looking up a store never opens its backend. Resolve the manager with [`manager`] or inject it with `Inject<CacheManager>`.
 pub struct CacheManager {
-    default: String,
+    /// The default store's name, which [`set_default_store`](Self::set_default_store) may change.
+    default: RwLock<String>,
     prefix: Arc<str>,
     stores: Mutex<BTreeMap<String, Slot>>,
     drivers: Factories,
@@ -55,7 +56,21 @@ pub type DatabaseStoreFactory = fn(&Container, &crate::config::cache::DatabaseSt
 
 enum Slot {
     Defined(StoreConfig),
-    Created { id: u64, store: Arc<dyn ErasedStore> },
+    /// A created store, and the configuration it was created from, unless the application added it.
+    Created {
+        id: u64,
+        store: Arc<dyn ErasedStore>,
+        config: Option<StoreConfig>,
+    },
+}
+
+impl Slot {
+    fn config(&self) -> Option<&StoreConfig> {
+        match self {
+            Self::Defined(config) => Some(config),
+            Self::Created { config, .. } => config.as_ref(),
+        }
+    }
 }
 
 fn next_store_id() -> u64 {
@@ -98,7 +113,7 @@ impl CacheManagerInternals for CacheManager {
             .collect();
 
         Self {
-            default: config.default.clone(),
+            default: RwLock::new(config.default.clone()),
             prefix: config.prefix.as_str().into(),
             stores: Mutex::new(stores),
             drivers,
@@ -108,11 +123,12 @@ impl CacheManagerInternals for CacheManager {
     }
 
     fn check_default_store(&self) -> Result<()> {
-        if self.stores().contains_key(&self.default) {
+        let default = self.default_store_name();
+        if self.stores().contains_key(&default) {
             return Ok(());
         }
 
-        let message = match self.default.as_str() {
+        let message = match default.as_str() {
             "array" => "default cache store `array` isn't defined; use `memory` for the in-memory store".to_owned(),
             name => format!("default cache store `{name}` isn't defined"),
         };
@@ -148,7 +164,7 @@ impl CacheManager {
     fn resolve(&self, name: &str) -> Result<(u64, Arc<dyn ErasedStore>)> {
         let config = match self.stores().get(name) {
             None => return Err(crate::error::fail(format!("cache store `{name}` isn't defined"))),
-            Some(Slot::Created { id, store }) => return Ok((*id, Arc::clone(store))),
+            Some(Slot::Created { id, store, .. }) => return Ok((*id, Arc::clone(store))),
             Some(Slot::Defined(config)) => config.clone(),
         };
 
@@ -158,13 +174,25 @@ impl CacheManager {
         let mut replaced = None;
         let resolved = {
             let mut stores = self.stores();
-            if let Some(Slot::Created { id, store }) = stores.get(name) {
-                (*id, Arc::clone(store))
-            } else {
-                let id = next_store_id();
-                let resolved = (id, Arc::clone(&created));
-                replaced = stores.insert(name.to_owned(), Slot::Created { id, store: created });
-                resolved
+            match stores.get(name) {
+                Some(Slot::Created { id, store, .. }) => (*id, Arc::clone(store)),
+                // The store was replaced while this one was created, so the replacement wins...
+                Some(Slot::Defined(current)) if current != &config => {
+                    drop(stores);
+                    drop(created);
+                    return self.resolve(name);
+                }
+                _ => {
+                    let id = next_store_id();
+                    let resolved = (id, Arc::clone(&created));
+                    let slot = Slot::Created {
+                        id,
+                        store: created,
+                        config: Some(config.clone()),
+                    };
+                    replaced = stores.insert(name.to_owned(), slot);
+                    resolved
+                }
             }
         };
         drop((replaced, config));
@@ -178,12 +206,95 @@ impl CacheManager {
     ///
     /// Fails when no store has the default name, or when its configuration is invalid.
     pub fn default_store(&self) -> Result<Repository> {
-        self.store(&self.default)
+        self.store(&self.default_store_name())
     }
 
     /// The default store's name.
-    pub fn default_store_name(&self) -> &str {
-        &self.default
+    pub fn default_store_name(&self) -> String {
+        self.default.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Makes another defined store the default store while the application runs, such as after an
+    /// administrator changes the cache settings. The next lookup of the default store returns it.
+    /// Repositories taken before keep the store they had, so a request that already took the
+    /// default store finishes with it.
+    ///
+    /// ```no_run
+    /// # fn example() -> laravel::Result<()> {
+    /// laravel::cache::manager().set_default_store("redis")?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when no store has the name.
+    pub fn set_default_store(&self, name: &str) -> Result<()> {
+        if !self.stores().contains_key(name) {
+            return Err(crate::error::fail(format!("cache store `{name}` isn't defined")));
+        }
+        name.clone_into(&mut self.default.write().unwrap_or_else(PoisonError::into_inner));
+
+        Ok(())
+    }
+
+    /// Replaces a store's configuration, or adds a store, while the application runs, such as
+    /// after an administrator changes the cache settings. The next lookup creates the store from
+    /// the new configuration, and so does the next lookup of a failover store that uses it.
+    /// Repositories taken before keep the store they had.
+    ///
+    /// ```no_run
+    /// # fn example() -> laravel::Result<()> {
+    /// use laravel::config::cache::StoreConfig;
+    ///
+    /// let cache = laravel::cache::manager();
+    /// cache.set_store("sessions", StoreConfig::Memory)?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store's driver isn't registered, or when a failover store uses a store that
+    /// isn't defined or fails over to itself. The store keeps its old configuration then.
+    pub fn set_store(&self, name: &str, config: StoreConfig) -> Result<()> {
+        if let StoreConfig::Custom(store) = &config
+            && !self.drivers.0.contains_key(&store.driver.to_ascii_lowercase())
+        {
+            return Err(crate::error::fail(format!(
+                "cache store `{name}` uses driver `{}`, which isn't registered",
+                store.driver
+            )));
+        }
+
+        let mut stores = self.stores();
+        // Check failovers against every store, counting a store the application added as defined...
+        let mut configs: BTreeMap<String, StoreConfig> = stores
+            .iter()
+            .map(|(name, slot)| (name.clone(), slot.config().cloned().unwrap_or(StoreConfig::Memory)))
+            .collect();
+        configs.insert(name.to_owned(), config.clone());
+        drivers::check_failovers(&configs)?;
+
+        let mut dropped = vec![stores.insert(name.to_owned(), Slot::Defined(config))];
+        // Forget the failover stores that use the replaced store, at any depth...
+        let mut replaced = vec![name.to_owned()];
+        while let Some(stale) = stores.iter().find_map(|(other, slot)| match slot {
+            Slot::Created {
+                config: Some(StoreConfig::Failover(failover)),
+                ..
+            } if failover.stores.iter().any(|store| replaced.contains(store)) => Some(other.clone()),
+            _ => None,
+        }) {
+            let config = stores.get(&stale).and_then(Slot::config).cloned();
+            if let Some(config) = config {
+                dropped.push(stores.insert(stale.clone(), Slot::Defined(config)));
+            }
+            replaced.push(stale);
+        }
+        drop(stores);
+        // Drop the replaced stores after the lock, since dropping them may run a driver's code...
+        drop(dropped);
+
+        Ok(())
     }
 
     /// The names of every configured store in sorted order, including stores that haven't been used yet.
@@ -206,6 +317,7 @@ impl CacheManager {
         let slot = Slot::Created {
             id: next_store_id(),
             store: Arc::new(store),
+            config: None,
         };
         let replaced = self.stores().insert(name.into(), slot);
         drop(replaced);
@@ -285,7 +397,7 @@ impl CacheManager {
 impl fmt::Debug for CacheManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CacheManager")
-            .field("default", &self.default)
+            .field("default", &self.default_store_name())
             .field("prefix", &self.prefix)
             .field("stores", &self.store_names())
             .finish()

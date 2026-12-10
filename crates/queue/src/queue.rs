@@ -320,6 +320,9 @@ type LazyConnection = LazyDriver<ConnectionDefinition, Arc<dyn ErasedDriver>>;
 /// for the life of the application.
 pub struct QueueManager {
     config: QueueConfig,
+    /// The default connection's name, which [`set_default_connection`](Self::set_default_connection)
+    /// may change.
+    default: std::sync::RwLock<String>,
     fakes: Arc<fake::Fakes>,
     drivers: Factories,
     created: Mutex<HashMap<String, Arc<LazyConnection>>>,
@@ -362,6 +365,7 @@ impl QueueManagerInternals for QueueManager {
     fn new(config: &QueueConfig, drivers: Factories, services: Container, testing: bool) -> Self {
         Self {
             config: config.clone(),
+            default: std::sync::RwLock::new(config.default.clone()),
             testing,
             fakes: Arc::default(),
             drivers,
@@ -379,25 +383,49 @@ impl QueueManagerInternals for QueueManager {
     }
 
     fn route(&self, connection: Option<&str>, queue: Option<&str>) -> Result<(String, String)> {
-        let connection = connection.unwrap_or(&self.config.default);
-        let queue = queue.unwrap_or(self.connection(connection)?.queue());
+        let connection = connection.map_or_else(|| self.default_connection(), str::to_owned);
+        let queue = queue.unwrap_or(self.connection(&connection)?.queue()).to_owned();
 
-        Ok((connection.to_owned(), queue.to_owned()))
+        Ok((connection, queue))
     }
 
     fn runs_inline(&self, connection: &str) -> Result<bool> {
         Ok(matches!(
-            self.connection(self.target(connection)?)?,
+            self.connection(&self.target(connection)?)?,
             ConnectionConfig::Sync
         ))
     }
 }
 
 impl QueueManager {
-    /// The default connection's name, from `config.queue.default`.
+    /// The default connection's name, from `config.queue.default` or
+    /// [`set_default_connection`](Self::set_default_connection).
     #[must_use]
-    pub fn default_connection(&self) -> &str {
-        &self.config.default
+    pub fn default_connection(&self) -> String {
+        self.default
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Makes another defined connection the default connection while the application runs, such
+    /// as after an administrator changes the queue settings. Jobs dispatched afterwards without a
+    /// connection of their own go to it. Workers keep the connections they started with.
+    ///
+    /// ```no_run
+    /// # fn example() -> laravel::Result<()> {
+    /// laravel::queue::manager().set_default_connection("redis")?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when no connection has the name.
+    pub fn set_default_connection(&self, name: &str) -> Result<()> {
+        self.connection(name)?;
+        name.clone_into(&mut self.default.write().unwrap_or_else(std::sync::PoisonError::into_inner));
+
+        Ok(())
     }
 
     /// The names of every connection, sorted.
@@ -426,14 +454,18 @@ impl QueueManager {
     /// unless the test sets `QUEUE_CONNECTION`. Jobs, chains, batches, queued listeners, mail, and
     /// notifications that name their own connection therefore still run inline. The named
     /// connection must still be defined.
-    fn target<'a>(&'a self, connection: &'a str) -> Result<&'a str> {
+    fn target(&self, connection: &str) -> Result<String> {
         self.connection(connection)?;
 
-        Ok(if self.testing { &self.config.default } else { connection })
+        Ok(if self.testing {
+            self.default_connection()
+        } else {
+            connection.to_owned()
+        })
     }
 
     async fn push(&self, connection: &str, queue: &str, payload: &Payload, delay: Duration) -> Result<()> {
-        let connection = self.target(connection)?;
+        let connection = &self.target(connection)?;
         match self.connection(connection)? {
             ConnectionConfig::Discard => Ok(()),
             ConnectionConfig::Sync => payload.run_once(connection, queue).await,
@@ -447,7 +479,7 @@ impl QueueManager {
     }
 
     pub(crate) async fn bulk(&self, connection: &str, queue: &str, payloads: &[Payload]) -> Result<()> {
-        let connection = self.target(connection)?;
+        let connection = &self.target(connection)?;
         if matches!(self.connection(connection)?, ConnectionConfig::Discard) {
             return Ok(());
         }
@@ -466,7 +498,7 @@ impl QueueManager {
     /// # async fn example() -> laravel::Result<()> {
     /// let manager = laravel::queue::manager();
     ///
-    /// if let Some(sizes) = manager.sizes(manager.default_connection(), "podcasts").await? {
+    /// if let Some(sizes) = manager.sizes(&manager.default_connection(), "podcasts").await? {
     ///     println!("{} waiting, {} running", sizes.pending, sizes.reserved);
     /// }
     /// # Ok(()) }
@@ -606,7 +638,7 @@ async fn built_in(services: Container, definition: ConnectionDefinition) -> Resu
 impl fmt::Debug for QueueManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QueueManager")
-            .field("default", &self.config.default)
+            .field("default", &self.default_connection())
             .field("connections", &self.connection_names())
             .finish_non_exhaustive()
     }

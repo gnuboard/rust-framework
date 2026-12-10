@@ -11,7 +11,7 @@ use crate::config::session::Driver;
 use crate::container::{Bindings, Container};
 use crate::error::Result;
 
-type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Backend>> + Send + Sync>;
+pub(super) type Factory = Arc<dyn Fn(Container) -> BoxFuture<'static, Result<Backend>> + Send + Sync>;
 
 /// The session drivers that `SESSION_DRIVER` selects from. You may add a store of your own here.
 ///
@@ -79,15 +79,14 @@ pub trait DriversInternals {
 
 impl DriversInternals for Drivers {
     fn register(mut self, app: &mut Bindings) -> Result<()> {
+        let factories = self.factories.clone();
+        app.singleton(move |services| {
+            let factories = factories.clone();
+            async move { Ok(super::SessionManager::new(services, factories)) }
+        });
+
         let config = app.config();
-        let name = match &config.session.driver {
-            Driver::File => "file",
-            Driver::Database => "database",
-            Driver::Redis => "redis",
-            Driver::Cookie => "cookie",
-            Driver::Memory => "memory",
-            Driver::Custom(name) => name,
-        };
+        let name = driver_name(&config.session.driver);
 
         if let Some(factory) = self.factories.remove(&name.to_ascii_lowercase()) {
             app.singleton(move |app| factory(app));
@@ -132,5 +131,17 @@ impl DriversInternals for Drivers {
         }
 
         Ok(())
+    }
+}
+
+/// The name a driver is registered under.
+pub(super) fn driver_name(driver: &Driver) -> &str {
+    match driver {
+        Driver::File => "file",
+        Driver::Database => "database",
+        Driver::Redis => "redis",
+        Driver::Cookie => "cookie",
+        Driver::Memory => "memory",
+        Driver::Custom(name) => name,
     }
 }

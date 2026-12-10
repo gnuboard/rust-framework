@@ -127,7 +127,7 @@ impl DriversInternals for Drivers {
     }
 }
 
-fn check_failovers(stores: &BTreeMap<String, StoreConfig>) -> Result<()> {
+pub(super) fn check_failovers(stores: &BTreeMap<String, StoreConfig>) -> Result<()> {
     fn visit<'a>(name: &'a str, stores: &'a BTreeMap<String, StoreConfig>, path: &mut Vec<&'a str>) -> Result<()> {
         let Some(StoreConfig::Failover(failover)) = stores.get(name) else {
             return Ok(());

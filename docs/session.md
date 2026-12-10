@@ -275,6 +275,17 @@ pub async fn refresh(session: Session) -> &'static str {
 }
 ```
 
+To change the session driver or lifetime for every later request, such as after an administrator saves the session settings, resolve the `SessionManager`. A request already running keeps the store it started with. Sessions don't move between stores, so changing the driver signs out the users whose sessions the old store holds:
+
+```rust
+use laravel::config::session::Driver;
+use laravel::session::SessionManager;
+
+let sessions = app.resolve::<SessionManager>().await?;
+sessions.set_driver(Driver::Database).await?;
+sessions.set_lifetime(30.minutes());
+```
+
 <a name="regenerating-the-session-id"></a>
 ### Regenerating the session ID
 

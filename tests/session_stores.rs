@@ -230,3 +230,51 @@ async fn stores_clean_up_sessions_idle_longer_than_the_requests_lifetime() {
         .await
         .assert_json(json!({ "user": null }));
 }
+
+#[tokio::test]
+async fn the_driver_and_lifetime_can_change_while_the_application_runs() {
+    let sessions = TempDir::new("session-switch");
+    let app = application(Driver::Memory, &sessions);
+    let login = app.post("/login").await;
+    app.get("/show")
+        .with_cookies_from(&login)
+        .await
+        .assert_json(json!({ "user": 7 }));
+
+    // A request that started before the change finishes with the store it started with...
+    let manager = app.resolve::<laravel::session::SessionManager>().await;
+    let gate = app.resolve::<Gate>().await;
+    let (slow, ()) = tokio::join!(app.get("/slow").with_cookies_from(&login), async {
+        gate.started.notified().await;
+        manager.set_driver(Driver::File).await.unwrap();
+        gate.release.notify_one();
+    });
+    slow.assert_ok();
+
+    app.get("/show")
+        .with_cookies_from(&login)
+        .await
+        .assert_json(json!({ "user": null }));
+    let login = app.post("/login").await;
+    app.get("/show")
+        .with_cookies_from(&login)
+        .await
+        .assert_json(json!({ "user": 7 }));
+    assert!(
+        std::fs::read_dir(sessions.to_path_buf()).unwrap().count() > 0,
+        "the file store holds the new sessions"
+    );
+
+    assert_eq!(manager.lifetime(), None);
+    manager.set_lifetime(laravel::time::ToSpan::minutes(30));
+    let mut ages = max_ages(&app.get("/id").await);
+    ages.sort();
+    assert_eq!(
+        ages,
+        [
+            ("XSRF-TOKEN".to_owned(), Some(1800)),
+            ("laravel_session".to_owned(), Some(1800))
+        ]
+    );
+    assert!(manager.set_driver(Driver::Custom("dynamodb".into())).await.is_err());
+}

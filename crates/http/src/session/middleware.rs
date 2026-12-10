@@ -60,12 +60,26 @@ impl Middleware for StartSession {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
         let shared = request.shared_config();
         let config = &shared.session;
-        let backend = crate::resolve::<Backend>().await?;
+        let sessions = crate::resolve::<super::SessionManager>().await?;
+        // A request keeps the store it started with, even when the driver changes while it runs...
+        let replaced = sessions.backend();
+        let configured;
+        let backend: &Backend = match &replaced {
+            Some(backend) => backend,
+            None => {
+                configured = crate::resolve::<Backend>().await?;
+                &configured
+            }
+        };
+        let lifetime = sessions.lifetime().unwrap_or(*config.lifetime);
         let encrypter = backend.encrypter(&request, config)?;
 
         let session = backend
-            .start(request.cookie(&config.cookie), config, encrypter.as_ref())
+            .start(request.cookie(&config.cookie), lifetime, encrypter.as_ref())
             .await?;
+        if sessions.lifetime().is_some() {
+            session.keep_for(lifetime);
+        }
         if let Some(SessionSeed(values)) = request.extensions_mut().remove::<SessionSeed>() {
             for (key, value) in values {
                 session.put(&key, value);
@@ -134,13 +148,13 @@ impl Backend {
     async fn start(
         &self,
         incoming: Option<String>,
-        config: &SessionConfig,
+        lifetime: Duration,
         encrypter: Option<&Encrypter>,
     ) -> Result<Session> {
         match self {
             Self::Store(store) => {
                 let stored = match incoming.filter(|id| is_valid_id(id)) {
-                    Some(id) => store.read(&id, *config.lifetime).await?.map(|payload| (id, payload)),
+                    Some(id) => store.read(&id, lifetime).await?.map(|payload| (id, payload)),
                     None => None,
                 };
 

@@ -221,6 +221,29 @@ async fn the_application_refuses_to_start_with_an_undefined_default_connection()
 }
 
 #[tokio::test]
+async fn the_default_connection_can_change_while_the_application_runs() {
+    let app = configure("sync").create();
+    app.scope(async || {
+        let queue = queue::fake();
+        let manager = queue::manager();
+        Ping.dispatch().await.unwrap();
+
+        manager.set_default_connection("database").unwrap();
+        assert_eq!(manager.default_connection(), "database");
+        Ping.dispatch().await.unwrap();
+        assert!(manager.set_default_connection("missing").is_err());
+
+        let connections: Vec<_> = queue
+            .pushed::<Ping>()
+            .iter()
+            .map(|pushed| pushed.connection().to_owned())
+            .collect();
+        assert_eq!(connections, ["sync", "database"]);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn fakes_record_jobs_with_where_they_were_sent() {
     let app = configure("sync").create();
     app.scope(async || {
