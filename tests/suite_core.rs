@@ -9,6 +9,7 @@ mod cache;
 mod cache_database;
 mod cache_extensions;
 mod cache_failover;
+mod cache_file;
 mod cache_headers;
 mod cache_logging;
 #[cfg(feature = "redis")]

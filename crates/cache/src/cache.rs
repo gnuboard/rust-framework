@@ -2,6 +2,7 @@
 
 mod drivers;
 mod failover;
+mod file;
 mod lazy;
 mod lock;
 mod memo;
@@ -218,6 +219,16 @@ impl CacheManager {
         match config {
             StoreConfig::Memory => Ok(Arc::new(MemoryStore::default())),
             StoreConfig::Discard => Ok(Arc::new(DiscardStore)),
+            StoreConfig::File(store) => {
+                let base = &self.services.config().app.base_path;
+                let path = base.join(&store.path);
+                let locks = store
+                    .lock_path
+                    .as_ref()
+                    .map_or_else(|| path.join("locks"), |locks| base.join(locks));
+
+                Ok(Arc::new(file::FileStore::new(path, locks, store.permission)))
+            }
             StoreConfig::Database(store) => match self.database {
                 Some(create) => create(&self.services, store),
                 None => Ok(self.unavailable(

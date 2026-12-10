@@ -4,6 +4,7 @@
 - [Configuration](#configuration)
     - [The database store](#the-database-store)
     - [The Redis store](#the-redis-store)
+    - [The file store](#the-file-store)
     - [Failing over](#failing-over)
     - [Defining your own stores](#defining-your-own-stores)
 - [Using the cache](#using-the-cache)
@@ -133,8 +134,21 @@ Use `REDIS_CACHE_CONNECTION` and `REDIS_CACHE_LOCK_CONNECTION` if you want to ro
 > [!WARNING]
 > Flushing the `redis` store deletes every key in that connection's Redis database, regardless of prefix. Keep the `cache` connection on its own Redis database, as the default configuration does. When values and locks share a database (for example, on a [cluster](redis.md#clusters)), a cached value and a lock with the same name share the same Redis key, so give them distinct names.
 
-<a name="failing-over"></a>
-### Failing over
+<a name="the-file-store"></a>
+### The file store
+
+The `file` driver keeps each value in its own file on the server, as Laravel's file cache does. It isn't one of the built-in stores, so add it in your `src/config/cache.rs` [configuration file](#defining-your-own-stores), then select it with `CACHE_STORE=file`:
+
+```rust
+use laravel::config::cache::FileStore;
+
+cache.add_store("file", FileStore::default());
+```
+
+`FileStore::default()` keeps values in `storage/framework/cache/data`, and `FileStore::new(path)` in another directory. A relative directory resolves against your application's base path. Each value's file is named after the SHA-1 hash of its key and holds the value's expiration as ten digits of Unix time, followed by the value. Reading an expired value deletes its file, and other expired files stay until something reads them or the store is flushed.
+
+Writes lock the value's file, so processes on the same server, or servers that share the directory, share the store's values, counters, and [atomic locks](#atomic-locks). Locks are files in the `locks` directory inside the store's directory, or in the directory you give to `lock_path`. Flushing the store deletes every value and leaves that directory alone. To give the files a mode other than your process's default, such as for a directory that several users share, chain `.permission(0o664)`.
+
 
 If your primary cache store becomes unavailable, requests that read or write the cache will fail unless you configure failover. A `failover` store tries a list of stores in order, falling back to the next store whenever an operation fails. The built-in `failover` store tries `database` first, then `memory`:
 

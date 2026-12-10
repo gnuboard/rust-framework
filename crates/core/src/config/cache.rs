@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::ZonedDateTimeArithmetic;
@@ -115,6 +116,8 @@ pub enum StoreConfig {
     /// the feature, every operation on the store fails, so a failover store moves on to its next
     /// store.
     Redis(RedisStore),
+    /// Keeps each value in a file under a directory on the server.
+    File(FileStore),
     /// Keeps nothing, so every read misses. Use it to turn caching off.
     Discard,
     /// Keeps values in the first of several other stores that works. To learn more, read
@@ -180,6 +183,7 @@ impl StoreConfig {
             Self::Memory => "memory",
             Self::Database(_) => "database",
             Self::Redis(_) => "redis",
+            Self::File(_) => "file",
             Self::Discard => "discard",
             Self::Failover(_) => "failover",
             Self::Custom(store) => &store.driver,
@@ -445,6 +449,81 @@ impl Default for RedisStore {
 impl From<RedisStore> for StoreConfig {
     fn from(store: RedisStore) -> Self {
         Self::Redis(store)
+    }
+}
+
+/// A store that keeps each value in a file under a directory, with the `file` driver, as
+/// Laravel's file cache does.
+///
+/// A relative directory resolves against the application's
+/// [base path](crate::config::app::App::base_path). Each value's file is named after the SHA-1
+/// hash of its key, under two levels of directories, and holds the value's expiration as ten
+/// digits of Unix time, followed by the value. Reading an expired value deletes its file. Writes
+/// lock the file, so processes that share the directory can share the store, its counters, and
+/// its locks.
+///
+/// Locks are files in the lock directory, which is the `locks` directory inside the store's
+/// directory unless you set another. Flushing the store deletes every value and leaves the lock
+/// directory alone. A lock directory that holds a store's values, as Laravel's default
+/// `lock_path` does, loses its locks when the store is flushed.
+///
+/// ```
+/// use laravel::config::cache::{Cache, FileStore};
+///
+/// let mut cache = Cache::default();
+/// cache.add_store("file", FileStore::new("storage/framework/cache/data"));
+/// cache.add_store(
+///     "shared",
+///     FileStore::new("/mnt/shared/cache").lock_path("/mnt/shared/cache-locks").permission(0o664),
+/// );
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileStore {
+    /// The directory that holds the values.
+    pub path: PathBuf,
+    /// The directory that holds the locks, or `None` for `locks` inside [`path`](Self::path).
+    pub lock_path: Option<PathBuf>,
+    /// The Unix mode of the files the store writes, or `None` to keep the process's default.
+    pub permission: Option<u32>,
+}
+
+impl FileStore {
+    /// Returns a store in `path`, with its locks in `path/locks`.
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            lock_path: None,
+            permission: None,
+        }
+    }
+
+    /// Sets the directory that holds the locks.
+    #[must_use]
+    pub fn lock_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.lock_path = Some(path.into());
+        self
+    }
+
+    /// Sets the Unix mode of the files the store writes, such as `0o664` for a directory that
+    /// several users share.
+    #[must_use]
+    pub const fn permission(mut self, mode: u32) -> Self {
+        self.permission = Some(mode);
+        self
+    }
+}
+
+impl Default for FileStore {
+    /// The store in `storage/framework/cache/data`, as Laravel configures its `file` store.
+    fn default() -> Self {
+        Self::new("storage/framework/cache/data")
+    }
+}
+
+impl From<FileStore> for StoreConfig {
+    fn from(store: FileStore) -> Self {
+        Self::File(store)
     }
 }
 
