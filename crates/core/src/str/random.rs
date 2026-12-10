@@ -119,6 +119,64 @@ pub fn uuid7() -> Uuid {
     uuid::Builder::from_unix_timestamp_millis(milliseconds(), &random).into_uuid()
 }
 
+/// Generates a version 4 UUID whose first 48 bits hold the system time, as PHP Laravel's
+/// `Str::orderedUuid` does, so IDs that PHP and Rust create together sort by time in the same way.
+///
+/// The time counts units of 10 microseconds since the Unix epoch, and the other bits are random,
+/// apart from the version and variant bits. IDs from the same 10 microseconds sort in random order.
+/// For new tables, prefer [`uuid7`], the standard time-ordered UUID.
+///
+/// ```
+/// let first = laravel::str::ordered_uuid();
+/// std::thread::sleep(std::time::Duration::from_millis(2));
+///
+/// assert_eq!(first.get_version_num(), 4);
+/// assert!(laravel::str::ordered_uuid() > first);
+/// ```
+///
+/// # Panics
+///
+/// Panics when the operating system can't provide random bytes.
+#[must_use]
+pub fn ordered_uuid() -> Uuid {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let units = u128::from(since_epoch.as_secs()) * 100_000 + u128::from(since_epoch.subsec_micros() / 10);
+    let mut uuid: [u8; 16] = bytes();
+    uuid[..6].copy_from_slice(&(units & 0xFFFF_FFFF_FFFF).to_be_bytes()[10..]);
+
+    uuid::Builder::from_random_bytes(uuid).into_uuid()
+}
+
+/// Fills a buffer of `length` bytes from the operating system's secure random number generator,
+/// for keys, salts, and tokens, as PHP's `random_bytes` does.
+///
+/// ```
+/// let salt = laravel::str::random_bytes(16);
+///
+/// assert_eq!(salt.len(), 16);
+/// ```
+///
+/// # Panics
+///
+/// Panics when the operating system can't provide random bytes.
+#[must_use]
+pub fn random_bytes(length: usize) -> Vec<u8> {
+    try_random_bytes(length).expect("the operating system couldn't provide random bytes")
+}
+
+/// Fills a buffer of random bytes, as [`random_bytes`] does, and returns an error instead of
+/// panicking.
+///
+/// # Errors
+///
+/// Fails when the operating system can't provide random bytes.
+pub fn try_random_bytes(length: usize) -> Result<Vec<u8>, getrandom::Error> {
+    let mut bytes = vec![0; length];
+    getrandom::fill(&mut bytes)?;
+
+    Ok(bytes)
+}
+
 /// Generates a ULID, a 26-character ID that holds the system time in milliseconds followed by
 /// random bits.
 ///

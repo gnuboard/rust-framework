@@ -7,9 +7,9 @@ mod inflect;
 mod random;
 mod text;
 
+pub use self::random::{ordered_uuid, password, random, random_bytes, ulid, uuid, uuid7};
 #[doc(hidden)]
-pub use self::random::try_random;
-pub use self::random::{password, random, ulid, uuid, uuid7};
+pub use self::random::{try_random, try_random_bytes};
 pub use ulid::Ulid;
 pub use uuid::Uuid;
 

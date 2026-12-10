@@ -163,6 +163,8 @@ let token: String = str::random(40);         // 40 letters and digits
 let password: String = str::password(16);    // letters, digits, and symbols
 let id: Uuid = str::uuid();                  // a version 4 UUID
 let ordered: Uuid = str::uuid7();            // a version 7 UUID, which sorts by time
+let comb: Uuid = str::ordered_uuid();        // a version 4 UUID that starts with the time, as PHP Laravel's orderedUuid makes
+let salt: Vec<u8> = str::random_bytes(16);   // 16 secure random bytes
 let ulid: Ulid = str::ulid();                // a ULID, such as 01K7XRWX0E4CMFRGZ8F5T0XFJN
 ```
 
