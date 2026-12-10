@@ -523,6 +523,15 @@ pub struct SchemaOptions {
     /// The MySQL and MariaDB column type of `timestamp` columns, including those of `timestamps`
     /// and `soft_deletes`. Defaults to [`TimestampType::DateTime`].
     pub timestamp_type: TimestampType,
+    /// Whether `create` adds a new table's foreign keys with `alter table` after it creates the
+    /// table, in the order of the blueprint's indexes and foreign keys, as Laravel's PHP schema
+    /// builder does on MySQL, MariaDB, and PostgreSQL. Defaults to `false`, which defines them in
+    /// `create table`. SQLite can't add foreign keys to a table, so it always defines them there.
+    ///
+    /// On MySQL and MariaDB, the order decides which index a foreign key uses: a foreign key added
+    /// after an index that starts with its columns uses that index, and one added before creates
+    /// an index of its own, named after the foreign key.
+    pub foreign_keys_after_create: bool,
 }
 
 /// The MySQL and MariaDB column type of the schema builder's `timestamp` columns. Other databases
@@ -557,6 +566,7 @@ impl SchemaOptions {
             collation: None,
             engine: None,
             timestamp_type: TimestampType::DateTime,
+            foreign_keys_after_create: false,
         }
     }
 
@@ -601,6 +611,14 @@ impl SchemaOptions {
     #[must_use]
     pub const fn timestamp_type(mut self, timestamp_type: TimestampType) -> Self {
         self.timestamp_type = timestamp_type;
+        self
+    }
+
+    /// Sets whether `create` adds a new table's foreign keys after it creates the table, in the
+    /// blueprint's order, as Laravel's PHP schema builder does.
+    #[must_use]
+    pub const fn foreign_keys_after_create(mut self, after: bool) -> Self {
+        self.foreign_keys_after_create = after;
         self
     }
 }

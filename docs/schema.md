@@ -440,6 +440,8 @@ table.drop_foreign(["user_id"]);
 table.drop_constrained_foreign_id("author_id");
 ```
 
+`create` defines a new table's foreign keys in its `create table` statement. Laravel's PHP schema builder instead adds them with `alter table` after it creates the table, in the order of the blueprint's indexes and foreign keys. On MySQL and MariaDB, that order decides which index each foreign key uses: a foreign key added after an index that starts with its columns uses that index, while one added before creates an index of its own named after the foreign key. To match tables that a PHP application made, set `.foreign_keys_after_create(true)` on the connection's [`SchemaOptions`](#table-options). SQLite can't add foreign keys to an existing table, so it keeps them in `create table`.
+
 <a name="turning-foreign-key-checks-off"></a>
 ### Turning foreign key checks off
 

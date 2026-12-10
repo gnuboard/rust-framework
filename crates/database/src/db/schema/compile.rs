@@ -171,8 +171,12 @@ impl Ddl {
         if !primary.is_empty() {
             definitions.push(format!("primary key ({})", self.columns(&primary)));
         }
-        for foreign in foreign_keys(blueprint) {
-            definitions.push(self.foreign(blueprint, foreign));
+        // SQLite can't add a foreign key to a table, so its foreign keys stay in `create table`...
+        let foreign_keys_after = self.schema.foreign_keys_after_create && self.driver != Driver::Sqlite;
+        if !foreign_keys_after {
+            for foreign in foreign_keys(blueprint) {
+                definitions.push(self.foreign(blueprint, foreign));
+            }
         }
         for command in &blueprint.commands {
             if let Command::Check { name, condition } = command {
@@ -206,10 +210,10 @@ impl Ddl {
 
         self.after_columns(blueprint)?;
         for command in &blueprint.commands {
-            if let Command::Index(index) = command
-                && index.kind != IndexKind::Primary
-            {
-                self.add_index(blueprint, index)?;
+            match command {
+                Command::Index(index) if index.kind != IndexKind::Primary => self.add_index(blueprint, index)?,
+                Command::Foreign(foreign) if foreign_keys_after => self.add_foreign(blueprint, foreign),
+                _ => {}
             }
         }
         // MySQL and MariaDB write the comment into `create table`...

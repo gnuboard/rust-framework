@@ -573,6 +573,96 @@ async fn index_types_and_starting_values_on_mysql() -> laravel::Result<()> {
     db.schema().drop("sb_articles").await
 }
 
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn foreign_keys_after_create_follow_the_blueprints_order() {
+    let options = SchemaOptions::new().foreign_keys_after_create(true);
+    let members = |table: &mut Blueprint| {
+        table.id();
+        table.foreign_id("team_id").references("teams").cascade_on_delete();
+        table.foreign_id("role_id");
+        table.index(["role_id", "joined_at"]);
+        table.foreign(["role_id"]).references("roles", ["id"]);
+    };
+
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .create("members", members)),
+        [
+            "create table `members` (`id` bigint unsigned not null auto_increment primary key, `team_id` bigint unsigned not null, `role_id` bigint unsigned not null)",
+            "alter table `members` add constraint `members_team_id_foreign` foreign key (`team_id`) references `teams` (`id`) on delete cascade",
+            "alter table `members` add index `members_role_id_joined_at_index`(`role_id`, `joined_at`)",
+            "alter table `members` add constraint `members_role_id_foreign` foreign key (`role_id`) references `roles` (`id`)",
+        ]
+    );
+    assert_eq!(
+        sql(&with_schema("postgres://localhost/laravel", options.clone())
+            .schema()
+            .create("members", members))[1],
+        r#"alter table "members" add constraint "members_team_id_foreign" foreign key ("team_id") references "teams" ("id") on delete cascade"#
+    );
+    let sqlite = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new("sqlite::memory:").schema(options))
+        .unwrap();
+    assert!(
+        sql(&sqlite.schema().create("members", members))[0]
+            .contains("constraint `members_role_id_foreign` foreign key"),
+        "SQLite keeps them in `create table`"
+    );
+    assert!(
+        sql(&mysql().schema().create("members", members))[0]
+            .contains("constraint `members_team_id_foreign` foreign key"),
+        "by default they stay in `create table`"
+    );
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn foreign_keys_after_create_use_earlier_indexes_on_mysql() -> laravel::Result<()> {
+    let url = crate::support::mysql_or_mariadb_url().await?;
+    let db = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new(url).schema(SchemaOptions::new().foreign_keys_after_create(true)))?;
+    let names = async |table: &str| -> laravel::Result<Vec<String>> {
+        Ok(db
+            .schema()
+            .indexes(table)
+            .await?
+            .into_iter()
+            .map(|index| index.name)
+            .collect())
+    };
+    for table in ["sb_members", "sb_roles"] {
+        db.schema().drop_if_exists(table).await?;
+    }
+    db.schema()
+        .create("sb_roles", |table| {
+            table.id();
+        })
+        .await?;
+
+    // The index comes first, so the foreign key uses it and makes no index of its own...
+    db.schema()
+        .create("sb_members", |table| {
+            table.id();
+            table.foreign_id("role_id");
+            table.timestamp("joined_at");
+            table.index(["role_id", "joined_at"]);
+            table.foreign(["role_id"]).references("sb_roles", ["id"]);
+        })
+        .await?;
+    assert_eq!(
+        names("sb_members").await?,
+        ["PRIMARY", "sb_members_role_id_joined_at_index"]
+    );
+
+    for table in ["sb_members", "sb_roles"] {
+        db.schema().drop(table).await?;
+    }
+    Ok(())
+}
+
 fn types(table: &mut Blueprint) {
     table.increments("a");
     table.tiny_integer("b");
