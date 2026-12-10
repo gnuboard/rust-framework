@@ -567,17 +567,18 @@ pub(super) struct Pools {
     pub(super) writer: Group,
     /// Readers, when the configuration names them. Reads use the writer otherwise.
     pub(super) reader: Option<Group>,
-    /// A connection of their own for handles outside the transaction, which a pinned writer's one
-    /// connection can't give them while a transaction holds it. SQLite has none, so those handles
-    /// use the writer.
+    /// A connection of their own for handles outside the transaction, which a test's one writer
+    /// connection can't give them while a transaction holds it: the test's own transaction, or one
+    /// the application opens, such as a `seed_once` seeder's while a test database is rebuilt.
+    /// SQLite has none, so those handles use the writer.
     pub(super) outside_transaction: Option<Group>,
 }
 
 impl Pools {
     pub(super) fn new(mode: Mode, config: &ConnectionConfig) -> Self {
         let reader = (matches!(mode, Mode::Configured) && config.read.is_some()).then(|| Group::new(mode.clone()));
-        let outside_transaction = (matches!(mode, Mode::Test { pinned: true, .. }) && !is_sqlite(&config.source))
-            .then(|| Group::new(mode.clone()));
+        let outside_transaction =
+            (matches!(mode, Mode::Test { .. }) && !is_sqlite(&config.source)).then(|| Group::new(mode.clone()));
         Self {
             writer: Group::new(mode),
             reader,

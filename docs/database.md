@@ -833,7 +833,7 @@ Calling `db::transaction` inside another transaction's closure creates a savepoi
 A few queries behave differently inside a transaction:
 
 - A query from a task started with `task::spawn` fails, because the task could outlive the transaction. Await the work inside the transaction instead, or start it after the commit.
-- To write something that must survive a rollback (like an audit entry), run it on `db::default_connection()?.outside_transaction()`.
+- To write something that must survive a rollback (like an audit entry), run it on `db::default_connection()?.outside_transaction()`. In a test that refreshes the database, on PostgreSQL, MySQL, and MariaDB, that handle has a connection of its own, including while a `seed_once` seeder's transaction holds the test's connection.
 - On MySQL and SQLite, a query inside an `each` closure fails, because the cursor holds the transaction's connection. Read the rows with `select` first.
 - MySQL commits the transaction when it runs a statement that changes a table (`CREATE TABLE`, for example), so keep schema changes out of transactions.
 
