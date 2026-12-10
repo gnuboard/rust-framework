@@ -2,7 +2,6 @@ use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::DatabaseManager;
 use serde_json::{Map, Value, json};
 
-#[cfg(feature = "database-sqlite")]
 #[tokio::test]
 async fn rows_read_into_json_objects_keyed_by_column() -> laravel::Result<()> {
     let mut config = ConnectionConfig::new("sqlite::memory:");

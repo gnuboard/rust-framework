@@ -20,6 +20,7 @@ mod database_queries;
 mod database_query_aggregates;
 #[cfg(feature = "database-sqlite")]
 mod database_query_builder;
+#[cfg(feature = "database-sqlite")]
 mod database_rows_as_maps;
 #[cfg(feature = "database-sqlite")]
 mod database_schema;

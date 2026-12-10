@@ -256,7 +256,7 @@ impl RouteTable {
                 .chain(route.middleware.names())
                 .map(str::to_owned)
                 .collect(),
-            stack: group_middleware.clone().with(route.middleware.clone()),
+            stack: group_middleware.with(route.middleware.clone()),
         };
 
         if let Some(handler) = route.target.handler() {

@@ -223,7 +223,7 @@ async fn rows(app: &Application) -> laravel::Result<Vec<String>> {
         .select()
         .await?;
 
-    rows.iter().map(|row| Ok(row.try_get(0_usize)?)).collect()
+    rows.iter().map(|row| row.try_get(0_usize)).collect()
 }
 
 async fn identity(app: &Application, id: &str) -> laravel::Result<(Option<i64>, Option<String>, Option<String>)> {

@@ -1,5 +1,7 @@
 //! `Set-Cookie` headers written the way PHP Laravel writes them.
 
+use std::fmt::Write as _;
+
 use http::{HeaderValue, header};
 use jiff::Timestamp;
 
@@ -79,7 +81,7 @@ pub(crate) fn php_set_cookie(value: &HeaderValue, now: Timestamp) -> Option<Head
         let expires = now
             .checked_sub(jiff::SignedDuration::from_secs(DELETED_EXPIRES_AGO))
             .ok()?;
-        header.push_str(&format!("deleted; expires={}; Max-Age=0", http_date(expires)));
+        let _ = write!(header, "deleted; expires={}; Max-Age=0", http_date(expires));
     } else {
         header.push_str(&raw_url_encode(cookie.value()));
 
@@ -98,7 +100,7 @@ pub(crate) fn php_set_cookie(value: &HeaderValue, now: Timestamp) -> Option<Head
 
         if let Some(expires) = expires {
             let max_age = (expires.as_second() - now.as_second()).max(0);
-            header.push_str(&format!("; expires={}; Max-Age={max_age}", http_date(expires)));
+            let _ = write!(header, "; expires={}; Max-Age={max_age}", http_date(expires));
         }
     }
 
@@ -144,7 +146,7 @@ fn encode_name(name: &str) -> String {
     for character in name.chars() {
         match character {
             '=' | ',' | ';' | ' ' | '\t' | '\r' | '\n' | '\u{b}' | '\u{c}' => {
-                encoded.push_str(&format!("%{:02X}", character as u32));
+                let _ = write!(encoded, "%{:02X}", character as u32);
             }
             other => encoded.push(other),
         }
