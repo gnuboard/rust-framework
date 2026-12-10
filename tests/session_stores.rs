@@ -261,7 +261,7 @@ async fn the_driver_and_lifetime_can_change_while_the_application_runs() {
         .await
         .assert_json(json!({ "user": 7 }));
     assert!(
-        std::fs::read_dir(sessions.to_path_buf()).unwrap().count() > 0,
+        std::fs::read_dir(&*sessions).unwrap().count() > 0,
         "the file store holds the new sessions"
     );
 
