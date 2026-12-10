@@ -330,6 +330,61 @@ async fn services_are_built_when_first_resolved_not_at_boot() {
 }
 
 #[tokio::test]
+async fn synchronous_code_gets_only_services_that_are_already_built() {
+    use laravel::container::resolved;
+
+    struct Instance(&'static str);
+    struct Singleton;
+    struct Transient;
+    struct Unregistered;
+
+    let builds = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(testing)
+        .with_services({
+            let builds = Arc::clone(&builds);
+            move |services| {
+                services.instance(Instance("registered"));
+                services.singleton(move |_| {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    async { Ok(Singleton) }
+                });
+                services.bind(|_| async { Ok(Transient) });
+                services.instance_as::<dyn SequenceStore>(Arc::new(AtomicSequence::default()));
+            }
+        })
+        .create();
+
+    assert!(resolved::<Instance>().is_none(), "there's no application here");
+
+    app.scope(async || {
+        assert_eq!(resolved::<Instance>().map(|instance| instance.0), Some("registered"));
+        assert_eq!(resolved::<dyn SequenceStore>().map(|store| store.next()), Some(0));
+        assert!(resolved::<Unregistered>().is_none());
+
+        assert!(resolved::<Singleton>().is_none(), "the factory hasn't run");
+        let built = laravel::resolve::<Singleton>().await.unwrap();
+        let shared = resolved::<Singleton>().expect("the singleton is built");
+        assert!(std::ptr::eq(&*built, &*shared));
+
+        laravel::resolve::<Transient>().await.unwrap();
+        assert!(
+            resolved::<Transient>().is_none(),
+            "a transient binding keeps no instance"
+        );
+    })
+    .await;
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+
+    app.swap(Instance("swapped"));
+    app.scope(async || {
+        assert_eq!(resolved::<Instance>().map(|instance| instance.0), Some("swapped"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn failed_builds_are_reported_and_tried_again() {
     use std::io;
 

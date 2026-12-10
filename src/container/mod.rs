@@ -13,6 +13,7 @@
 //!   callback receives.
 //! - To use a service, a handler takes an [`Inject`] argument. Other code calls [`resolve`], and
 //!   factories and boot hooks resolve services through the [`Container`] they receive.
+//!   Synchronous code calls [`resolved`] for a service that's already built.
 //!
 //! The container builds a singleton once and shares it, and builds a transient service on every
 //! resolution. A resolution fails when the service isn't registered, when it depends on itself,
@@ -63,7 +64,7 @@ pub(crate) use laravel_core::container::*;
 #[doc(hidden)]
 pub use laravel_core::container::{__Dependency, __Injectable, Requirement};
 #[doc(inline)]
-pub use laravel_core::container::{Callback, CallbackResult, Container, Inject, bind, resolve, singleton};
+pub use laravel_core::container::{Callback, CallbackResult, Container, Inject, bind, resolve, resolved, singleton};
 
 pub use self::registrar::Registrar;
 #[doc(hidden)]

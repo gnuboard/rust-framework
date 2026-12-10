@@ -353,6 +353,20 @@ pub async fn charge_monthly_fee() -> laravel::Result<()> {
 
 `laravel::resolve` works anywhere your application runs: in requests, commands, jobs, boot hooks, and tests.
 
+Synchronous code can't `.await`, such as a `Display` implementation or a helper that formats a price. It may call `laravel::container::resolved` instead, which returns a service the container has already built, without building it. This helper adds tax with the [`Pricing` instance](#registering-services-in-app):
+
+```rust
+use laravel::container::resolved;
+
+use crate::services::pricing::Pricing;
+
+pub fn with_tax(cents: u64) -> Option<u64> {
+    Some(resolved::<Pricing>()?.with_tax(cents))
+}
+```
+
+A service you register with `app.instance(..)` is always built. A singleton is built once something resolves it, so [resolve it when the application boots](#when-the-application-boots) if synchronous code needs it from the first request. `resolved` returns `None` outside your application, when nothing is registered for the type, when a singleton hasn't been built yet, and for a [transient binding](#building-a-fresh-service-each-time), which has no instance to share.
+
 <a name="when-the-application-boots"></a>
 ### When the application boots
 

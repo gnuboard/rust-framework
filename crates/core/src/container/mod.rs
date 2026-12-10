@@ -246,6 +246,35 @@ pub fn resolve<T: ?Sized + Send + Sync + 'static>() -> impl Future<Output = Resu
     }
 }
 
+/// Returns a service the container has already built, without waiting and without building it.
+///
+/// Use `resolved` in synchronous code that can't `.await` [`resolve`], such as a helper that
+/// formats a value or a `Display` implementation. A service registered with `app.instance(..)` is
+/// always built. A singleton is built once something resolves it, so a synchronous helper that
+/// needs a factory's service should only run after that, or the service should be resolved in a
+/// `booted` callback.
+///
+/// ```
+/// use laravel::container::resolved;
+///
+/// pub struct Pricing {
+///     currency: &'static str,
+/// }
+///
+/// pub fn currency() -> &'static str {
+///     resolved::<Pricing>().map_or("USD", |pricing| pricing.currency)
+/// }
+/// ```
+///
+/// Returns `None` outside an application, when no service is registered as `T`, when a
+/// singleton's factory hasn't run yet, and for a transient binding, which has nothing to share.
+#[must_use]
+pub fn resolved<T: ?Sized + Send + Sync + 'static>() -> Option<Inject<T>> {
+    Context::with_current(|context| context.services().built())
+        .flatten()
+        .map(Inject)
+}
+
 /// A service from the container, as a handler or middleware argument.
 ///
 /// `Inject<T>` dereferences to `T`.
