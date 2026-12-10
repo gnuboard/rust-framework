@@ -1258,6 +1258,41 @@ fn backslashes_in_mysql_comments_and_mariadb_expressions_need_the_session_mode()
     );
 }
 
+#[cfg(feature = "database-mysql")]
+#[test]
+fn a_connection_that_sets_the_sql_mode_writes_backslashes_for_it() {
+    let comment = |url: &str| {
+        sql(&connect(url).schema().create("files", |table| {
+            table.string("path").comment(r"C:\files");
+        }))
+    };
+
+    assert_eq!(
+        comment("mysql://localhost/laravel?strict=true"),
+        [r"create table `files` (`path` varchar(255) not null comment 'C:\\files')"]
+    );
+    assert_eq!(
+        comment("mariadb://localhost/laravel?sql_mode=NO_BACKSLASH_ESCAPES,STRICT_TRANS_TABLES"),
+        [r"create table `files` (`path` varchar(255) not null comment 'C:\files')"]
+    );
+
+    let initialized = ConnectionConfig::new("mysql://localhost/laravel?strict=true")
+        .initialize("SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'");
+    let changed = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(initialized)
+        .unwrap();
+    assert!(
+        changed
+            .schema()
+            .create("files", |table| {
+                table.string("path").comment(r"C:\files");
+            })
+            .to_sql()
+            .is_err(),
+        "SQL that runs after the mode is set may change it"
+    );
+}
+
 /// Comments and enumeration values with backslashes, which a session reads by its SQL mode.
 #[cfg(feature = "database-mysql")]
 async fn backslashes_contract(db: Connection) -> laravel::Result<()> {

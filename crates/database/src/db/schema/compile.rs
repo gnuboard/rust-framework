@@ -42,6 +42,29 @@ pub(crate) enum Backslashes {
 }
 
 impl Backslashes {
+    /// How the sessions of a connection read a backslash, when the connection's settings choose
+    /// their SQL mode, as `MySqlOptions::sql_mode` or a URL's `sql_mode` and `strict` do. The mode
+    /// is unknown when the settings keep the server's, or when the connection's own initial SQL
+    /// mentions `sql_mode`, since it may change the mode after it's set.
+    pub(crate) fn configured(driver: Driver, config: &ConnectionConfig) -> Self {
+        #[cfg(feature = "database-mysql")]
+        if matches!(driver, Driver::MySql | Driver::MariaDb)
+            && !config
+                .init_sql
+                .iter()
+                .any(|sql| sql.as_ref().to_ascii_lowercase().contains("sql_mode"))
+            && let Ok(crate::db::driver::options::DriverOptions::MySql { options, .. }) =
+                crate::db::driver::options::DriverOptions::resolve(&config.source, std::path::Path::new(""), None)
+            && let Some(mode) = &options.sql_mode
+        {
+            // Only the version's `NO_AUTO_CREATE_USER` differs, which doesn't change backslashes...
+            return Self::of_sql_mode(&mode.modes((8, 0, 11)));
+        }
+        let _ = (driver, config);
+
+        Self::Unknown
+    }
+
     /// How a session whose `sql_mode` is `mode` reads a backslash.
     pub(crate) fn of_sql_mode(mode: &str) -> Self {
         if mode

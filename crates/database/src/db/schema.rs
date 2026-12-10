@@ -358,14 +358,17 @@ impl Change<'_> {
     /// SQLite. On SQLite, also returns an error when the change rebuilds the table, renames an
     /// index, or drops a column, because those changes read the table's current definition when
     /// they run. On MySQL and MariaDB, also returns an error when a comment or an enumeration value
-    /// contains a backslash, which the session's `NO_BACKSLASH_ESCAPES` mode decides how to write;
-    /// awaiting the change reads the mode first.
+    /// contains a backslash, which the session's `NO_BACKSLASH_ESCAPES` mode decides how to write,
+    /// unless the connection's settings set the session's SQL mode, as
+    /// [`MySqlOptions::strict`](crate::config::database::MySqlOptions::strict) and
+    /// [`MySqlOptions::modes`](crate::config::database::MySqlOptions::modes) do. Awaiting the change
+    /// reads the mode first.
     pub fn to_sql(&self) -> Result<Vec<String>> {
         let steps = compile::plan(
             self.on.driver(),
             self.on.config(),
             &self.operation,
-            Backslashes::Unknown,
+            Backslashes::configured(self.on.driver(), self.on.config()),
         )
         .map_err(|error| error.at(self.location))?;
         steps

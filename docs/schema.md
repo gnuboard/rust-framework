@@ -230,7 +230,7 @@ tx.schema()
 | `.instant()`, `.lock(Lock::None)` | On MySQL and MariaDB, alters [large tables](#changing-large-tables) without copying rows or blocking writes |
 | `.primary()`, `.unique()`, `.index()`, `.full_text()`, `.spatial_index()` | Adds an [index](#indexes) on the column |
 
-MySQL and MariaDB accept comments and enumeration values only as quoted strings, where a backslash means what the session's `NO_BACKSLASH_ESCAPES` SQL mode says. When such text contains a backslash, as in `.comment(r"For example, App\Models\Post")`, awaiting the change first reads the session's SQL mode and escapes the backslash to match, so the database stores the text as written. `to_sql()` can't read the mode, so it returns an error for such a change.
+MySQL and MariaDB accept comments and enumeration values only as quoted strings, where a backslash means what the session's `NO_BACKSLASH_ESCAPES` SQL mode says. When such text contains a backslash, as in `.comment(r"For example, App\Models\Post")`, awaiting the change first reads the session's SQL mode and escapes the backslash to match, so the database stores the text as written. `to_sql()` can't read the mode, so it returns an error for such a change, unless the connection's settings set the session's SQL mode, as `MySqlOptions::strict`, `MySqlOptions::modes`, or a URL's `strict` and `sql_mode` parameters do. Then `to_sql()` escapes the backslash for that mode.
 
 To place several new columns after a given column on MySQL and MariaDB, add them inside `table.after(column, |table| { .. })`, where each column is placed immediately after the previous column:
 
