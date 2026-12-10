@@ -89,6 +89,26 @@ impl Migrations {
         self
     }
 
+    /// Rebuild the test databases of [`refresh_database`] whenever `stamp` changes, as they're
+    /// rebuilt whenever a crate that calls [`migrations!`](crate::db::migrations!) compiles again.
+    ///
+    /// Pass a number that changes with what the migrations depend on outside that crate, such as a
+    /// hash of the migrations that an application loads from its extensions. Equal stamps keep
+    /// the databases.
+    ///
+    /// ```
+    /// use laravel::db::Migrations;
+    ///
+    /// let mut migrations = Migrations::default();
+    /// migrations.rebuild_when(0x5eed);
+    /// ```
+    ///
+    /// [`refresh_database`]: crate::foundation::ApplicationBuilder::refresh_database
+    pub fn rebuild_when(&mut self, stamp: u64) -> &mut Self {
+        self.builds.push(stamp);
+        self
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn __new(build: u64, unit_tests: bool, migrations: Vec<Migration>) -> Self {

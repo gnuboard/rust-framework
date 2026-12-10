@@ -462,3 +462,26 @@ fn is_in_memory(entry: &Entry) -> bool {
     let _ = entry;
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamps_change_the_fingerprint() {
+        let fingerprint_of = |stamp: Option<u64>| {
+            let mut migrations = Migrations::__new(1, false, Vec::new());
+            if let Some(stamp) = stamp {
+                migrations.rebuild_when(stamp);
+            }
+            fingerprint(&Build {
+                migrations: &migrations,
+                dump: None,
+            })
+        };
+
+        assert_ne!(fingerprint_of(None), fingerprint_of(Some(7)));
+        assert_ne!(fingerprint_of(Some(7)), fingerprint_of(Some(8)));
+        assert_eq!(fingerprint_of(Some(7)), fingerprint_of(Some(7)));
+    }
+}

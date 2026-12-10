@@ -802,6 +802,13 @@ The copies stay between test runs, so your tests don't wait for the migrations e
 touch src/app.rs && cargo test
 ```
 
+When the migrations depend on something outside your crates, such as the migrations of extensions your application loads at run time, pass a number that changes with it to `rebuild_when` on the migrations you register. A new number rebuilds the copies, as a new build does:
+
+```rust
+let mut migrations = laravel::db::migrations!();
+migrations.rebuild_when(extensions_fingerprint());
+```
+
 Each test runs in a transaction that's never committed, so its changes disappear when the test ends. Keep these differences in mind:
 
 - Auto-increment IDs keep counting from one test to the next, because a rollback doesn't reset them. Assert the IDs that your application returns, not fixed ones like `1`.
