@@ -294,6 +294,12 @@ async fn signed_request(store: &Store, path: &str, expires: SystemTime, upload: 
         "expires={}&operation={operation}",
         expires.duration_since(UNIX_EPOCH)?.as_secs()
     );
+    if upload
+        && let Store::Local(local) = store
+        && !local.uploads
+    {
+        return Err(error::unsupported("this disk's mount doesn't accept uploads"));
+    }
     let url = if let Some(mount) = store.local_mount() {
         let path = format!("{}/{}", mount.trim_end_matches('/'), encode(path));
         require_registered_mount(store, &path)?;
@@ -377,14 +383,21 @@ pub async fn serve(request: axum::extract::Request) -> Result<Response, axum::ex
     };
     let mount = local.mount.as_deref().expect("matched local mount");
     let tail = request.uri().path()[mount.len() + 1..].to_owned();
-    let response = serve_file(request, name, local.public, &tail).await;
+    let response = serve_file(request, name, local.public, local.uploads, &tail).await;
     Ok(response.unwrap_or_else(IntoResponse::into_response))
 }
 
-async fn serve_file(request: axum::extract::Request, disk: &str, public: bool, tail: &str) -> crate::Result<Response> {
+async fn serve_file(
+    request: axum::extract::Request,
+    disk: &str,
+    public: bool,
+    uploads: bool,
+    tail: &str,
+) -> crate::Result<Response> {
     let method = request.method().clone();
-    if method != Method::GET && method != Method::HEAD && method != Method::PUT {
-        return Ok((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET, HEAD, PUT")]).into_response());
+    if method != Method::GET && method != Method::HEAD && (method != Method::PUT || !uploads) {
+        let allow = if uploads { "GET, HEAD, PUT" } else { "GET, HEAD" };
+        return Ok((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, allow)]).into_response());
     }
     let upload = method == Method::PUT;
     let query: Vec<(String, String)> =

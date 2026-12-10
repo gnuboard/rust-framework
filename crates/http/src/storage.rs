@@ -16,7 +16,7 @@ use self::disk::{Backend, Store};
 pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile};
 pub use self::error::{InvalidPath, NotFound, TooLarge};
 use self::local::{Fake, Local};
-pub use self::testing::{FakeDisk, fake};
+pub use self::testing::{FakeDisk, fake, fake_from_now};
 pub use self::web::{FileResponse, SignedRequest};
 use crate::{
     Result,
@@ -31,7 +31,7 @@ use std::{
     collections::BTreeMap,
     panic::Location,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, RwLock},
 };
 
 /// The application's disks, by name. Looking up a disk checks its configuration but opens no
@@ -40,7 +40,7 @@ use std::{
 /// Resolve the manager with [`manager`] or inject it with `Inject<StorageManager>`.
 #[derive(Debug)]
 pub struct StorageManager {
-    config: Filesystems,
+    config: RwLock<Filesystems>,
     base_path: PathBuf,
     registry: Mutex<Registry>,
 }
@@ -56,7 +56,7 @@ impl StorageManager {
     /// `base_path`.
     pub fn new(config: &Filesystems, base_path: &Path) -> Self {
         Self {
-            config: config.clone(),
+            config: RwLock::new(config.clone()),
             base_path: base_path.into(),
             registry: Mutex::new(Registry::default()),
         }
@@ -88,10 +88,10 @@ impl StorageManager {
                 "read-through disk `{name}` reads through itself"
             )));
         }
-        let config = self.config.disks.get(name).ok_or_else(|| error::unknown_disk(name))?;
+        let config = self.disk_config(name).ok_or_else(|| error::unknown_disk(name))?;
 
         visiting.push(name.into());
-        let disk = self.open(config, |name| self.resolve(name, disks, visiting))?;
+        let disk = self.open(&config, |name| self.resolve(name, disks, visiting))?;
         visiting.pop();
 
         disks.insert(name.into(), disk.clone());
@@ -105,17 +105,107 @@ impl StorageManager {
     /// Fails when [`disk`](Self::disk) fails for that name.
     #[track_caller]
     pub fn default_disk(&self) -> Result<Disk> {
-        self.disk(&self.config.default)
+        let name = self.read_config().default.clone();
+        self.disk(&name)
+    }
+
+    fn read_config(&self) -> std::sync::RwLockReadGuard<'_, Filesystems> {
+        self.config.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn disk_config(&self, name: &str) -> Option<DiskConfig> {
+        self.read_config().disks.get(name).cloned()
+    }
+
+    /// Replaces a disk's configuration, or adds a disk, while the application runs, such as after
+    /// an administrator changes the storage settings. The next lookup returns the new disk, and
+    /// so does the next lookup of a read-through disk that reads through it. Handles taken before
+    /// keep the disk they had, so a long-lived service should look the disk up again rather than
+    /// keep a handle. A fake of the disk is replaced too.
+    ///
+    /// ```no_run
+    /// # fn example() -> laravel::Result<()> {
+    /// use laravel::config::filesystems::S3Disk;
+    ///
+    /// let storage = laravel::storage::manager();
+    /// storage.set_disk("s3", S3Disk::new("acme-uploads", "eu-west-1"))?;
+    /// storage.set_default_disk("s3")?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// The application serves a local disk's files from the mount it started with, so a local
+    /// disk's `mount`, `public`, and `uploads` settings can't change.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the configuration is invalid, when it names a disk that isn't defined, or when
+    /// it changes a local disk's mount settings. The disk keeps its old configuration then.
+    #[track_caller]
+    pub fn set_disk(&self, name: &str, config: impl Into<DiskConfig>) -> Result<()> {
+        let caller = Location::caller();
+        let config = config.into();
+        let served = |config: Option<&DiskConfig>| match config {
+            Some(DiskConfig::Local(local)) if local.mount.is_some() => {
+                Some((local.mount.clone(), local.public, local.uploads))
+            }
+            _ => None,
+        };
+        if served(self.disk_config(name).as_ref()) != served(Some(&config)) {
+            return Err(error::config(format!(
+                "the mount settings of disk `{name}` can't change while the application runs"
+            ))
+            .returned_at(caller));
+        }
+        let disk = self
+            .open(&config, |other| self.disk(other))
+            .map_err(|error| error.returned_at(caller))?;
+
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut filesystems = self.config.write().unwrap_or_else(PoisonError::into_inner);
+        filesystems.disks.insert(name.into(), config);
+        // Forget the read-through disks that read through the replaced disk, at any depth...
+        let mut replaced = vec![name.to_owned()];
+        while let Some(stale) = filesystems.disks.iter().find_map(|(other, config)| match config {
+            DiskConfig::ReadThrough(through)
+                if registry.disks.contains_key(other)
+                    && (replaced.contains(&through.primary) || replaced.contains(&through.fallback)) =>
+            {
+                Some(other.clone())
+            }
+            _ => None,
+        }) {
+            registry.disks.remove(&stale);
+            replaced.push(stale);
+        }
+        registry.disks.insert(name.into(), disk);
+
+        Ok(())
+    }
+
+    /// Makes another defined disk the default disk while the application runs, as
+    /// [`set_disk`](Self::set_disk) replaces a disk.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no disk has the name.
+    pub fn set_default_disk(&self, name: &str) -> Result<()> {
+        let mut filesystems = self.config.write().unwrap_or_else(PoisonError::into_inner);
+        if !filesystems.disks.contains_key(name) {
+            return Err(error::unknown_disk(name));
+        }
+        name.clone_into(&mut filesystems.default);
+
+        Ok(())
     }
 
     pub(crate) fn owns_mount(&self, store: &Store, path: &str) -> bool {
-        let Some((name, _)) = web::mounted_disk(&self.config, path) else {
+        let Some(name) = web::mounted_disk(&self.read_config(), path).map(|(name, _)| name.to_owned()) else {
             return false;
         };
         let registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         registry
             .disks
-            .get(name)
+            .get(&name)
             .is_some_and(|registered| {
                 matches!((&*registered.0, store), (Backend::Store(Store::Local(a)), Store::Local(b)) if Arc::ptr_eq(a, b))
             })
@@ -142,19 +232,25 @@ impl StorageManager {
                 if config.root.as_os_str().is_empty() {
                     return Err(error::config("the local disk's root is empty"));
                 }
+                let mut config = config.clone();
+                config.url = present(config.url);
+                require_http_urls("local disk", &config.url)?;
                 Backend::Store(Store::Local(Arc::new(Local::new(
                     self.base_path.join(&config.root),
-                    config,
+                    &config,
                 ))))
             }
             DiskConfig::S3(config) => {
-                if config.bucket.is_empty() || config.region.is_empty() {
+                if config.bucket.trim().is_empty() || config.region.trim().is_empty() {
                     return Err(error::config("S3 disks need a bucket and a region"));
                 }
+                let mut config = config.clone();
+                config.endpoint = present(config.endpoint);
+                config.public_url = present(config.public_url);
                 require_http_urls("S3", [&config.endpoint, &config.public_url].into_iter().flatten())?;
                 #[cfg(feature = "s3")]
                 {
-                    Backend::Store(Store::S3(s3::S3::new(config.clone())))
+                    Backend::Store(Store::S3(s3::S3::new(config)))
                 }
                 #[cfg(not(feature = "s3"))]
                 {
@@ -165,11 +261,13 @@ impl StorageManager {
                 if config.bucket.is_empty() {
                     return Err(error::config("Laravel Cloud disks need a bucket"));
                 }
+                let mut config = config.clone();
+                config.public_url = present(config.public_url);
                 require_http_urls(
                     "Laravel Cloud",
                     std::iter::once(&config.endpoint).chain(&config.public_url),
                 )?;
-                Backend::Store(Store::LaravelCloud(laravel_cloud::LaravelCloud::new(config.clone())))
+                Backend::Store(Store::LaravelCloud(laravel_cloud::LaravelCloud::new(config)))
             }
             DiskConfig::ReadThrough(config) => Backend::ReadThrough {
                 primary: named(&config.primary)?,
@@ -197,16 +295,40 @@ impl StorageManager {
         if registry.resolved {
             return Err(error::unsupported("install storage fakes before resolving disks"));
         }
-        let config = match self.config.disks.get(name) {
-            Some(DiskConfig::Local(config)) => Some(config),
+        self.install_fake(name, &mut registry)
+    }
+
+    /// Replaces a disk with a fake as [`fake`](Self::fake) does, even after the application has
+    /// resolved disks, such as when it reads a disk as it boots. Lookups from now on return the
+    /// fake, while handles taken before keep the real disk.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no disk has the name, or when the temporary directory can't be created.
+    pub fn fake_from_now(&self, name: &str) -> Result<FakeDisk> {
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+        self.install_fake(name, &mut registry)
+    }
+
+    fn install_fake(&self, name: &str, registry: &mut Registry) -> Result<FakeDisk> {
+        let config = match self.disk_config(name) {
+            Some(DiskConfig::Local(mut config)) => {
+                config.url = present(config.url);
+                Some(config)
+            }
             Some(_) => None,
             None => return Err(error::unknown_disk(name)),
         };
-        let local = Local::fake(Fake::new(name)?, config);
+        let local = Local::fake(Fake::new(name)?, config.as_ref());
         let disk = Disk(Arc::new(Backend::Store(Store::Local(Arc::new(local)))));
         registry.disks.insert(name.into(), disk.clone());
         Ok(FakeDisk(disk))
     }
+}
+
+/// A configured URL, or `None` when it's missing or blank.
+fn present(url: Option<String>) -> Option<String> {
+    url.map(|url| url.trim().to_owned()).filter(|url| !url.is_empty())
 }
 
 /// Fails unless every one of a disk's URLs is an HTTP or HTTPS URL with a host.

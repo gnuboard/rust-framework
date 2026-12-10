@@ -23,7 +23,8 @@
 //! `.laravel-storage-` file name prefix is reserved for the temporary files that writes use.
 //!
 //! A local write replaces its file only after every byte is written. On Unix, it creates files
-//! with mode `0644` on public disks and `0600` on others. Once a local operation starts,
+//! with mode `0644` on public disks and `0600` on others, unless the disk sets
+//! [`Permissions`](crate::config::filesystems::Permissions). Once a local operation starts,
 //! cancelling its caller doesn't stop it, so a directory deletion can finish after the caller
 //! stops waiting. S3 and Laravel Cloud writes upload large files in 8 MiB parts, at most 10,000
 //! of them, which limits a streamed upload to about 78 GiB. A failed upload is aborted, but a
@@ -81,7 +82,7 @@ pub(crate) use laravel_http::storage::*;
 pub use laravel_http::storage::{
     ByteStream, Bytes, Contents, Disk, EntryStream, FakeDisk, FileResponse, InvalidPath, Metadata, NotFound, ReadFile,
     SignedRequest, StorageManager, TooLarge, all_directories, all_files, build, copy, default_disk, delete,
-    delete_directory, directories, directory_exists, disk, download, exists, fake, files, get, get_with_limit, json,
-    last_modified, make_directory, manager, metadata, mime_type, missing, move_to, put, put_file, put_file_as,
-    read_stream, response, size, temporary_upload_url, temporary_url, url, write_stream,
+    delete_directory, directories, directory_exists, disk, download, exists, fake, fake_from_now, files, get,
+    get_with_limit, json, last_modified, make_directory, manager, metadata, mime_type, missing, move_to, put, put_file,
+    put_file_as, read_stream, response, size, temporary_upload_url, temporary_url, url, write_stream,
 };

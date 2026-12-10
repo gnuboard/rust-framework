@@ -6,8 +6,10 @@
     - [Laravel Cloud Object Storage](#laravel-cloud-object-storage)
     - [S3-compatible disks](#s3-compatible-disks)
     - [Read-through disks](#read-through-disks)
+    - [Local disk permissions](#local-disk-permissions)
 - [Obtaining disk instances](#obtaining-disk-instances)
     - [On-demand disks](#on-demand-disks)
+    - [Changing disks while running](#changing-disks-while-running)
 - [Retrieving files](#retrieving-files)
     - [Downloading files](#downloading-files)
     - [File URLs](#file-urls)
@@ -82,6 +84,22 @@ filesystems.add_disk(
 With this configuration, a file stored at `banners/hero.png` on the `images` disk is served publicly at `https://example.com/images/banners/hero.png`, while files on the `documents` disk are only accessible under `/documents` via signed [temporary URLs](#temporary-urls).
 
 If one of your application routes matches the same path as a disk mount, your route takes precedence.
+
+A mount also accepts uploads to [temporary upload URLs](#temporary-urls). To serve downloads only, chain `.without_uploads()`. Uploads to the mount then fail with `405 Method Not Allowed`, and `temporary_upload_url` fails for the disk.
+
+When another server, such as a CDN, serves a local disk's directory, give the disk that server's URL with `.url(..)`. The disk's `url` method then returns URLs under it instead of under the mount:
+
+```rust
+filesystems.add_disk(
+    "public",
+    LocalDisk::new("storage/app/public")
+        .mount("/storage")
+        .public()
+        .url("https://cdn.example.com/storage"),
+);
+```
+
+A blank URL counts as no URL, as do blank `endpoint` and `public_url` values of S3 and Laravel Cloud disks, so settings read from a form or a database may leave them empty.
 
 <a name="laravel-cloud-object-storage"></a>
 ### Laravel Cloud Object Storage
@@ -174,6 +192,26 @@ By default, when a read hits the fallback disk, Laravel copies the file to the p
 
 Deleting a file removes it from both disks so stale copies cannot resurface from the fallback.
 
+<a name="local-disk-permissions"></a>
+### Local disk permissions
+
+On Unix, a local disk writes files with mode `0644` when it's public and `0600` otherwise, and creates directories with the process's defaults. To choose the modes, as Laravel's `permissions` option does, pass `Permissions`. A public disk uses the public modes, and other disks the private ones:
+
+```rust
+use laravel::config::filesystems::{LocalDisk, Permissions};
+
+filesystems.add_disk(
+    "exports",
+    LocalDisk::new("storage/app/exports").permissions(Permissions {
+        private_file: 0o640,
+        private_directory: 0o750,
+        ..Permissions::default()
+    }),
+);
+```
+
+`Permissions::default()` holds Laravel's defaults: `0644` and `0600` for files, and `0755` and `0700` for directories. The process's umask still applies to the directories.
+
 <a name="obtaining-disk-instances"></a>
 ## Obtaining disk instances
 
@@ -215,6 +253,29 @@ let orders = imports.get("orders.csv").await?;
 ```
 
 On-demand local disks are not registered as HTTP mounts and cannot generate URLs, though they can still serve [downloads](#downloading-files). On-demand S3 disks can generate both public and temporary URLs as usual.
+
+For a library that only opens files by path, `path` returns where a local disk's file is on the server. It fails on S3 and Laravel Cloud disks:
+
+```rust
+let path = storage::disk("local")?.path("reports/monthly.csv")?;
+```
+
+<a name="changing-disks-while-running"></a>
+### Changing disks while running
+
+Some applications let an administrator change where files are stored, such as switching to S3 or changing its bucket. The storage manager's `set_disk` replaces a disk's configuration, and `set_default_disk` picks another default disk, without restarting the application:
+
+```rust
+use laravel::config::filesystems::S3Disk;
+use laravel::storage;
+
+let manager = storage::manager();
+
+manager.set_disk("s3", S3Disk::new(bucket, region).credentials(key, secret))?;
+manager.set_default_disk("s3")?;
+```
+
+`set_disk` checks the new configuration first, and keeps the old one when it's invalid. From then on, looking up the disk returns the new disk, as does looking up a read-through disk that reads through it. Disk handles taken before keep their old disk, so look disks up when you need them rather than keeping a handle. Each application server keeps its own disks, so call `set_disk` in every process that should see the change. The application serves a local disk's mount from the configuration it started with, so a local disk's `mount`, `public`, and `uploads` settings can't change while it runs.
 
 <a name="retrieving-files"></a>
 ## Retrieving files
@@ -528,5 +589,7 @@ async fn users_can_upload_an_avatar(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 ```
+
+`storage::fake` fails once your application has looked up a disk, because handles to the real disk would keep writing to it. If your application reads a disk as it boots, call `storage::fake_from_now` instead. Lookups from then on return the fake.
 
 The returned fake also provides `assert_missing` and `assert_contents` for verifying file absence or exact bytes. Each test's fake is isolated to its own application, so concurrent tests never share files. You can learn more about building test requests in the [testing guide](testing.md#making-requests).

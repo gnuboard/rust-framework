@@ -11,7 +11,7 @@ use tokio::io::AsyncReadExt;
 use super::disk::TEMPORARY_PREFIX;
 use super::{ByteStream, EntryStream, Metadata, ReadFile, error};
 use crate::Result;
-use crate::config::filesystems::LocalDisk;
+use crate::config::filesystems::{LocalDisk, Permissions};
 use crate::context::Internals;
 
 pub(crate) struct Local {
@@ -19,6 +19,9 @@ pub(crate) struct Local {
     dir: tokio::sync::OnceCell<Arc<Dir>>,
     pub mount: Option<String>,
     pub public: bool,
+    pub uploads: bool,
+    pub url: Option<String>,
+    permissions: Option<Permissions>,
     pub fake: Option<Fake>,
 }
 
@@ -45,6 +48,9 @@ impl Local {
             dir: tokio::sync::OnceCell::new(),
             mount: config.mount.clone(),
             public: config.public,
+            uploads: config.uploads,
+            url: config.url.clone(),
+            permissions: config.permissions,
             fake: None,
         }
     }
@@ -55,8 +61,33 @@ impl Local {
             dir: tokio::sync::OnceCell::new(),
             mount: config.and_then(|config| config.mount.clone()),
             public: config.is_some_and(|config| config.public),
+            uploads: config.is_none_or(|config| config.uploads),
+            url: config.and_then(|config| config.url.clone()),
+            permissions: config.and_then(|config| config.permissions),
             fake: Some(fake),
         }
+    }
+
+    /// The mode of the files this disk writes, unless the default applies.
+    fn file_mode(&self) -> Option<u32> {
+        self.permissions.map(|permissions| {
+            if self.public {
+                permissions.public_file
+            } else {
+                permissions.private_file
+            }
+        })
+    }
+
+    /// The mode of the directories this disk creates, unless the default applies.
+    fn directory_mode(&self) -> Option<u32> {
+        self.permissions.map(|permissions| {
+            if self.public {
+                permissions.public_directory
+            } else {
+                permissions.private_directory
+            }
+        })
     }
 
     fn lifetime(&self) -> Option<Arc<tempfile::TempDir>> {
@@ -105,12 +136,13 @@ impl Local {
         let dir = self.dir().await?;
         let path = PathBuf::from(path);
         let lifetime = self.lifetime();
+        let directory_mode = self.directory_mode();
         let mut temporary = crate::task::spawn_blocking(move || -> Result<_> {
             let parent = path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            dir.create_dir_all(parent)?;
+            create_directories(&dir, parent, directory_mode)?;
             let dir = Arc::new(dir.open_dir(parent)?);
             let destination = path
                 .file_name()
@@ -147,13 +179,13 @@ impl Local {
 
         // Once started, commit may outlive its caller, so it owns both the file and its cleanup guard...
         #[cfg(unix)]
-        let public = self.public;
+        let mode = self.file_mode().or(self.public.then_some(0o644));
         crate::task::spawn_blocking(move || -> Result<()> {
             // Staging stays owner-only until complete, then public files become readable by web servers...
             #[cfg(unix)]
-            if public {
+            if let Some(mode) = mode {
                 use std::os::unix::fs::PermissionsExt;
-                let permissions = cap_std::fs::Permissions::from_std(std::fs::Permissions::from_mode(0o644));
+                let permissions = cap_std::fs::Permissions::from_std(std::fs::Permissions::from_mode(mode));
                 temporary.file().set_permissions(permissions)?;
             }
             temporary.file().sync_all()?;
@@ -207,7 +239,8 @@ impl Local {
     pub async fn make_directory(&self, path: &str) -> Result<()> {
         let dir = self.dir().await?;
         let path = path.to_owned();
-        crate::task::spawn_blocking(move || dir.create_dir_all(path)).await??;
+        let mode = self.directory_mode();
+        crate::task::spawn_blocking(move || create_directories(&dir, Path::new(&path), mode)).await??;
         Ok(())
     }
 
@@ -366,6 +399,23 @@ fn file_metadata(path: &str, metadata: &cap_std::fs::Metadata) -> Result<Metadat
 }
 
 /// Treats a file or directory that's already gone as removed.
+/// Creates a directory and its missing parents, with `mode` on Unix when it's set.
+fn create_directories(dir: &Dir, path: &Path, mode: Option<u32>) -> io::Result<()> {
+    let Some(mode) = mode else {
+        return dir.create_dir_all(path);
+    };
+    let mut builder = cap_std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    cap_std::fs::DirBuilderExt::mode(&mut builder, mode);
+    #[cfg(not(unix))]
+    let _ = mode;
+    match dir.create_dir_with(path, &builder) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir(path) => Ok(()),
+        result => result,
+    }
+}
+
 fn ignore_missing(result: io::Result<()>) -> Result<()> {
     match result {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

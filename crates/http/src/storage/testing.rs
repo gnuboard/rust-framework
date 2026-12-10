@@ -87,3 +87,18 @@ impl FakeDisk {
 pub fn fake(name: &str) -> Result<FakeDisk> {
     super::manager().fake(name)
 }
+
+/// Replaces a disk with a [`FakeDisk`] for this application, even after the application has
+/// resolved disks. [`StorageManager::fake_from_now`](super::StorageManager::fake_from_now)
+/// describes what changes.
+///
+/// # Errors
+///
+/// Fails when no disk has the name, or when the temporary directory can't be created.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+pub fn fake_from_now(name: &str) -> Result<FakeDisk> {
+    super::manager().fake_from_now(name)
+}

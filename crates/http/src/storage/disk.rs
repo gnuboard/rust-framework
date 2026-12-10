@@ -1,4 +1,4 @@
-use std::{fmt, pin::Pin, sync::Arc, time::SystemTime};
+use std::{fmt, path::PathBuf, pin::Pin, sync::Arc, time::SystemTime};
 
 use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
@@ -818,6 +818,29 @@ impl Disk {
         })
     }
 
+    /// Returns where a file of a local disk is on the server, such as for a library that only
+    /// opens paths. The file doesn't need to exist, and an empty path returns the disk's root. A
+    /// read-through disk returns the path on its primary.
+    ///
+    /// ```no_run
+    /// # fn example() -> laravel::Result<()> {
+    /// let path = laravel::storage::disk("local")?.path("reports/2026.csv")?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the path is invalid, or when the disk doesn't keep its files on the server, such
+    /// as an S3 disk.
+    pub fn path(&self, path: &str) -> Result<PathBuf> {
+        let path = normalize(path, true)?;
+        match self.write_store() {
+            Store::Local(local) if path.is_empty() => Ok(local.root.clone()),
+            Store::Local(local) => Ok(local.root.join(path)),
+            _ => Err(error::unsupported("only local disks keep their files on the server")),
+        }
+    }
+
     pub(crate) fn write_store(&self) -> &Store {
         match &*self.0 {
             Backend::Store(store) => store,
@@ -961,7 +984,10 @@ impl Store {
 
     pub(crate) fn public_url(&self) -> Result<Option<String>> {
         match self {
-            Self::Local(local) => Ok(if local.public { local.mount.clone() } else { None }),
+            Self::Local(local) => Ok(local
+                .url
+                .clone()
+                .or_else(|| local.mount.clone().filter(|_| local.public))),
             #[cfg(feature = "s3")]
             Self::S3(s3) => s3.public_url().map(Some),
             Self::LaravelCloud(cloud) => Ok(cloud.public_url()),

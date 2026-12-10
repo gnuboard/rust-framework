@@ -133,6 +133,50 @@ pub struct LocalDisk {
     /// Whether anyone may download the files from the mount. When `false`, only signed temporary
     /// URLs can download them.
     pub public: bool,
+    /// Whether the mount accepts uploads to signed temporary upload URLs.
+    pub uploads: bool,
+    /// The base of the disk's file URLs, such as a CDN's URL, in place of its mount.
+    pub url: Option<String>,
+    /// The Unix modes of the files and directories the disk creates, or `None` for the defaults.
+    pub permissions: Option<Permissions>,
+}
+
+/// The Unix modes that a [`LocalDisk`] gives the files and directories it creates. A public disk
+/// uses the public modes, and other disks the private ones. Other platforms ignore them.
+///
+/// The default modes are Laravel's: `0644` and `0600` for files, and `0755` and `0700` for
+/// directories. The process's umask still applies to directories.
+///
+/// ```
+/// use laravel::config::filesystems::{LocalDisk, Permissions};
+///
+/// let shared = LocalDisk::new("storage/app/shared").permissions(Permissions {
+///     private_file: 0o640,
+///     private_directory: 0o750,
+///     ..Permissions::default()
+/// });
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Permissions {
+    /// The mode of a file on a public disk.
+    pub public_file: u32,
+    /// The mode of a file on a private disk.
+    pub private_file: u32,
+    /// The mode of a directory on a public disk.
+    pub public_directory: u32,
+    /// The mode of a directory on a private disk.
+    pub private_directory: u32,
+}
+
+impl Default for Permissions {
+    fn default() -> Self {
+        Self {
+            public_file: 0o644,
+            private_file: 0o600,
+            public_directory: 0o755,
+            private_directory: 0o700,
+        }
+    }
 }
 
 impl LocalDisk {
@@ -142,6 +186,9 @@ impl LocalDisk {
             root: root.into(),
             mount: None,
             public: false,
+            uploads: true,
+            url: None,
+            permissions: None,
         }
     }
 
@@ -160,6 +207,27 @@ impl LocalDisk {
     /// Lets anyone download the disk's files from its mount, without a signed URL.
     pub fn public(mut self) -> Self {
         self.public = true;
+        self
+    }
+
+    /// Makes the mount serve downloads only. Uploads to it fail with `405 Method Not Allowed`,
+    /// and creating a temporary upload URL for the disk fails.
+    pub fn without_uploads(mut self) -> Self {
+        self.uploads = false;
+        self
+    }
+
+    /// Sets the base of the disk's file URLs, such as a CDN that serves the disk's directory.
+    /// The disk's `url` method then returns URLs under it, whether or not the disk has a mount. A
+    /// blank URL counts as none.
+    pub fn url(mut self, url: impl Into<String>) -> Self {
+        self.url = Some(url.into());
+        self
+    }
+
+    /// Sets the Unix modes of the files and directories the disk creates.
+    pub fn permissions(mut self, permissions: Permissions) -> Self {
+        self.permissions = Some(permissions);
         self
     }
 }
