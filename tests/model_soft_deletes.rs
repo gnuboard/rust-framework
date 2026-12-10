@@ -99,6 +99,15 @@ pub struct Category {
     pub children: HasMany<Category>,
 }
 
+/// A model whose `deleted_at` field is the column `removed_at`.
+#[model(soft_deletes)]
+pub struct Note {
+    pub id: i64,
+    pub body: String,
+    #[column("removed_at")]
+    pub deleted_at: Option<Timestamp>,
+}
+
 #[derive(Default)]
 struct Recorded(Mutex<Vec<String>>);
 
@@ -927,15 +936,64 @@ async fn the_soft_deletes_trait_names_the_column(app: Application) -> laravel::R
     .await
 }
 
+/// The field is always `deleted_at`, as the timestamps' fields are `created_at` and `updated_at`,
+/// and `#[column]` names another column for it.
+async fn the_deleted_at_field_may_name_another_column(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection.schema().drop_if_exists("notes").await?;
+        connection
+            .schema()
+            .create("notes", |table| {
+                table.id();
+                table.string("body");
+                table.timestamp("removed_at").nullable();
+            })
+            .await?;
+        assert_eq!(<Note as SoftDeletes>::DELETED_AT.name, "removed_at");
+        assert_eq!(
+            sql(&Note::query())?,
+            "select * from notes where notes.removed_at is null"
+        );
+
+        let kept = laravel::model::create!(Note { body: "kept" }).await?;
+        let note = laravel::model::create!(Note { body: "removed" }).await?;
+        note.delete().await?;
+
+        let bodies = |notes: Vec<Note>| notes.into_iter().map(|note| note.body).collect::<Vec<_>>();
+        assert_eq!(bodies(Note::all().await?), ["kept"]);
+        assert_eq!(bodies(Note::query().only_trashed().get().await?), ["removed"]);
+        assert_eq!(
+            db::table("notes")
+                .filter(col("removed_at").is_not_null())
+                .count()
+                .await?,
+            1
+        );
+
+        let mut removed = Note::query().only_trashed().first_or_fail().await?;
+        assert!(removed.trashed());
+        removed.restore().await?;
+        assert_eq!(Note::query().count().await?, 2);
+        assert_eq!(Note::query().filter(Note::id.eq(kept.id)).delete().await?, 1);
+        assert_eq!(Note::query().only_trashed().force_delete().await?, 1);
+        assert_eq!(db::table("notes").count().await?, 1);
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
-    queries_leave_out_soft_deleted_rows => "g7_rust_test_soft_queries",
-    the_scope_names_only_the_models_own_table => "g7_rust_test_soft_scope",
-    with_trashed_and_only_trashed_choose_the_rows => "g7_rust_test_soft_trashed",
-    delete_marks_the_row_instead_of_removing_it => "g7_rust_test_soft_delete",
-    force_delete_removes_the_row_and_restore_brings_it_back => "g7_rust_test_soft_restore",
-    bulk_writes_follow_the_scope => "g7_rust_test_soft_bulk",
-    has_many_and_belongs_to_leave_out_soft_deleted_models => "g7_rust_test_soft_has",
-    many_to_many_morph_and_through_relations_leave_out_soft_deleted_models => "g7_rust_test_soft_many",
-    route_model_binding_finds_no_soft_deleted_model => "g7_rust_test_soft_routes",
-    the_soft_deletes_trait_names_the_column => "g7_rust_test_soft_trait",
+    queries_leave_out_soft_deleted_rows => "laravel_soft_queries",
+    the_scope_names_only_the_models_own_table => "laravel_soft_scope",
+    with_trashed_and_only_trashed_choose_the_rows => "laravel_soft_trashed",
+    delete_marks_the_row_instead_of_removing_it => "laravel_soft_delete",
+    force_delete_removes_the_row_and_restore_brings_it_back => "laravel_soft_restore",
+    bulk_writes_follow_the_scope => "laravel_soft_bulk",
+    has_many_and_belongs_to_leave_out_soft_deleted_models => "laravel_soft_has",
+    many_to_many_morph_and_through_relations_leave_out_soft_deleted_models => "laravel_soft_many",
+    route_model_binding_finds_no_soft_deleted_model => "laravel_soft_routes",
+    the_soft_deletes_trait_names_the_column => "laravel_soft_trait",
+    the_deleted_at_field_may_name_another_column => "laravel_soft_column",
 }

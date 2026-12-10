@@ -95,10 +95,10 @@ fn stamps<M: Model>(deleted_at: DeletedAt<M>, at: Option<Timestamp>, now: Timest
 /// Sets `deleted_at`, and `updated_at` when the model has it, to the current time on the rows
 /// that `query` matches, and returns how many rows it changed.
 pub(super) fn trash_rows<M: Model>(
-    query: Builder<M>,
+    query: &Builder<M>,
     deleted_at: DeletedAt<M>,
 ) -> impl Future<Output = Result<u64>> + Send + use<M> {
-    let update = now_on(&query).map(|now| query.update_rows(stamps(deleted_at, Some(now), now)));
+    let update = now_on(query).map(|now| query.update_rows(stamps(deleted_at, Some(now), now)));
     async move { update?.await }
 }
 

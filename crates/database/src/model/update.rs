@@ -639,7 +639,7 @@ impl<M: Model> Builder<M> {
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
         let query = single_table(self.clone().called_at(self.call_site()));
         match M::SOFT_DELETES {
-            Some(deleted_at) => Either::Left(trash_rows(query, deleted_at)),
+            Some(deleted_at) => Either::Left(trash_rows(&query, deleted_at)),
             None => Either::Right(query.delete_rows()),
         }
     }
