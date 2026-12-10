@@ -343,3 +343,92 @@ async fn mysql_replicas_and_writer_follow_the_environment() -> laravel::Result<(
     let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
     replicas_and_writer_follow_the_environment(&url, "information_schema", "SELECT DATABASE()").await
 }
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_sessions_take_the_collation_sql_mode_and_time_zone_they_ask_for() -> laravel::Result<()> {
+    use laravel::config::database::{MySqlOptions, SqlMode};
+
+    let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
+    let session = async |config: ConnectionConfig| -> laravel::Result<(String, String, i64)> {
+        let connection = manager().connect(config)?;
+        let mut rows: Vec<(String, String, i64)> = connection
+            .query("SELECT @@session.collation_connection, @@session.sql_mode, @@session.time_zone = '+00:00'")
+            .select_as()
+            .await?;
+        let row = rows.remove(0);
+        connection.close().await;
+        Ok(row)
+    };
+
+    let (collation, _, utc) = session(ConnectionConfig::new(url.clone())).await?;
+    assert_ne!(collation, "utf8mb4_unicode_ci");
+    assert_eq!(utc, 1, "sessions run in UTC by default");
+
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let (collation, mode, _) = session(ConnectionConfig::new(format!(
+        "{url}{separator}collation=utf8mb4_unicode_ci&strict=true"
+    )))
+    .await?;
+    assert_eq!(collation, "utf8mb4_unicode_ci");
+    assert_eq!(
+        mode,
+        "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+    );
+
+    let (_, mode, _) = session(ConnectionConfig::new(format!("{url}{separator}strict=false"))).await?;
+    assert_eq!(mode, "NO_ENGINE_SUBSTITUTION");
+    let (_, mode, _) = session(ConnectionConfig::new(format!(
+        "{url}{separator}sql_mode=ANSI_QUOTES,NO_ENGINE_SUBSTITUTION"
+    )))
+    .await?;
+    assert_eq!(mode, "ANSI_QUOTES,NO_ENGINE_SUBSTITUTION");
+
+    assert_eq!(
+        SqlMode::Strict.modes((5, 7, 44)).split(',').nth(5),
+        Some("NO_AUTO_CREATE_USER")
+    );
+    assert!(MySqlOptions::new().server_time_zone().time_zone.is_none());
+
+    let invalid = manager().connect(ConnectionConfig::new(format!("{url}{separator}collation=utf8mb4;drop")))?;
+    let error = format!("{:?}", invalid.query("SELECT 1").scalar::<i64>().await.unwrap_err());
+    assert!(
+        error.contains("a MySQL collation must contain only letters, digits, and `_`"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_sessions_may_keep_the_servers_time_zone() -> laravel::Result<()> {
+    use laravel::config::database::MySqlOptions;
+
+    // A connection built from typed options keeps the server's time zone when asked...
+    let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
+    let parsed = url::Url::parse(&url).expect("a URL");
+    let decode = |text: &str| {
+        percent_encoding::percent_decode_str(text)
+            .decode_utf8_lossy()
+            .into_owned()
+    };
+    let mut options = MySqlOptions::new()
+        .host(parsed.host_str().unwrap_or("127.0.0.1"))
+        .port(parsed.port().unwrap_or(3306))
+        .username(decode(parsed.username()))
+        .database(decode(parsed.path().trim_start_matches('/')))
+        .server_time_zone();
+    if let Some(password) = parsed.password() {
+        options = options.password(decode(password));
+    }
+    let connection = manager().connect(ConnectionConfig::mysql(options))?;
+    let same: i64 = connection
+        .query("SELECT @@session.time_zone = @@global.time_zone")
+        .scalar()
+        .await?
+        .expect("a value");
+    assert_eq!(same, 1);
+    Ok(())
+}

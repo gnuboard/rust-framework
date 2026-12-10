@@ -764,6 +764,10 @@ pub struct PostgresOptions {
     /// Maximum prepared statements cached per physical connection. Defaults to `100`.
     /// Set to `0` for transaction-mode poolers that don't support named prepared statements.
     pub statement_cache_capacity: usize,
+    /// The time zone that each session sets, which decides how PostgreSQL shows and reads
+    /// `timestamp with time zone` values as text. Defaults to `UTC`. `None` keeps the server's
+    /// time zone.
+    pub time_zone: Option<String>,
 }
 
 #[cfg(feature = "database-postgres")]
@@ -792,6 +796,7 @@ impl PostgresOptions {
             application_name: None,
             options: None,
             statement_cache_capacity: 100,
+            time_zone: Some("UTC".into()),
         }
     }
 
@@ -872,6 +877,20 @@ impl PostgresOptions {
         self.statement_cache_capacity = capacity;
         self
     }
+
+    /// Sets the time zone that each session sets, such as `Asia/Seoul`. The default is `UTC`.
+    #[must_use]
+    pub fn time_zone(mut self, zone: impl Into<String>) -> Self {
+        self.time_zone = Some(zone.into());
+        self
+    }
+
+    /// Keeps the server's time zone in each session, instead of setting `UTC`.
+    #[must_use]
+    pub fn server_time_zone(mut self) -> Self {
+        self.time_zone = None;
+        self
+    }
 }
 
 #[cfg(feature = "database-postgres")]
@@ -886,6 +905,7 @@ impl fmt::Debug for PostgresOptions {
             .field("database", &self.database)
             .field("ssl_mode", &self.ssl_mode)
             .field("statement_cache_capacity", &self.statement_cache_capacity)
+            .field("time_zone", &self.time_zone)
             .finish_non_exhaustive()
     }
 }
@@ -919,8 +939,52 @@ pub struct MySqlOptions {
     pub ssl_client_key: Option<PathBuf>,
     /// Connection character set. Defaults to `"utf8mb4"`.
     pub charset: String,
+    /// The connection's collation, such as `utf8mb4_unicode_ci`, which each session sets with
+    /// `SET NAMES`. Defaults to `None`, which keeps the character set's default collation.
+    pub collation: Option<String>,
+    /// The SQL mode that each session sets. Defaults to `None`, which keeps the server's.
+    pub sql_mode: Option<SqlMode>,
+    /// The time zone that each session sets, which decides how MySQL converts `timestamp`
+    /// columns. Defaults to `+00:00`. `None` keeps the server's time zone.
+    pub time_zone: Option<String>,
     /// Maximum prepared statements cached per physical connection. Defaults to `100`.
     pub statement_cache_capacity: usize,
+}
+
+/// The SQL mode that a MySQL or MariaDB session sets, as Laravel's `strict` and `modes`
+/// connection settings choose it.
+#[cfg(feature = "database-mysql")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SqlMode {
+    /// Laravel's `strict => true`: `ONLY_FULL_GROUP_BY`, `STRICT_TRANS_TABLES`,
+    /// `NO_ZERO_IN_DATE`, `NO_ZERO_DATE`, `ERROR_FOR_DIVISION_BY_ZERO`, and
+    /// `NO_ENGINE_SUBSTITUTION`, with `NO_AUTO_CREATE_USER` on servers before MySQL 8.0.11.
+    Strict,
+    /// Laravel's `strict => false`: `NO_ENGINE_SUBSTITUTION` alone.
+    NotStrict,
+    /// These modes, as Laravel's `modes` setting lists them.
+    Modes(Vec<String>),
+}
+
+#[cfg(feature = "database-mysql")]
+impl SqlMode {
+    /// The modes as `sql_mode` takes them, on a server of `version`.
+    #[must_use]
+    pub fn modes(&self, version: (u16, u16, u16)) -> String {
+        match self {
+            Self::Strict if version >= (8, 0, 11) => {
+                "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,\
+                                                      ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+                    .into()
+            }
+            Self::Strict => "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,\
+                             ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION"
+                .into(),
+            Self::NotStrict => "NO_ENGINE_SUBSTITUTION".into(),
+            Self::Modes(modes) => modes.join(","),
+        }
+    }
 }
 
 #[cfg(feature = "database-mysql")]
@@ -947,6 +1011,9 @@ impl MySqlOptions {
             ssl_client_cert: None,
             ssl_client_key: None,
             charset: "utf8mb4".into(),
+            collation: None,
+            sql_mode: None,
+            time_zone: Some("+00:00".into()),
             statement_cache_capacity: 100,
         }
     }
@@ -1017,6 +1084,59 @@ impl MySqlOptions {
         self
     }
 
+    /// Sets the connection's collation, such as `utf8mb4_unicode_ci`, as Laravel's `collation`
+    /// connection setting does.
+    #[must_use]
+    pub fn collation(mut self, collation: impl Into<String>) -> Self {
+        self.collation = Some(collation.into());
+        self
+    }
+
+    /// Sets each session's SQL mode to Laravel's strict modes, or to `NO_ENGINE_SUBSTITUTION`
+    /// alone, as Laravel's `strict` connection setting does.
+    ///
+    /// ```
+    /// # #[cfg(feature = "database-mysql")] {
+    /// use laravel::config::database::{MySqlOptions, SqlMode};
+    ///
+    /// let options = MySqlOptions::new().strict(true);
+    ///
+    /// assert_eq!(options.sql_mode, Some(SqlMode::Strict));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn strict(mut self, strict: bool) -> Self {
+        self.sql_mode = Some(if strict { SqlMode::Strict } else { SqlMode::NotStrict });
+        self
+    }
+
+    /// Sets each session's SQL mode to these modes, as Laravel's `modes` connection setting does.
+    #[must_use]
+    pub fn modes(mut self, modes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.sql_mode = Some(SqlMode::Modes(modes.into_iter().map(Into::into).collect()));
+        self
+    }
+
+    /// Sets the time zone that each session sets, such as `+09:00` or, with the server's time zone
+    /// tables loaded, `Asia/Seoul`. The default is `+00:00`.
+    #[must_use]
+    pub fn time_zone(mut self, zone: impl Into<String>) -> Self {
+        self.time_zone = Some(zone.into());
+        self
+    }
+
+    /// Keeps the server's time zone in each session, as a Laravel connection without a `timezone`
+    /// setting does, instead of setting `+00:00`.
+    ///
+    /// Laravel writes and reads times in UTC. In a session whose time zone isn't UTC, MySQL converts
+    /// the values of `timestamp` columns between that time zone and UTC, while `datetime` columns
+    /// keep the values as written.
+    #[must_use]
+    pub fn server_time_zone(mut self) -> Self {
+        self.time_zone = None;
+        self
+    }
+
     #[must_use]
     pub const fn statement_cache_capacity(mut self, capacity: usize) -> Self {
         self.statement_cache_capacity = capacity;
@@ -1036,6 +1156,9 @@ impl fmt::Debug for MySqlOptions {
             .field("database", &self.database)
             .field("ssl_mode", &self.ssl_mode)
             .field("charset", &self.charset)
+            .field("collation", &self.collation)
+            .field("sql_mode", &self.sql_mode)
+            .field("time_zone", &self.time_zone)
             .field("statement_cache_capacity", &self.statement_cache_capacity)
             .finish_non_exhaustive()
     }
