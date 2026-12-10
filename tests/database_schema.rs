@@ -316,6 +316,65 @@ async fn timestamp_columns_store_and_read_times_on_mysql() -> laravel::Result<()
     db.schema().drop("sb_timestamps").await
 }
 
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn generated_columns_compute_if_null_per_driver() {
+    let extensions = |table: &mut Blueprint| {
+        table.string("target").nullable();
+        table.string("target_key").virtual_as(col("target").if_null(""));
+    };
+
+    assert_eq!(
+        sql(&mysql().schema().create("extensions", extensions)),
+        [
+            "create table `extensions` (`target` varchar(255) null, `target_key` varchar(255) generated always as (ifnull(`target`, _utf8mb4 X'')) virtual)"
+        ]
+    );
+    assert_eq!(
+        sql(&mariadb().schema().create("extensions", extensions)),
+        [
+            "create table `extensions` (`target` varchar(255) null, `target_key` varchar(255) generated always as (ifnull(`target`, '')) virtual)"
+        ]
+    );
+    assert_eq!(
+        sql(&postgres().schema().create("extensions", extensions)),
+        [
+            r#"create table "extensions" ("target" varchar(255) null, "target_key" varchar(255) generated always as (coalesce("target", E'')) virtual)"#
+        ]
+    );
+    assert_eq!(
+        sql(&sqlite().schema().create("extensions", extensions)),
+        [
+            "create table `extensions` (`target` varchar null, `target_key` varchar generated always as (ifnull(`target`, '')) virtual)"
+        ]
+    );
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn if_null_generated_columns_run_on_mysql() -> laravel::Result<()> {
+    let db = connect(&crate::support::mysql_or_mariadb_url().await?);
+    db.schema().drop_if_exists("sb_if_null").await?;
+    db.schema()
+        .create("sb_if_null", |table| {
+            table.string("target").nullable();
+            table.string("target_key").virtual_as(col("target").if_null(""));
+            table.unique("target_key");
+        })
+        .await?;
+
+    db.table("sb_if_null")
+        .insert(values! { target: None::<String> })
+        .await?;
+    let duplicate = db.table("sb_if_null").insert(values! { target: "" }).await;
+    assert!(duplicate.is_err(), "NULL and '' share a key");
+    let keys: Vec<String> = db.table("sb_if_null").pluck("target_key").await?;
+    assert_eq!(keys, [""]);
+
+    db.schema().drop("sb_if_null").await
+}
+
 fn types(table: &mut Blueprint) {
     table.increments("a");
     table.tiny_integer("b");

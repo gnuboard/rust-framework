@@ -282,6 +282,14 @@ tx.schema()
     .await?;
 ```
 
+A generated column may compute any expression of the query builder, such as `if_null`, which replaces NULL with a fallback. A unique index on the column below treats rows without a `region` as one group, which a unique index on `region` itself would not:
+
+```rust
+table.string("region").nullable();
+table.string("region_key").virtual_as(col("region").if_null(""));
+table.unique(["user_id", "region_key"]);
+```
+
 `stored_as` computes and persists the value whenever a row is inserted or updated. `virtual_as` computes the value on read and requires PostgreSQL 18 or later when used on PostgreSQL.
 
 <a name="changing-columns"></a>

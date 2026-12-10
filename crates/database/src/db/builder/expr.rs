@@ -486,7 +486,9 @@ impl Requalify<'_> {
         match &mut expr.0 {
             ExprKind::Column(column) => self.column(column),
             ExprKind::Json(path) => self.column(&mut path.column),
-            ExprKind::Binary(left, _, right) | ExprKind::CosineDistance(left, right) => {
+            ExprKind::Binary(left, _, right)
+            | ExprKind::CosineDistance(left, right)
+            | ExprKind::IfNull(left, right) => {
                 self.expr(left);
                 self.expr(right);
             }
@@ -593,6 +595,8 @@ pub(crate) enum ExprKind {
     Null,
     Vector(Arc<[f32]>),
     CosineDistance(Box<Expr>, Box<Expr>),
+    /// The first expression, or the second where the first is NULL.
+    IfNull(Box<Expr>, Box<Expr>),
     Random,
     /// `case when matches[0] then 0 when .. else matches.len() end`, the position of the first
     /// condition a row meets.
@@ -687,9 +691,9 @@ impl Expr {
     pub(crate) fn has_subquery(&self) -> bool {
         match &self.0 {
             ExprKind::Subquery(_) => true,
-            ExprKind::Binary(left, _, right) | ExprKind::CosineDistance(left, right) => {
-                left.has_subquery() || right.has_subquery()
-            }
+            ExprKind::Binary(left, _, right)
+            | ExprKind::CosineDistance(left, right)
+            | ExprKind::IfNull(left, right) => left.has_subquery() || right.has_subquery(),
             ExprKind::Function(_, expr) | ExprKind::Aggregate(_, expr) | ExprKind::JsonLength(expr) => {
                 expr.has_subquery()
             }
@@ -1021,6 +1025,22 @@ impl Expr {
     #[must_use]
     pub fn day(self) -> Self {
         self.function(Function::Day)
+    }
+
+    /// Return this expression's value, or `fallback` where it's NULL, as `ifnull` on MySQL,
+    /// MariaDB, and SQLite and `coalesce` on PostgreSQL.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let names = db::table("users").select((col("nickname").if_null(col("name")).alias("shown_name"),));
+    /// ```
+    ///
+    /// It also computes a [generated column](https://github.com/laravel/rust-framework/blob/0.x/docs/schema.md#generated-columns),
+    /// such as a key that treats NULL as an empty string: `col("region").if_null("")`.
+    #[must_use]
+    pub fn if_null(self, fallback: impl IntoExpr) -> Self {
+        Self(ExprKind::IfNull(Box::new(self), Box::new(fallback.into_expr())))
     }
 
     fn function(self, function: Function) -> Self {

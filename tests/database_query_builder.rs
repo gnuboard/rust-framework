@@ -362,6 +362,34 @@ fn like_and_date_parts_follow_each_dialect() {
     );
 }
 
+#[cfg(all(feature = "database-postgres", feature = "database-mysql"))]
+#[test]
+fn if_null_follows_each_dialect() {
+    let build = |connection: Connection| {
+        connection
+            .table("users")
+            .select((col("nickname").if_null(col("name")).alias("shown"),))
+            .filter(col("region").if_null("").eq("kr"))
+    };
+    let bindings = [text(""), text("kr")];
+
+    assert_sql(
+        &build(postgres()),
+        r#"select coalesce("nickname", "name") as "shown" from "users" where coalesce("region", $1) = $2"#,
+        &bindings,
+    );
+    assert_sql(
+        &build(mysql()),
+        "select ifnull(`nickname`, `name`) as `shown` from `users` where ifnull(`region`, ?) = ?",
+        &bindings,
+    );
+    assert_sql(
+        &build(sqlite()),
+        "select ifnull(`nickname`, `name`) as `shown` from `users` where ifnull(`region`, ?) = ?",
+        &bindings,
+    );
+}
+
 #[test]
 fn case_sensitive_like_on_sqlite_needs_a_text_pattern() {
     assert_error(
