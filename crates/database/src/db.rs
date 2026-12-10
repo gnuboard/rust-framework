@@ -173,26 +173,25 @@ impl Entry {
         Arc::clone(&self.pools.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Where writes go: a test's own database, the writer's first URL, or the connection's source.
+    /// Where writes go: a test's own database, the writer's first URL or options, or the connection's
+    /// source.
     fn writer_source(&self) -> crate::config::database::Source {
         use crate::config::database::{Host, Source};
 
         if let Some(database) = self.pools().mode().database() {
             return database.clone();
         }
-        let url = self
+        let writer = self
             .config
             .write
             .iter()
             .flat_map(|write| &write.hosts)
             .find_map(|host| match host {
-                Host::Url(url) => Some(url),
+                Host::Url(url) => Some(Source::Url(url.clone())),
+                Host::Source(source) => Some((**source).clone()),
                 Host::Address(_) => None,
             });
-        match url {
-            Some(url) => Source::Url(url.clone()),
-            None => self.config.source.clone(),
-        }
+        writer.unwrap_or_else(|| self.config.source.clone())
     }
 
     fn disconnect(&self) {

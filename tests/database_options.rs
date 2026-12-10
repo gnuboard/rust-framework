@@ -432,3 +432,64 @@ async fn mysql_sessions_may_keep_the_servers_time_zone() -> laravel::Result<()> 
     assert_eq!(same, 1);
     Ok(())
 }
+
+#[cfg(feature = "database-mysql")]
+#[test]
+fn typed_endpoint_sources_redact_their_passwords() {
+    use laravel::config::database::MySqlOptions;
+
+    let reader = MySqlOptions::new()
+        .host("replica")
+        .username("reader")
+        .password("hunter2");
+    let endpoint = Endpoint::sources([ConnectionConfig::mysql(reader).source]);
+    assert!(matches!(&endpoint.hosts[..], [Host::Source(_)]));
+    assert!(!format!("{endpoint:?}").contains("hunter2"));
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_readers_may_use_their_own_database_and_credentials() -> laravel::Result<()> {
+    use laravel::config::database::MySqlOptions;
+
+    let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
+    let parsed = url::Url::parse(&url).expect("a URL");
+    let decode = |text: &str| {
+        percent_encoding::percent_decode_str(text)
+            .decode_utf8_lossy()
+            .into_owned()
+    };
+    let options = |database: &str| {
+        let options = MySqlOptions::new()
+            .host(parsed.host_str().unwrap_or("127.0.0.1"))
+            .port(parsed.port().unwrap_or(3306))
+            .username(decode(parsed.username()))
+            .database(database);
+        match parsed.password() {
+            Some(password) => options.password(decode(password)),
+            None => options,
+        }
+    };
+    let writer = decode(parsed.path().trim_start_matches('/'));
+    let config = ConnectionConfig::mysql(options(&writer)).read(Endpoint::sources([ConnectionConfig::mysql(options(
+        "information_schema",
+    ))
+    .source]));
+    let connection = manager().connect(config)?;
+
+    // Reads go to the reader inside a request, command, or other scope...
+    let app = laravel::Application::configure().create();
+    app.scope(async || {
+        let read: Option<String> = connection.query("SELECT DATABASE()").scalar().await?;
+        assert_eq!(read.as_deref(), Some("information_schema"));
+        let written: Option<String> = connection
+            .query("SELECT DATABASE()")
+            .use_write_connection()
+            .scalar()
+            .await?;
+        assert_eq!(written.as_deref(), Some(writer.as_str()));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}

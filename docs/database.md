@@ -1057,7 +1057,24 @@ database.add_connection(
 );
 ```
 
-`Endpoint::hosts` keeps the connection's credentials, database, and options, and changes only the host. To connect with other credentials, use `Endpoint::new(url)` instead. To read a list in the same format as `DB_READ_HOSTS` from a variable of your own, use `env.get::<Endpoint>("REPORTING_READ_HOSTS")`.
+`Endpoint::hosts` keeps the connection's credentials, database, and options, and changes only the host. To connect with other credentials, use `Endpoint::new(url)` instead, or `Endpoint::sources` with typed options, such as a reader with its own database, username, and password, as Laravel's `read` settings allow:
+
+```rust
+use laravel::config::database::{ConnectionConfig, Endpoint, MySqlOptions};
+
+let reader = MySqlOptions::new()
+    .host("replica")
+    .database("app_replica")
+    .username("reader")
+    .password(env.string("DB_READ_PASSWORD"));
+
+database.add_connection(
+    "mysql",
+    ConnectionConfig::mysql(MySqlOptions::new().host("primary").database("app"))
+        .read(Endpoint::sources([ConnectionConfig::mysql(reader).source])),
+);
+```
+ To read a list in the same format as `DB_READ_HOSTS` from a variable of your own, use `env.get::<Endpoint>("REPORTING_READ_HOSTS")`.
 
 When you configure the default connection in code and call `apply_env`, each of these variables that's set replaces the setting it names, and the connection keeps the settings whose variables aren't set.
 

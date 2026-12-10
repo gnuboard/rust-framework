@@ -1415,6 +1415,28 @@ impl Endpoint {
         }
     }
 
+    /// Returns an endpoint that connects with typed options instead of the source, such as a reader
+    /// with its own database, credentials, or TLS settings. Each source is one host.
+    ///
+    /// ```
+    /// # #[cfg(feature = "database-mysql")] {
+    /// use laravel::config::database::{ConnectionConfig, Endpoint, MySqlOptions};
+    ///
+    /// let writer = MySqlOptions::new().host("primary").database("app").username("writer");
+    /// let reader = MySqlOptions::new().host("replica").database("app_replica").username("reader");
+    ///
+    /// let connection = ConnectionConfig::mysql(writer).read(Endpoint::sources([ConnectionConfig::mysql(reader).source]));
+    /// # }
+    /// ```
+    pub fn sources(sources: impl IntoIterator<Item = Source>) -> Self {
+        Self {
+            hosts: sources
+                .into_iter()
+                .map(|source| Host::Source(Box::new(source)))
+                .collect(),
+        }
+    }
+
     /// Returns an endpoint that connects to other PostgreSQL or MySQL hosts, such as `replica-1`
     /// or `10.0.0.6:5432`, and keeps the source's credentials, database, and options.
     pub fn hosts(addresses: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -1463,6 +1485,9 @@ pub enum Host {
     Address(String),
     /// A URL to connect to instead of the source, such as a URL with different credentials.
     Url(String),
+    /// Typed options to connect with instead of the source, such as options with another
+    /// database, other credentials, or other TLS settings. They must use the source's driver.
+    Source(Box<Source>),
 }
 
 impl fmt::Debug for Host {
@@ -1470,6 +1495,7 @@ impl fmt::Debug for Host {
         match self {
             Self::Address(address) => f.debug_tuple("Address").field(address).finish(),
             Self::Url(_) => f.write_str("Url([redacted])"),
+            Self::Source(source) => f.debug_tuple("Source").field(source).finish(),
         }
     }
 }
