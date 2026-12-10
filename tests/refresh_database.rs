@@ -89,6 +89,29 @@ fn tests_that_run_one_after_another_reuse_one_migrated_database() -> laravel::Re
 }
 
 #[test]
+fn a_test_connection_names_the_tests_own_database() -> laravel::Result<()> {
+    let root = TempDir::new("refresh-name");
+    let url = sqlite(&root);
+
+    test(async || {
+        let app = application(&url, users());
+        let name = database(&app).await?.database_name()?.expect("SQLite names its file");
+        assert!(name.ends_with("database_unit_1.sqlite"), "{name}");
+
+        let configured = configure(&url).create();
+        let name = database(&configured)
+            .await?
+            .database_name()?
+            .expect("SQLite names its file");
+        assert!(name.ends_with("database.sqlite"), "{name}");
+
+        let memory = configure("sqlite::memory:").create();
+        assert_eq!(database(&memory).await?.database_name()?.as_deref(), Some(":memory:"));
+        Ok(())
+    })
+}
+
+#[test]
 fn tests_that_run_at_the_same_time_get_databases_of_their_own() -> laravel::Result<()> {
     let root = TempDir::new("refresh-concurrent");
     let url = sqlite(&root);

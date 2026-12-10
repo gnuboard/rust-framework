@@ -223,6 +223,16 @@ database.add_connection("legacy", ConnectionConfig::mysql(options));
 
 `strict(true)` sets Laravel's strict modes, `strict(false)` sets `NO_ENGINE_SUBSTITUTION` alone, and `modes([...])` sets the modes you list. Without them, sessions keep the server's SQL mode. `server_time_zone()`, on `MySqlOptions` and `PostgresOptions`, keeps the server's time zone instead of UTC, as a Laravel connection without a `timezone` setting does. Laravel still writes and reads times in UTC, so in such a session MySQL converts the values of `timestamp` columns between the session's time zone and UTC, while `datetime` columns keep the values as written. To set another zone, call `time_zone("+09:00")`.
 
+To check what a session actually got, such as in a test of your configuration, call `session_settings` on a connection. It returns the session's `time_zone`, `collation`, and `sql_mode` on MySQL and MariaDB, and its `time_zone` on PostgreSQL. `database_name` returns the name of the database a connection writes to, without connecting:
+
+```rust
+let db = laravel::db::default_connection()?;
+let settings = db.session_settings().await?;
+assert_eq!(settings.time_zone.as_deref(), Some("+00:00"));
+
+let name = db.database_name()?; // Some("shop"), or the file's path on SQLite
+```
+
 PostgreSQL keeps its default `plan_cache_mode` (`auto`), which uses custom plans for the first five runs of a prepared statement and switches to a generic plan when PostgreSQL estimates it is as cheap. That default is right for most applications. If a query on a heavily skewed column, a partial index, or a `LIKE` prefix degrades after repeated executions, you may force custom plans per connection with `initialize("SET plan_cache_mode = 'force_custom_plan'")`. When connecting through a transaction-mode pooler such as PgBouncer, add `statement_cache_capacity=0` to the connection URL (or call `.statement_cache_capacity(0)` on `PostgresOptions`) so Laravel uses unnamed statements.
 
 <a name="raw-queries"></a>

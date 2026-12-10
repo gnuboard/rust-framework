@@ -73,6 +73,46 @@ impl Connection {
         self.entry.driver
     }
 
+    /// The name of the database that this connection writes to, as PHP Laravel's
+    /// `Connection::getDatabaseName` returns it, read from the configuration without connecting.
+    ///
+    /// In a test that refreshes the database, it's the test's own database. On PostgreSQL, a
+    /// connection that names no database uses the one named after its user. On MySQL and MariaDB,
+    /// a connection that names no database has none, and the name is `None`. On SQLite, it's the
+    /// database file's path, or `:memory:` for an in-memory database.
+    ///
+    /// ```
+    /// use laravel::config::database::{ConnectionConfig, Database};
+    /// use laravel::db::DatabaseManager;
+    ///
+    /// # #[cfg(feature = "database-mysql")] {
+    /// let db = DatabaseManager::new(&Database::default(), "/srv/app")
+    ///     .connect(ConnectionConfig::new("mysql://app@localhost/shop"))?;
+    /// assert_eq!(db.database_name()?.as_deref(), Some("shop"));
+    /// # }
+    /// # Ok::<(), laravel::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the connection's configuration doesn't parse.
+    pub fn database_name(&self) -> Result<Option<String>> {
+        use super::driver::options::DriverOptions;
+
+        Ok(
+            match DriverOptions::resolve(&self.writer_source(), &self.base_path(), None)? {
+                #[cfg(feature = "database-postgres")]
+                DriverOptions::Postgres(options) => Some(options.database.unwrap_or(options.username)),
+                #[cfg(feature = "database-mysql")]
+                DriverOptions::MySql { options, .. } => options.database,
+                #[cfg(feature = "database-sqlite")]
+                DriverOptions::Sqlite(options) if options.in_memory => Some(":memory:".to_owned()),
+                #[cfg(feature = "database-sqlite")]
+                DriverOptions::Sqlite(options) => Some(options.filename.display().to_string()),
+            },
+        )
+    }
+
     /// Read the settings that the server applied to a session of this connection, as they are,
     /// rather than as the configuration asks for them, such as to check that the configuration
     /// reached the server.
