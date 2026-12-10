@@ -148,3 +148,32 @@ async fn a_test_swaps_the_wording() {
         json!({"name": ["THE NAME FIELD IS REQUIRED."]})
     );
 }
+
+#[tokio::test]
+async fn a_wording_that_a_factory_builds_words_the_first_request() {
+    let app = configure()
+        .with_services(|app| {
+            app.singleton_as(|_| async { Ok(Arc::new(Korean) as Arc<dyn Wording>) });
+        })
+        .create();
+
+    let response = app.post("/api/wording").json(json!({"nick": "a"})).await;
+    assert_eq!(response.json()["errors"], json!({"name": ["이름 항목은 필수입니다."]}));
+}
+
+#[tokio::test]
+async fn a_wording_whose_factory_fails_stops_the_boot() {
+    let app = configure()
+        .with_services(|app| {
+            app.singleton_as(|_| async {
+                Err::<Arc<dyn Wording>, _>(anyhow::anyhow!("the catalog is missing").into())
+            });
+        })
+        .create();
+
+    let error = app.boot().await.unwrap_err().to_string();
+    assert!(
+        error.starts_with("building the validation wording failed: ") && error.ends_with("the catalog is missing"),
+        "{error}"
+    );
+}

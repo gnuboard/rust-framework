@@ -528,11 +528,20 @@ impl Container {
 pub trait ContainerInternals {
     /// Return a service that has already been built as a singleton or instance, without building it.
     fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>>;
+
+    /// Whether a service is registered as `T`, built or not.
+    fn is_registered<T: ?Sized + Send + Sync + 'static>(&self) -> bool;
 }
 
 impl ContainerInternals for Container {
     fn built<T: ?Sized + Send + Sync + 'static>(&self) -> Option<Arc<T>> {
         Services(self.services.upgrade()?).built()
+    }
+
+    fn is_registered<T: ?Sized + Send + Sync + 'static>(&self) -> bool {
+        self.services
+            .upgrade()
+            .is_some_and(|services| Services(services).is_registered(TypeId::of::<T>()))
     }
 }
 

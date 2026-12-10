@@ -7,10 +7,11 @@ use futures_util::future::{BoxFuture, Shared};
 
 use super::provider::Providers;
 use crate::cache::{CacheManager, CacheManagerInternals as _};
-use crate::container::Container;
+use crate::container::{Container, ContainerInternals as _};
 use crate::context::{self, Context, Internals};
 use crate::error::{ErrorInternals as _, Result};
 use crate::errors::panic;
+use crate::validation::Wording;
 
 pub type Booted = Box<dyn FnOnce(Container) -> BoxFuture<'static, Result<()>> + Send>;
 
@@ -71,6 +72,14 @@ async fn boot(app: Weak<context::App>, providers: Providers, booted: Vec<Booted>
                 run_hook(|| booted(container.clone()))
                     .await
                     .map_err(|error| error.for_boot("booting the application failed"))?;
+            }
+
+            // Validation messages are written without waiting, so build a wording that a factory makes now...
+            if container.is_registered::<dyn Wording>() {
+                container
+                    .resolve::<dyn Wording>()
+                    .await
+                    .map_err(|error| error.for_boot("building the validation wording failed"))?;
             }
 
             container

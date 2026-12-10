@@ -1756,7 +1756,7 @@ Application::configure().with_services(|app| {
 })
 ```
 
-`rule` receives the rule's name from the list of [available rules](#available-rules), and `attribute` receives the field's path, such as `user.email`. Returning `None` keeps the English default. A message chained onto a rule and a field's `label` or `invalid` still win over the application's wording. Register the wording with `instance_as` rather than a factory, because the framework reads it without waiting for a service to be built. The wording belongs to the application that registered it, so a test may [swap](testing.md#swapping-services) in another with `swap_as`.
+`rule` receives the rule's name from the list of [available rules](#available-rules), and `attribute` receives the field's path, such as `user.email`. Returning `None` keeps the English default. A message chained onto a rule and a field's `label` or `invalid` still win over the application's wording. The framework reads the wording without waiting for a service to be built, so when you register it with a factory, such as `singleton_as`, the application builds it as it boots, after your `booted` callbacks. If that factory fails, the application fails to boot rather than writing messages without your wording. The wording belongs to the application that registered it, so a test may [swap](testing.md#swapping-services) in another with `swap_as`.
 
 <a name="custom-rules"></a>
 ## Custom rules

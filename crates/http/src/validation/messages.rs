@@ -12,9 +12,10 @@ use crate::str::Str;
 /// default. A message set with [`Rule::message`](super::Rule::message) and a field's `label` or
 /// `invalid` still win over this wording.
 ///
-/// Register the wording as a service under the `dyn Wording` contract, with `instance_as`: the
-/// messages are written without waiting, so a wording that a factory builds is used only once
-/// something else has resolved it. Each application has its own, and a test may replace it with
+/// Register the wording as a service under the `dyn Wording` contract, with `instance_as` or with a
+/// factory such as `singleton_as`. Messages are written without waiting for a factory, so the
+/// application builds a registered wording when it boots, after the `booted` callbacks, and fails
+/// to boot when the factory fails. Each application has its own, and a test may replace it with
 /// [`swap_as`](https://github.com/laravel/rust-framework/blob/0.x/docs/testing.md#swapping-services).
 ///
 /// ```
