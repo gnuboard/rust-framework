@@ -305,8 +305,9 @@ impl DatabaseAssertion {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        // 접두사: 행 수를 세는 쪽은 질의 빌더가 붙인다. 직접 쓰는 이 SQL 에도 같은 이름을 쓴다.
-        let sql = format!("SELECT {selected} FROM {}", quote(driver, &prefixed_table(&self.table)));
+        // The count goes through the builder, which adds the connection's prefix, so this SQL names the same table.
+        let table = prefixed_table(connection.table_prefix(), &self.table);
+        let sql = format!("SELECT {selected} FROM {}", quote(driver, &table));
 
         let found = connection
             .query(AssertSqlSafe(sql))

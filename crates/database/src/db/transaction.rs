@@ -208,6 +208,11 @@ impl<'c> Transaction<'c> {
         self.connection.entry.config.time_precision
     }
 
+    /// The prefix that every table name gets on the transaction's connection.
+    pub(crate) fn table_prefix(&self) -> &str {
+        &self.connection.entry.config.prefix
+    }
+
     /// Return the nesting level: 1 for a root transaction, and 2 or more for a savepoint.
     #[must_use]
     pub fn level(&self) -> usize {

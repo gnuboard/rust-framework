@@ -41,29 +41,19 @@ impl TableName {
         self.schema.as_deref().unwrap_or("main")
     }
 
-    /// The name the table has in the database: the table prefix, then the name.
-    pub(crate) fn prefixed(&self) -> String {
-        let prefix = table_prefix();
-        // 마이그레이션 기록 테이블은 프레임워크가 SQL 을 직접 쓰므로 접두사를 붙이지 않는다.
-        if prefix.is_empty() || self.name == "migrations" {
-            return self.name.clone();
-        }
-        format!("{prefix}{}", self.name)
-    }
-
-    /// The name that conventional index and constraint names start with: the schema when it has
-    /// one, then the prefixed name. The prefix keeps constraint names unique when two installations
-    /// share a database.
-    pub(crate) fn for_constraint_names(&self) -> String {
-        match &self.schema {
-            Some(schema) => format!("{schema}.{}", self.prefixed()),
-            None => self.prefixed(),
+    /// The table as the database names it on a connection whose
+    /// [`prefix`](crate::config::database::ConnectionConfig::prefix) is `prefix`: the prefix, then
+    /// the name, in the same schema.
+    pub(crate) fn prefixed(&self, prefix: &str) -> Self {
+        Self {
+            schema: self.schema.clone(),
+            name: format!("{prefix}{}", self.name),
         }
     }
 
     /// The name, quoted for the driver, with its schema when it has one.
     pub(crate) fn quoted(&self, driver: Driver) -> String {
-        self.in_schema(driver, &self.prefixed())
+        self.in_schema(driver, &self.name)
     }
 
     /// Another name in the table's schema, such as one of its indexes, quoted for the driver.
@@ -114,6 +104,16 @@ pub fn is_identifier_path(table: &str) -> bool {
     table.split('.').count() <= 2 && table.split('.').all(is_identifier)
 }
 
+/// The name `table` has in the database on a connection whose
+/// [`prefix`](crate::config::database::ConnectionConfig::prefix) is `prefix`: the prefix, then the
+/// name, after the schema when the name is qualified. For SQL that the framework writes itself,
+/// such as the database assertions of a test.
+#[doc(hidden)]
+#[must_use]
+pub fn prefixed_table(prefix: &str, table: &str) -> String {
+    TableName::parse(table).prefixed(prefix).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,24 +130,18 @@ mod tests {
         assert!(!is_identifier_path("cache\"; DROP TABLE users; --"));
         assert!(!is_identifier_path("app."));
     }
-}
 
-static TABLE_PREFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Sets a prefix written before every table name. Experimental.
-pub fn set_table_prefix(prefix: impl Into<String>) {
-    let _ = TABLE_PREFIX.set(prefix.into());
-}
-
-/// The name `table` has in the database: the table prefix, then the name, after the schema when
-/// the name is qualified. For SQL that the framework writes itself, such as the database
-/// assertions of a test.
-#[doc(hidden)]
-#[must_use]
-pub fn prefixed_table(table: &str) -> String {
-    TableName::parse(table).for_constraint_names()
-}
-
-pub(crate) fn table_prefix() -> &'static str {
-    TABLE_PREFIX.get_or_init(|| std::env::var("DB_PREFIX").unwrap_or_default())
+    #[test]
+    fn a_prefix_goes_before_the_name_and_after_the_schema() {
+        assert_eq!(prefixed_table("", "posts"), "posts");
+        assert_eq!(prefixed_table("blog_", "posts"), "blog_posts");
+        assert_eq!(prefixed_table("blog_", "analytics.events"), "analytics.blog_events");
+        assert_eq!(prefixed_table("blog_", "migrations"), "blog_migrations");
+        assert_eq!(
+            TableName::parse("analytics.events")
+                .prefixed("blog_")
+                .quoted(Driver::Postgres),
+            "\"analytics\".\"blog_events\""
+        );
+    }
 }

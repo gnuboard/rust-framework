@@ -104,7 +104,7 @@ impl Execution {
     }
 
     fn query(&self, statement: Statement<'_>) -> Query<'static> {
-        let sql = match compile(self.connection.driver(), statement) {
+        let sql = match compile(self.connection.driver(), self.connection.table_prefix(), statement) {
             Ok(sql) => sql,
             Err(error) => return Query::failed(error.at(self.location)),
         };
@@ -1007,6 +1007,8 @@ impl<M> Builder<M> {
             if execution.connection.driver() == Driver::Sqlite
                 && let SourceKind::Table { name, .. } = &query.from.0
             {
+                // SQLite keeps the sequence under the name the table has in the database...
+                let name = name.prefixed(execution.connection.table_prefix());
                 return execution
                     .connection
                     .transaction(async |tx| {
@@ -1077,7 +1079,13 @@ impl<M> Builder<M> {
     pub fn to_sql(&self) -> Result<Sql> {
         let location = Location::caller();
         let execution = self.execution()?;
-        compile(execution.connection.driver(), Statement::Select(&self.select)).map_err(|error| error.at(location))
+        let connection = &execution.connection;
+        compile(
+            connection.driver(),
+            connection.table_prefix(),
+            Statement::Select(&self.select),
+        )
+        .map_err(|error| error.at(location))
     }
 
     /// Return the compiled select as a raw query, for reading [`Row`]s or setting [`Query`]

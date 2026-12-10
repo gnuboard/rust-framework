@@ -24,7 +24,7 @@ use crate::time::ExactDuration;
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `DB_CONNECTION` | `postgres` |
-/// | `connections` | `DATABASE_URL`, `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, `DB_READ_HOSTS`, `DB_WRITE_URL`, and `DB_STICKY` set up the default connection | None |
+/// | `connections` | `DATABASE_URL`, `DB_PREFIX`, `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, `DB_READ_HOSTS`, `DB_WRITE_URL`, and `DB_STICKY` set up the default connection | None |
 ///
 /// Reading the configuration doesn't open any database connection.
 ///
@@ -79,6 +79,7 @@ impl Database {
     /// | Variable | Setting |
     /// | --- | --- |
     /// | `DATABASE_URL` | The URL, in `source` |
+    /// | `DB_PREFIX` | `prefix` |
     /// | `DB_MAX_CONNECTIONS` | `max_connections` |
     /// | `DB_TIME_PRECISION` | `time_precision` |
     /// | `DB_READ_HOSTS` | `read`, as a comma-separated list of hosts such as `replica-1:5432,replica-2:5432`. An entry that contains `://`, such as `postgres://reader:secret@replica-3/app`, is a URL used as written. Other entries keep `DATABASE_URL`'s credentials, database, and options |
@@ -123,6 +124,7 @@ impl Database {
             }
         }
         // Read every variable first, so an invalid value is reported even without a default connection...
+        let prefix = env.get::<String>("DB_PREFIX");
         let max_connections = env.get("DB_MAX_CONNECTIONS");
         let time_precision = env.get("DB_TIME_PRECISION");
         let read = env.get("DB_READ_HOSTS");
@@ -130,6 +132,9 @@ impl Database {
         let sticky = env.get("DB_STICKY");
 
         if let Some(connection) = self.connections.get_mut(&self.default) {
+            if let Some(prefix) = prefix {
+                connection.prefix = prefix;
+            }
             connection.max_connections = max_connections.unwrap_or(connection.max_connections);
             connection.time_precision = time_precision.unwrap_or(connection.time_precision);
             connection.read = read.or(connection.read.take());
@@ -194,6 +199,12 @@ pub struct ConnectionConfig {
     /// Trusted SQL that runs on every new physical connection. Add it with
     /// [`initialize`](Self::initialize).
     pub init_sql: Vec<SqlStr>,
+    /// A prefix that every table name gets on this connection, such as `blog_`, so that several
+    /// applications may share one database. The default is no prefix. The query builder, the
+    /// schema builder, models, and migrations add it, and the conventional names of indexes and
+    /// foreign keys start with the prefixed table name. SQL that you write yourself, such as a
+    /// [`query!`](crate::db::query!), names its tables as the database does.
+    pub prefix: String,
     /// The most physical connections that each host's pool opens. The default is 10. Use 1 for
     /// an in-memory SQLite database.
     pub max_connections: u32,
@@ -303,6 +314,7 @@ impl ConnectionConfig {
         Self {
             source,
             init_sql: Vec::new(),
+            prefix: String::new(),
             max_connections: 10,
             time_precision: 6,
             acquire_timeout: ExactDuration::new(Duration::from_secs(30)),
@@ -330,6 +342,22 @@ impl ConnectionConfig {
     #[must_use]
     pub fn initialize(mut self, sql: impl SqlSafeStr) -> Self {
         self.init_sql.push(sql.into_sql_str());
+
+        self
+    }
+
+    /// Sets the prefix that every table name gets on this connection. The default is no prefix.
+    ///
+    /// ```
+    /// use laravel::config::database::ConnectionConfig;
+    ///
+    /// let connection = ConnectionConfig::new("mysql://app@10.0.0.5/shared").prefix("blog_");
+    ///
+    /// assert_eq!(connection.prefix, "blog_");
+    /// ```
+    #[must_use]
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
 
         self
     }
@@ -449,6 +477,7 @@ impl fmt::Debug for ConnectionConfig {
         f.debug_struct("ConnectionConfig")
             .field("source", &self.source)
             .field("init_sql", &"[redacted]")
+            .field("prefix", &self.prefix)
             .field("max_connections", &self.max_connections)
             .field("time_precision", &self.time_precision)
             .field("acquire_timeout", &self.acquire_timeout)

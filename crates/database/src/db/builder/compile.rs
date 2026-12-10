@@ -11,7 +11,7 @@ use super::expr::{
 };
 use super::{Direction, JoinKind, Lock, Select, Strength, Wait};
 use crate::Result;
-use crate::db::identifier::push_quoted;
+use crate::db::identifier::{TableName, push_quoted};
 use crate::db::{Driver, Value};
 
 /// The SQL text of a query and its bindings in placeholder order, which
@@ -83,10 +83,13 @@ pub(crate) enum Conflict<'a> {
     Update { unique_by: &'a [Expr], updates: &'a Values },
 }
 
-pub(crate) fn compile(driver: Driver, statement: Statement<'_>) -> Result<Sql> {
+/// Compile `statement` for a connection of `driver` whose tables have `prefix` before their names.
+pub(crate) fn compile(driver: Driver, prefix: &str, statement: Statement<'_>) -> Result<Sql> {
     let mut bindings = Vec::new();
     let mut compiler = Compiler {
         driver,
+        prefix,
+        unaliased: None,
         sql: String::new(),
         parameters: &mut bindings,
     };
@@ -128,9 +131,16 @@ pub(crate) enum Fragment<'a> {
 }
 
 /// Write a fragment, such as a column's default or a check constraint, with its values written by `parameters`.
-pub(crate) fn render(driver: Driver, fragment: Fragment<'_>, parameters: &mut dyn Parameters) -> Result<String> {
+pub(crate) fn render(
+    driver: Driver,
+    prefix: &str,
+    fragment: Fragment<'_>,
+    parameters: &mut dyn Parameters,
+) -> Result<String> {
     let mut compiler = Compiler {
         driver,
+        prefix,
+        unaliased: None,
         sql: String::new(),
         parameters,
     };
@@ -166,6 +176,11 @@ impl Parameters for Vec<Value<'static>> {
 /// order.
 struct Compiler<'p> {
     driver: Driver,
+    /// The connection's table prefix, which goes before every table's name.
+    prefix: &'p str,
+    /// The unprefixed name of a prefixed table that the statement writes without an alias, as
+    /// MySQL's and MariaDB's inserts do. A column qualified with it gets the prefix instead.
+    unaliased: Option<String>,
     sql: String,
     parameters: &'p mut dyn Parameters,
 }
@@ -340,16 +355,7 @@ impl Compiler<'_> {
 
     fn source(&mut self, source: &Source) -> Result<()> {
         match &source.0 {
-            SourceKind::Table { name, alias } => {
-                self.sql.push_str(&name.quoted(self.driver));
-                if let Some(alias) = alias {
-                    self.sql.push_str(" as ");
-                    self.identifier(alias);
-                } else if !crate::db::identifier::table_prefix().is_empty() {
-                    self.sql.push_str(" as ");
-                    self.identifier(&name.name);
-                }
-            }
+            SourceKind::Table { name, alias } => self.table_name(name, alias.as_deref(), true),
             SourceKind::Subquery { query, alias } => {
                 self.parenthesized(|compiler| compiler.select(query))?;
                 self.sql.push_str(" as ");
@@ -364,6 +370,26 @@ impl Compiler<'_> {
         }
 
         Ok(())
+    }
+
+    /// A table by the name it has in the database, which starts with the connection's prefix.
+    ///
+    /// Columns are qualified with the name the application uses, such as `posts.id`. So that they
+    /// still name the table, a prefixed table without an alias reads under its unprefixed name, as
+    /// in `blog_posts as posts`, where the statement allows an alias. A table in another schema
+    /// takes no alias, because `column_name` prefixes the columns qualified with its schema.
+    fn table_name(&mut self, name: &TableName, alias: Option<&str>, aliasable: bool) {
+        self.sql.push_str(&name.prefixed(self.prefix).quoted(self.driver));
+        let alias = alias.or_else(|| self.own_alias(name));
+        if let Some(alias) = alias.filter(|_| aliasable) {
+            self.sql.push_str(" as ");
+            self.identifier(alias);
+        }
+    }
+
+    /// The unprefixed name that a prefixed table without an alias reads under.
+    fn own_alias<'n>(&self, name: &'n TableName) -> Option<&'n str> {
+        (!self.prefix.is_empty() && name.schema.is_none()).then_some(name.name.as_str())
     }
 
     /// The `where` clause of a select, an update, or a delete: the query's filter, and the
@@ -839,9 +865,24 @@ impl Compiler<'_> {
     }
 
     fn column_name(&mut self, column: &ColumnRef) {
-        for qualifier in &column.qualifiers {
-            self.identifier(qualifier);
-            self.sql.push('.');
+        match column.qualifiers.as_slice() {
+            // A schema and a table always name the table itself, which has the prefix...
+            [schema, table] if !self.prefix.is_empty() => {
+                self.identifier(schema);
+                self.sql.push('.');
+                self.identifier(&format!("{}{table}", self.prefix));
+                self.sql.push('.');
+            }
+            [table] if self.unaliased.as_ref() == Some(table) => {
+                self.identifier(&format!("{}{table}", self.prefix));
+                self.sql.push('.');
+            }
+            qualifiers => {
+                for qualifier in qualifiers {
+                    self.identifier(qualifier);
+                    self.sql.push('.');
+                }
+            }
         }
         match &column.name {
             ColumnName::Star => self.sql.push('*'),
@@ -1275,11 +1316,12 @@ impl Compiler<'_> {
             _ => "insert into ",
         });
         // An upsert's update may read the table through its alias, which MySQL can't name...
-        self.table(
-            "insert",
-            table,
-            matches!(self.driver, Driver::Postgres | Driver::Sqlite),
-        )?;
+        let aliasable = matches!(self.driver, Driver::Postgres | Driver::Sqlite);
+        self.table("insert", table, aliasable)?;
+        // ...so there, a column qualified with a prefixed table's own name gets the prefix.
+        if !aliasable && let SourceKind::Table { name, .. } = &table.0 {
+            self.unaliased = self.own_alias(name).map(str::to_owned);
+        }
         if columns.is_empty() {
             match self.driver {
                 Driver::Postgres | Driver::Sqlite if rows.len() == 1 => self.sql.push_str(" default values"),
@@ -1415,20 +1457,14 @@ impl Compiler<'_> {
     fn delete(&mut self, query: &Select) -> Result<()> {
         single_table("delete", query)?;
         self.sql.push_str("delete ");
-        // MySQL deletes from an aliased table only when the alias names the target...
-        // ...and a prefixed table is always aliased by its unprefixed name, so columns qualified
-        // with that name still resolve. MariaDB before 11.6 and MySQL before 8.0.16 reject
-        // `delete from t as a`, while every version takes `delete a from t as a`.
+        // MySQL deletes from an aliased table only when the alias names the target, which includes...
+        // the unprefixed name that a prefixed table reads under...
         if matches!(self.driver, Driver::MySql | Driver::MariaDb)
             && let SourceKind::Table { name, alias } = &query.from.0
+            && let Some(alias) = alias.as_deref().or_else(|| self.own_alias(name))
         {
-            if let Some(alias) = alias {
-                self.identifier(alias);
-                self.sql.push(' ');
-            } else if !crate::db::identifier::table_prefix().is_empty() {
-                self.identifier(&name.name);
-                self.sql.push(' ');
-            }
+            self.identifier(alias);
+            self.sql.push(' ');
         }
         self.sql.push_str("from ");
         self.table("delete", &query.from, true)?;
@@ -1460,14 +1496,7 @@ impl Compiler<'_> {
                 "`{statement}` needs a table, not a subquery, a union, or raw SQL"
             )));
         };
-        self.sql.push_str(&name.quoted(self.driver));
-        if let Some(table_alias) = table_alias.as_ref().filter(|_| alias) {
-            self.sql.push_str(" as ");
-            self.identifier(table_alias);
-        } else if alias && !crate::db::identifier::table_prefix().is_empty() {
-            self.sql.push_str(" as ");
-            self.identifier(&name.name);
-        }
+        self.table_name(name, table_alias.as_deref(), alias);
 
         Ok(())
     }

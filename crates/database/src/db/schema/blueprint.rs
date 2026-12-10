@@ -622,7 +622,7 @@ impl Blueprint {
     }
 
     fn drop_index_of(&mut self, kind: IndexKind, index: impl IntoIndexName) {
-        let name = index.into_index().name(&self.table.for_constraint_names(), kind.suffix());
+        let name = index.into_index().name(&self.table.to_string(), kind.suffix());
         self.commands.push(Command::DropIndex { kind, name });
     }
 
@@ -656,7 +656,7 @@ impl Blueprint {
     /// Drop a foreign key by its name, or by its columns, which give the foreign key the name
     /// `{table}_{columns}_foreign`.
     pub fn drop_foreign(&mut self, index: impl IntoIndexName) {
-        let name = index.into_index().name(&self.table.for_constraint_names(), "foreign");
+        let name = index.into_index().name(&self.table.to_string(), "foreign");
         self.commands.push(Command::DropForeign(name));
     }
 

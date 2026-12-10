@@ -6,6 +6,7 @@
     - [SQLite](#sqlite)
     - [Defining more connections](#defining-more-connections)
     - [Time precision](#time-precision)
+    - [Table prefixes](#table-prefixes)
     - [Connection options and session initialization](#typed-options-and-session-policy)
 - [Running queries](#raw-queries)
     - [Running a select query](#running-a-select-query)
@@ -89,7 +90,7 @@ DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&sync
 <a name="defining-more-connections"></a>
 ### Defining more connections
 
-When your application talks to more than one database, such as a separate reporting database, register additional named connections in `src/config/database.rs`. Start from `Database::from_env(env)` so your default connection continues to read `DB_CONNECTION`, `DATABASE_URL`, `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, and the [read and write](#read-and-write-connections) variables from the environment:
+When your application talks to more than one database, such as a separate reporting database, register additional named connections in `src/config/database.rs`. Start from `Database::from_env(env)` so your default connection continues to read `DB_CONNECTION`, `DATABASE_URL`, `DB_PREFIX`, `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, and the [read and write](#read-and-write-connections) variables from the environment:
 
 ```rust
 use laravel::config::database::{ConnectionConfig, Database};
@@ -145,6 +146,41 @@ When customizing a column with `.precision(n)` in a migration, give it at least 
 
 > [!NOTE]
 > If you change `DB_TIME_PRECISION` in an application that has already run migrations, write a new migration to update your existing time columns with `.precision(n).change()`.
+
+<a name="table-prefixes"></a>
+### Table prefixes
+
+When several applications share one database, give each connection a prefix, and every table the connection names gets it. Set the default connection's prefix with `DB_PREFIX` in your `.env` file:
+
+```ini
+DB_PREFIX=blog_
+```
+
+For additional connections, chain `prefix` on `ConnectionConfig` in `src/config/database.rs`. Each connection has its own prefix:
+
+```rust
+database.add_connection(
+    "shop",
+    ConnectionConfig::new("mysql://app@10.0.0.5/shared").prefix("shop_"),
+);
+```
+
+With the prefix `blog_`, `db::table("posts")` and a `Post` model read the `blog_posts` table, the [schema builder](schema.md) creates it, and [migrations](migrations.md) are recorded in `blog_migrations`. The names that the schema builder gives indexes and foreign keys start with the prefixed table name, such as `blog_posts_user_id_foreign`, so they stay unique across the applications. Your code keeps naming tables and qualifying columns without the prefix, as in `col("posts.id")`. A prefix may contain letters, digits, and `_`.
+
+[Raw SQL](#raw-queries) is sent as you write it, so name its tables as the database does. `Connection::table_prefix` returns the connection's prefix:
+
+```rust
+use laravel::db::{self, AssertSqlSafe};
+
+let connection = db::default_connection()?;
+let table = format!("{}posts", connection.table_prefix());
+let count: Option<i64> = connection
+    .query(AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+    .scalar()
+    .await?;
+```
+
+The schema's inspection methods take unprefixed names too: `has_table("posts")` looks for `blog_posts`. The names they return, such as those of `tables()` and a foreign key's `foreign_table`, are the tables' names in the database.
 
 <a name="typed-options-and-session-policy"></a>
 ### Connection options and session initialization

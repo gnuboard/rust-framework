@@ -81,6 +81,14 @@ impl Connection {
         &self.entry.config
     }
 
+    /// Return the prefix that every table name gets on this connection, or an empty string
+    /// without one. Set it with
+    /// [`ConnectionConfig::prefix`](crate::config::database::ConnectionConfig::prefix).
+    #[must_use]
+    pub fn table_prefix(&self) -> &str {
+        &self.entry.config.prefix
+    }
+
     /// Where writes go: a test's own database, the writer's first URL, or the connection's source.
     pub(crate) fn writer_source(&self) -> crate::config::database::Source {
         self.entry.writer_source()

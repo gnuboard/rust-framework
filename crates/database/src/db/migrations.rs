@@ -41,7 +41,7 @@ use std::pin::Pin;
 
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 use self::missing_database::MissingDatabase;
-use super::{Connection, Transaction};
+use super::{Connection, Transaction, Values};
 use crate::Result;
 use crate::error::ErrorInternals as _;
 
@@ -172,6 +172,10 @@ pub struct Ran {
     pub batch: i64,
 }
 
+/// The table that records the migrations that ran. Like every table, it gets the connection's
+/// [`prefix`](crate::config::database::ConnectionConfig::prefix).
+pub(crate) const TABLE: &str = "migrations";
+
 /// Runs migrations on one connection and records them in its `migrations` table.
 pub struct Migrator<'m> {
     pub connection: Connection,
@@ -192,7 +196,7 @@ impl<'m> Migrator<'m> {
 
         self.connection
             .schema()
-            .create("migrations", |table| {
+            .create(TABLE, |table| {
                 table.increments("id");
                 table.string("migration");
                 table.integer("batch");
@@ -201,7 +205,7 @@ impl<'m> Migrator<'m> {
     }
 
     async fn table_exists(&self) -> Result<bool> {
-        self.connection.schema().has_table("migrations").await
+        self.connection.schema().has_table(TABLE).await
     }
 
     /// Return the connection's database if it doesn't exist yet, as on a new machine.
@@ -225,7 +229,7 @@ impl<'m> Migrator<'m> {
     /// squashed, so drop the table first.
     pub async fn load_schema(&self, dump: &schema_dump::SchemaFile) -> Result<()> {
         if self.table_exists().await? {
-            self.connection.schema().drop("migrations").await?;
+            self.connection.schema().drop(TABLE).await?;
         }
         schema_dump::load(&self.connection, dump).await.map_err(|error| {
             let path = dump.display_path(&self.connection.base_path());
@@ -256,8 +260,12 @@ impl<'m> Migrator<'m> {
 
         let rows = self
             .connection
-            .query("SELECT migration, batch FROM migrations ORDER BY batch, migration")
+            .table(TABLE)
+            .select(["migration", "batch"])
+            .order_by("batch")
+            .order_by("migration")
             .use_write_connection()
+            .into_query()
             .select()
             .await?;
         rows.iter()
@@ -288,14 +296,14 @@ impl<'m> Migrator<'m> {
                 Step::Transaction(step) => {
                     super::schema::transaction(&self.connection, async |tx| {
                         step(tx).await?;
-                        record(tx, name, batch).await
+                        self.record(name, batch).await
                     })
                     .await
                 }
                 Step::Connection(step) => {
                     step(&self.connection).await?;
                     self.connection
-                        .transaction(async |tx| record(tx, name, batch).await)
+                        .transaction(async |_| self.record(name, batch).await)
                         .await
                 }
             }
@@ -303,11 +311,11 @@ impl<'m> Migrator<'m> {
         run.await
             .map_err(|error| error.for_boot(format!("migration `{name}` failed")))
     }
-}
 
-async fn record(tx: &mut Transaction<'_>, name: &str, batch: i64) -> Result<()> {
-    crate::db::query!(tx, "INSERT INTO migrations (migration, batch) VALUES ({name}, {batch})")
-        .insert()
-        .await?;
-    Ok(())
+    /// Record a migration in `batch`. The insert joins the transaction open on the connection.
+    async fn record(&self, name: &str, batch: i64) -> Result<()> {
+        let row = Values::new().set("migration", name.to_owned()).set("batch", batch);
+        self.connection.table(TABLE).insert(row).await?;
+        Ok(())
+    }
 }

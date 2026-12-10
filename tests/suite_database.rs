@@ -13,6 +13,8 @@ mod database_neutral;
 #[cfg(feature = "database-sqlite")]
 mod database_options;
 #[cfg(feature = "database-sqlite")]
+mod database_prefix;
+#[cfg(feature = "database-sqlite")]
 mod database_queries;
 #[cfg(feature = "database-sqlite")]
 mod database_query_aggregates;

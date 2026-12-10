@@ -133,7 +133,9 @@ impl SchemaFile {
 /// Returns an error when the database's client isn't installed or fails, or the file can't be
 /// written.
 pub async fn dump(connection: &Connection, path: &Path, migration_data: bool) -> Result<()> {
-    let migration_data = migration_data && connection.schema().has_table("migrations").await?;
+    let migration_data = migration_data && connection.schema().has_table(super::TABLE).await?;
+    // The clients name the table as the database does, with the connection's prefix...
+    let migrations = format!("{}{}", connection.table_prefix(), super::TABLE);
     let dumped = match connection.driver() {
         #[cfg(feature = "database-postgres")]
         Driver::Postgres => {
@@ -148,7 +150,7 @@ pub async fn dump(connection: &Connection, path: &Path, migration_data: bool) ->
                     .scalar()
                     .await?
                     .ok_or_else(|| crate::error::fail("the PostgreSQL connection has no current schema"))?;
-                let table = format!("{schema}.migrations");
+                let table = format!("{schema}.{migrations}");
                 dumped.extend(
                     client
                         .run(
@@ -172,7 +174,7 @@ pub async fn dump(connection: &Connection, path: &Path, migration_data: bool) ->
                 dumped.extend(
                     client
                         .mysqldump(&[
-                            "migrations",
+                            &migrations,
                             "--no-create-info",
                             "--skip-extended-insert",
                             "--skip-routines",
@@ -185,7 +187,7 @@ pub async fn dump(connection: &Connection, path: &Path, migration_data: bool) ->
             dumped
         }
         #[cfg(feature = "database-sqlite")]
-        Driver::Sqlite => dump_sqlite(connection, migration_data).await?,
+        Driver::Sqlite => dump_sqlite(connection, migration_data.then_some(&migrations)).await?,
         #[cfg_attr(
             all(
                 feature = "database-postgres",
@@ -208,7 +210,7 @@ pub async fn dump(connection: &Connection, path: &Path, migration_data: bool) ->
 /// `sqlite3`'s schema without SQLite's own tables or the shadow tables of virtual tables, which
 /// creating the virtual table creates, then the `migrations` table's `INSERT` statements.
 #[cfg(feature = "database-sqlite")]
-async fn dump_sqlite(connection: &Connection, migration_data: bool) -> Result<Vec<u8>> {
+async fn dump_sqlite(connection: &Connection, migrations: Option<&String>) -> Result<Vec<u8>> {
     let client = Client::sqlite(connection)?;
     let schema = client.run("sqlite3", &[".schema --indent"], None).await?;
     let internal = regex::Regex::new(r"(?is)CREATE TABLE sqlite_.+?\);[\r\n]+").expect("the pattern is valid");
@@ -234,8 +236,8 @@ async fn dump_sqlite(connection: &Connection, migration_data: bool) -> Result<Ve
     }
     schema.push('\n');
 
-    if migration_data {
-        let rows = client.run("sqlite3", &[".dump 'migrations'"], None).await?;
+    if let Some(migrations) = migrations {
+        let rows = client.run("sqlite3", &[&format!(".dump '{migrations}'")], None).await?;
         let insert = regex::Regex::new(r"(?i)^\s*(--|INSERT\s)").expect("the pattern is valid");
         for line in String::from_utf8_lossy(&rows)
             .lines()

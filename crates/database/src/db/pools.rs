@@ -759,6 +759,13 @@ fn lazy_pools(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result
         )));
     }
 
+    if !config.prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(crate::error::fail(format!(
+            "database `prefix` must contain only letters, digits, and `_`, not `{}`",
+            config.prefix
+        )));
+    }
+
     let statements = Arc::new(config.init_sql.clone());
     targets
         .into_iter()

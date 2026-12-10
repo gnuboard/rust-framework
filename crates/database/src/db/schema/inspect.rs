@@ -142,8 +142,8 @@ impl<'a> Schema<'a> {
     #[track_caller]
     pub fn has_table(self, table: impl Into<String>) -> BoxFuture<'a, Result<bool>> {
         let location = Location::caller();
-        let table = TableName::parse(&table.into());
         let mut on = self.on;
+        let table = on.table(&table.into());
         Box::pin(async move {
             let driver = on.driver();
             let query = match driver {
@@ -157,7 +157,7 @@ impl<'a> Schema<'a> {
                             .into(),
                     )
                     .bind(table.schema.clone())
-                    .bind(table.prefixed()),
+                    .bind(table.name.clone()),
                 Driver::Sqlite => {
                     let master = format!("{}.sqlite_master", quote(driver, table.sqlite_schema()));
                     on.query(format!(
@@ -300,8 +300,8 @@ impl<'a> Schema<'a> {
     #[track_caller]
     pub fn foreign_keys(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<ForeignKey>>> {
         let location = Location::caller();
-        let table = TableName::parse(&table.into());
         let mut on = self.on;
+        let table = on.table(&table.into());
         Box::pin(async move {
             let driver = on.driver();
             let query = match driver {
@@ -337,7 +337,7 @@ impl<'a> Schema<'a> {
                             .into(),
                     )
                     .bind(table.schema.clone())
-                    .bind(table.prefixed()),
+                    .bind(table.name.clone()),
                 // SQLite numbers a table's foreign keys from the last one declared...
                 Driver::Sqlite => on
                     .query(
@@ -482,8 +482,8 @@ impl<'a> Schema<'a> {
     #[track_caller]
     pub fn columns(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<Column>>> {
         let location = Location::caller();
-        let table = TableName::parse(&table.into());
         let mut on = self.on;
+        let table = on.table(&table.into());
         Box::pin(async move {
             let driver = on.driver();
             let query = match driver {
@@ -508,7 +508,7 @@ impl<'a> Schema<'a> {
                             .into(),
                     )
                     .bind(table.schema.clone())
-                    .bind(table.prefixed())
+                    .bind(table.name.clone())
                 }
                 Driver::Sqlite => {
                     let master = format!("{}.sqlite_master", quote(driver, table.sqlite_schema()));
@@ -538,8 +538,8 @@ impl<'a> Schema<'a> {
     #[track_caller]
     pub fn indexes(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<Index>>> {
         let location = Location::caller();
-        let table = TableName::parse(&table.into());
         let mut on = self.on;
+        let table = on.table(&table.into());
         Box::pin(async move {
             let driver = on.driver();
             let mut indexes = indexes(&mut on, driver, &table, location).await?;
@@ -588,7 +588,7 @@ async fn indexes(
                     .into(),
             )
             .bind(table.schema.clone())
-            .bind(table.prefixed())
+            .bind(table.name.clone())
         }
         Driver::Sqlite => {
             on.query(
