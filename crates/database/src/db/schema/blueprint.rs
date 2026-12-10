@@ -918,6 +918,9 @@ impl ColumnDefinition {
     }
 
     /// Set a comment on the column, on PostgreSQL, MySQL, and MariaDB.
+    ///
+    /// On MySQL and MariaDB, a comment with a backslash is written for the session's
+    /// `NO_BACKSLASH_ESCAPES` mode, which awaiting the change reads.
     pub fn comment(&mut self, comment: impl Into<String>) -> &mut Self {
         self.comment = Some(comment.into());
         self

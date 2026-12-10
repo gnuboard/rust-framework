@@ -709,19 +709,70 @@ fn misused_blueprints_fail_with_the_fix() {
 
 #[cfg(feature = "database-mysql")]
 #[test]
-fn mysql_comments_and_mariadb_expressions_reject_backslashes() {
+fn backslashes_in_mysql_comments_and_mariadb_expressions_need_the_session_mode() {
     assert_eq!(
         error(&mysql().schema().create("files", |table| {
             table.string("path").comment(r"C:\files");
         })),
-        r"MySQL and MariaDB comments and enumeration values can't contain `\` or NUL, as in `C:\files`"
+        r"MySQL and MariaDB read a `\` in comments and enumeration values by the session's `NO_BACKSLASH_ESCAPES` mode, which `to_sql` can't read, as in `C:\files`; await the change instead, which reads the mode"
     );
     assert_eq!(
         error(&mariadb().schema().create("files", |table| {
             table.text("path").default(r"C:\files");
         })),
-        r"MariaDB stores checks, generated columns, and the defaults of text and JSON columns as expressions, which can't contain text with `\` or NUL, as in `C:\files`"
+        r"MySQL and MariaDB read a `\` in checks, generated columns, and the defaults of text and JSON columns, which MariaDB stores as expressions, by the session's `NO_BACKSLASH_ESCAPES` mode, which `to_sql` can't read, as in `C:\files`; await the change instead, which reads the mode"
     );
+    assert_eq!(
+        error(&mysql().schema().create("files", |table| {
+            table.string("path").comment("a\0b");
+        })),
+        r"MySQL and MariaDB comments and enumeration values can't contain NUL, as in `a\u{0}b`"
+    );
+    assert_eq!(
+        sql(&mysql().schema().create("files", |table| {
+            table.string("path").comment("Owner's path");
+        })),
+        ["create table `files` (`path` varchar(255) not null comment 'Owner''s path')"]
+    );
+}
+
+/// Comments and enumeration values with backslashes, which a session reads by its SQL mode.
+#[cfg(feature = "database-mysql")]
+async fn backslashes_contract(db: Connection) -> laravel::Result<()> {
+    db.schema().drop_if_exists("sb_backslashes").await?;
+    db.schema()
+        .create("sb_backslashes", |table| {
+            table.string("model").comment(r"For example, App\Models\Post");
+            table.enumeration("separator", [r"\", "/"]).comment(r"Ends with \");
+            table.comment(r"Paths such as C:\files and 'quoted' \n text");
+        })
+        .await?;
+
+    let columns = db.schema().columns("sb_backslashes").await?;
+    assert_eq!(columns[0].comment.as_deref(), Some(r"For example, App\Models\Post"));
+    assert_eq!(columns[1].comment.as_deref(), Some(r"Ends with \"));
+    assert_eq!(columns[1].type_name, r"enum('\\','/')");
+    let table: Option<String> = db
+        .query("select table_comment from information_schema.tables where table_schema = database() and table_name = ?")
+        .bind("sb_backslashes")
+        .scalar()
+        .await?;
+    assert_eq!(table.as_deref(), Some(r"Paths such as C:\files and 'quoted' \n text"));
+
+    db.schema().drop("sb_backslashes").await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn backslashes_follow_the_session_mode_on_mysql() -> laravel::Result<()> {
+    let url = crate::support::mysql_or_mariadb_url().await?;
+    backslashes_contract(connect(&url)).await?;
+    let literal = DatabaseManager::new(&Database::default(), "/tmp").connect(
+        ConnectionConfig::new(url)
+            .initialize("SET SESSION sql_mode = CONCAT(@@session.sql_mode, ',NO_BACKSLASH_ESCAPES')"),
+    )?;
+    backslashes_contract(literal).await
 }
 
 /// Create, change, inspect, and drop tables on a real database. The tables start with `sb_`, and

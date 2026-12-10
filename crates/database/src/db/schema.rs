@@ -32,7 +32,7 @@ use std::panic::Location;
 
 use futures_util::future::BoxFuture;
 
-use self::compile::Step;
+use self::compile::{Backslashes, Step};
 use crate::Result;
 use crate::db::identifier::TableName;
 use crate::db::{AssertSqlSafe, Connection, Driver, Query, Transaction};
@@ -356,10 +356,17 @@ impl Change<'_> {
     /// Returns an error when the change can't compile for the database, such as a vector column on
     /// SQLite. On SQLite, also returns an error when the change rebuilds the table, renames an
     /// index, or drops a column, because those changes read the table's current definition when
-    /// they run.
+    /// they run. On MySQL and MariaDB, also returns an error when a comment or an enumeration value
+    /// contains a backslash, which the session's `NO_BACKSLASH_ESCAPES` mode decides how to write;
+    /// awaiting the change reads the mode first.
     pub fn to_sql(&self) -> Result<Vec<String>> {
-        let steps = compile::plan(self.on.driver(), self.on.prefix(), &self.operation)
-            .map_err(|error| error.at(self.location))?;
+        let steps = compile::plan(
+            self.on.driver(),
+            self.on.prefix(),
+            &self.operation,
+            Backslashes::Unknown,
+        )
+        .map_err(|error| error.at(self.location))?;
         steps
             .into_iter()
             .map(|step| match step {
@@ -384,7 +391,19 @@ impl<'a> IntoFuture for Change<'a> {
             location,
         } = self;
         Box::pin(async move {
-            let steps = compile::plan(on.driver(), on.prefix(), &operation).map_err(|error| error.at(location))?;
+            let mut on = on;
+            let backslashes = if compile::quotes_backslash(on.driver(), on.prefix(), &operation) {
+                let mode = on
+                    .query("select @@session.sql_mode".into())
+                    .at(location)
+                    .scalar::<String>()
+                    .await?;
+                Backslashes::of_sql_mode(mode.as_deref().unwrap_or_default())
+            } else {
+                Backslashes::Unknown
+            };
+            let steps =
+                compile::plan(on.driver(), on.prefix(), &operation, backslashes).map_err(|error| error.at(location))?;
             match on {
                 On::Connection(connection) if connection.driver() == Driver::Sqlite => {
                     transaction(connection, async |tx| sqlite_steps(tx, location, steps).await)

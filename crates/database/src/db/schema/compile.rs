@@ -4,7 +4,9 @@
 //! DDL can't bind parameters, so values in defaults, checks, and generated columns become SQL
 //! literals through [`Literal`].
 
+use std::cell::Cell;
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use super::Operation;
 use super::blueprint::{
@@ -26,58 +28,109 @@ pub(crate) enum Step {
     Sqlite(Task),
 }
 
+/// How MySQL and MariaDB read a backslash in a quoted string, which the session's
+/// `NO_BACKSLASH_ESCAPES` mode decides. Comments and enumeration values can only be quoted strings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Backslashes {
+    /// The session's mode isn't known, so text with a backslash can't be quoted.
+    Unknown,
+    /// A backslash starts an escape, as it does unless the mode is set.
+    Escape,
+    /// A backslash is an ordinary character, as `NO_BACKSLASH_ESCAPES` makes it.
+    Literal,
+}
+
+impl Backslashes {
+    /// How a session whose `sql_mode` is `mode` reads a backslash.
+    pub(crate) fn of_sql_mode(mode: &str) -> Self {
+        if mode
+            .split(',')
+            .any(|mode| mode.trim().eq_ignore_ascii_case("NO_BACKSLASH_ESCAPES"))
+        {
+            Self::Literal
+        } else {
+            Self::Escape
+        }
+    }
+}
+
 /// Plan `operation`, whose tables already have the connection's `prefix`. The tables that its
 /// foreign keys reference get the prefix here.
-pub(crate) fn plan(driver: Driver, prefix: &str, operation: &Operation) -> Result<Vec<Step>> {
-    let mut ddl = Ddl {
-        driver,
-        prefix: prefix.to_owned(),
-        steps: Vec::new(),
-    };
-    match operation {
-        Operation::Create(blueprint) => ddl.create(blueprint)?,
-        Operation::Alter(blueprint) => ddl.alter(blueprint)?,
-        Operation::Drop { table, if_exists } => {
-            let sql = format!(
-                "drop table {}{}",
-                if *if_exists { "if exists " } else { "" },
-                ddl.table(table)
-            );
-            ddl.sql(sql);
+pub(crate) fn plan(driver: Driver, prefix: &str, operation: &Operation, backslashes: Backslashes) -> Result<Vec<Step>> {
+    Ddl::new(driver, prefix, backslashes).run(operation)
+}
+
+/// Whether the plan of `operation` quotes text that has a backslash, which MySQL and MariaDB read by
+/// the session's mode.
+pub(crate) fn quotes_backslash(driver: Driver, prefix: &str, operation: &Operation) -> bool {
+    let ddl = Ddl::new(driver, prefix, Backslashes::Escape);
+    let quoted = ddl.quoted_backslash.clone();
+    ddl.run(operation).is_ok() && quoted.get()
+}
+
+impl Ddl {
+    fn new(driver: Driver, prefix: &str, backslashes: Backslashes) -> Self {
+        Self {
+            driver,
+            prefix: prefix.to_owned(),
+            backslashes,
+            quoted_backslash: Rc::default(),
+            steps: Vec::new(),
         }
-        Operation::Rename { from, to } => {
-            let sql = match driver {
-                Driver::MySql | Driver::MariaDb => format!("rename table {} to {}", ddl.table(from), ddl.table(to)),
-                Driver::Postgres | Driver::Sqlite => {
-                    format!("alter table {} rename to {}", ddl.table(from), ddl.quote(&to.name))
-                }
-            };
-            ddl.sql(sql);
-            // PostgreSQL names a primary key after its table, and `drop_primary` looks for that name...
-            if driver == Driver::Postgres {
+    }
+
+    fn run(mut self, operation: &Operation) -> Result<Vec<Step>> {
+        let ddl = &mut self;
+        let driver = ddl.driver;
+        match operation {
+            Operation::Create(blueprint) => ddl.create(blueprint)?,
+            Operation::Alter(blueprint) => ddl.alter(blueprint)?,
+            Operation::Drop { table, if_exists } => {
                 let sql = format!(
-                    "alter index if exists {} rename to {}",
-                    ddl.index_in_schema(from, &format!("{}_pkey", from.name)),
-                    ddl.quote(&format!("{}_pkey", to.name))
+                    "drop table {}{}",
+                    if *if_exists { "if exists " } else { "" },
+                    ddl.table(table)
                 );
                 ddl.sql(sql);
             }
-        }
-        Operation::VectorExtension => match driver {
-            Driver::Postgres => ddl.sql("create extension if not exists vector".into()),
-            Driver::MySql | Driver::MariaDb | Driver::Sqlite => {
-                return Err(crate::error::fail("the vector extension is a PostgreSQL extension"));
+            Operation::Rename { from, to } => {
+                let sql = match driver {
+                    Driver::MySql | Driver::MariaDb => format!("rename table {} to {}", ddl.table(from), ddl.table(to)),
+                    Driver::Postgres | Driver::Sqlite => {
+                        format!("alter table {} rename to {}", ddl.table(from), ddl.quote(&to.name))
+                    }
+                };
+                ddl.sql(sql);
+                // PostgreSQL names a primary key after its table, and `drop_primary` looks for that name...
+                if driver == Driver::Postgres {
+                    let sql = format!(
+                        "alter index if exists {} rename to {}",
+                        ddl.index_in_schema(from, &format!("{}_pkey", from.name)),
+                        ddl.quote(&format!("{}_pkey", to.name))
+                    );
+                    ddl.sql(sql);
+                }
             }
-        },
-    }
+            Operation::VectorExtension => match driver {
+                Driver::Postgres => ddl.sql("create extension if not exists vector".into()),
+                Driver::MySql | Driver::MariaDb | Driver::Sqlite => {
+                    return Err(crate::error::fail("the vector extension is a PostgreSQL extension"));
+                }
+            },
+        }
 
-    Ok(ddl.steps)
+        Ok(self.steps)
+    }
 }
 
 struct Ddl {
     driver: Driver,
     /// The connection's table prefix.
     prefix: String,
+    /// How the session reads a backslash in a quoted string.
+    backslashes: Backslashes,
+    /// Whether the plan quoted text that has a backslash.
+    quoted_backslash: Rc<Cell<bool>>,
     steps: Vec<Step>,
 }
 
@@ -925,12 +978,15 @@ impl Ddl {
     /// quoted string.
     fn text(&self, text: &str) -> Result<String> {
         match self.driver {
-            Driver::MySql | Driver::MariaDb => quoted(text).ok_or_else(|| {
-                crate::error::fail(format!(
-                    "MySQL and MariaDB comments and enumeration values can't contain `\\` or NUL, as in `{text}`"
-                ))
-            }),
+            Driver::MySql | Driver::MariaDb => self.quoting().quote(text, "comments and enumeration values"),
             Driver::Postgres | Driver::Sqlite => Ok(escape(self.driver, Literal::from(text))?.as_str().to_owned()),
+        }
+    }
+
+    fn quoting(&self) -> Quoting {
+        Quoting {
+            backslashes: self.backslashes,
+            quoted_backslash: Rc::clone(&self.quoted_backslash),
         }
     }
 
@@ -944,6 +1000,7 @@ impl Ddl {
         let mut literals = Literals {
             error: None,
             expression,
+            quoting: self.quoting(),
         };
         let sql = render(self.driver, &self.prefix, fragment, &mut literals)?;
         match literals.error {
@@ -982,12 +1039,18 @@ impl Ddl {
 struct Literals {
     error: Option<crate::Error>,
     expression: bool,
+    quoting: Quoting,
 }
 
 impl Parameters for Literals {
     fn write(&mut self, driver: Driver, sql: &mut String, value: Value<'static>) {
         let written = literal(value).and_then(|literal| match (driver, literal) {
-            (Driver::MariaDb, Literal::Text(text)) if self.expression => expression_text(&text),
+            // MariaDB prints a stored expression's `_utf8mb4 X'..'` text unescaped, but a quoted string correctly...
+            (Driver::MariaDb, Literal::Text(text)) if self.expression => self.quoting.quote(
+                &text,
+                "checks, generated columns, and the defaults of text and JSON columns, which MariaDB stores as \
+                 expressions,",
+            ),
             (_, literal) => Ok(escape(driver, literal)?.as_str().to_owned()),
         });
         match written {
@@ -999,23 +1062,36 @@ impl Parameters for Literals {
     }
 }
 
-/// Text in an expression that MariaDB stores, such as a check. MariaDB stores it as SQL that it
-/// prints from the parsed expression, and it prints text written as `_utf8mb4 X'..'` without
-/// escaping it, so a `'` in the text breaks the statement and a `\` starts an escape. It prints a
-/// quoted string correctly.
-fn expression_text(text: &str) -> Result<String> {
-    quoted(text).ok_or_else(|| {
-        crate::error::fail(format!(
-            "MariaDB stores checks, generated columns, and the defaults of text and JSON columns as \
-                 expressions, which can't contain text with `\\` or NUL, as in `{text}`"
-        ))
-    })
+/// Writes text as a MySQL or MariaDB quoted string, which they read by the session's
+/// `NO_BACKSLASH_ESCAPES` mode.
+struct Quoting {
+    backslashes: Backslashes,
+    quoted_backslash: Rc<Cell<bool>>,
 }
 
-/// Text as a MySQL or MariaDB quoted string. They read a backslash in one by the session's
-/// `NO_BACKSLASH_ESCAPES` mode, so text with one, or with NUL, has no single meaning there.
-fn quoted(text: &str) -> Option<String> {
-    (!text.contains(['\\', '\0'])).then(|| format!("'{}'", text.replace('\'', "''")))
+impl Quoting {
+    /// `text` as a quoted string, for the `what` that the error names.
+    fn quote(&self, text: &str, what: &str) -> Result<String> {
+        if text.contains('\0') {
+            return Err(crate::error::fail(format!(
+                "MySQL and MariaDB {what} can't contain NUL, as in `{}`",
+                text.escape_default()
+            )));
+        }
+        let quoted = text.replace('\'', "''");
+        if !text.contains('\\') {
+            return Ok(format!("'{quoted}'"));
+        }
+        self.quoted_backslash.set(true);
+        match self.backslashes {
+            Backslashes::Escape => Ok(format!("'{}'", quoted.replace('\\', "\\\\"))),
+            Backslashes::Literal => Ok(format!("'{quoted}'")),
+            Backslashes::Unknown => Err(crate::error::fail(format!(
+                "MySQL and MariaDB read a `\\` in {what} by the session's `NO_BACKSLASH_ESCAPES` mode, which \
+                 `to_sql` can't read, as in `{text}`; await the change instead, which reads the mode"
+            ))),
+        }
+    }
 }
 
 /// Values without a literal of their own, such as dates and decimals, are written as text, which
