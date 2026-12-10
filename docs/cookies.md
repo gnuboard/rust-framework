@@ -106,6 +106,19 @@ use laravel::cookie::Cookie;
 Response::new("Dismissed").without_cookie(Cookie::new("tour", "").path("/admin"))
 ```
 
+<a name="cookie-headers-like-php-laravel"></a>
+### Cookie headers like PHP Laravel
+
+Laravel writes each `Set-Cookie` header with the attribute names and order of the `cookie` crate, such as `theme=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Expires=…`. If a client compares your headers with the ones a PHP Laravel application sends, add the `PhpCookieHeaders` middleware to the global middleware. It writes the same cookies the way Symfony does: lowercase attribute names in Symfony's order, both `expires` and `Max-Age` on a cookie with a lifetime, values encoded like PHP's `rawurlencode`, and a removed cookie as `theme=deleted; expires=…; Max-Age=0; path=/; httponly; samesite=lax`:
+
+```rust
+use laravel::cookie::PhpCookieHeaders;
+
+Application::configure().with_middleware(|middleware, _| {
+    middleware.append(PhpCookieHeaders);
+})
+```
+
 <a name="cookies-and-encryption"></a>
 ## Cookies and encryption
 

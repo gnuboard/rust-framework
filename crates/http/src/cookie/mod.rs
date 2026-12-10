@@ -2,6 +2,10 @@
 //! module.
 
 pub use laravel_core::cookie::{Cookie, Removal, SameSite, parse_set_cookie};
+
+mod php;
+
+pub use self::php::PhpCookieHeaders;
 pub(crate) use laravel_core::cookie::{parse, secure, to_header};
 
 use std::sync::{Arc, Mutex, PoisonError};

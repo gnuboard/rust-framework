@@ -180,3 +180,83 @@ fn cookies_can_be_attached_without_an_application_context() {
     let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(cookie.contains("Max-Age=3600"), "{cookie}");
 }
+
+#[tokio::test]
+async fn php_cookie_headers_write_cookies_the_way_php_laravel_does() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+            config.app.url = "https://example.com".into();
+        })
+        .with_middleware(|middleware, _| {
+            middleware.append(laravel::cookie::PhpCookieHeaders);
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/theme", || async {
+                    Response::new("saved")
+                        .with_cookie(Cookie::new("theme", "dark mode").max_age(2.hours()))
+                        .without_cookie("tour")
+                });
+            });
+            routing.api(|route: &mut Router| {
+                route.get("/plain", || async {
+                    Response::new("saved")
+                        .with_cookie(Cookie::new("theme", "a/b+c").same_site(SameSite::None))
+                        .without_cookie("tour")
+                });
+            });
+        })
+        .create();
+    app.travel_to("2026-12-10T12:00:00Z".parse::<laravel::time::Timestamp>().unwrap());
+
+    let plain = app.get("/api/plain").await;
+    let values: Vec<_> = plain
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        values,
+        [
+            "theme=a%2Fb%2Bc; path=/; secure; httponly; samesite=none",
+            "tour=deleted; expires=Wed, 10 Dec 2025 11:59:59 GMT; Max-Age=0; path=/; secure; httponly; samesite=lax",
+        ]
+    );
+
+    let response = app.get("/theme").await;
+    let values: Vec<_> = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect();
+    let theme = values.iter().find(|value| value.starts_with("theme=")).unwrap();
+    assert!(
+        theme
+            .ends_with("; expires=Thu, 10 Dec 2026 14:00:00 GMT; Max-Age=7200; path=/; secure; httponly; samesite=lax"),
+        "{theme}"
+    );
+    // `EncryptCookies` encrypts a removal's empty value, as it does in PHP, so it expires as Laravel forgets it...
+    let tour = values.iter().find(|value| value.starts_with("tour=")).unwrap();
+    assert!(
+        tour.ends_with("; expires=Sat, 11 Dec 2021 12:00:00 GMT; Max-Age=0; path=/; secure; httponly; samesite=lax"),
+        "{tour}"
+    );
+
+    // The encrypted values and the session still work as they did...
+    response
+        .assert_cookie("theme", "dark mode")
+        .assert_cookie_expired("tour");
+    let session = &app.config().session.cookie;
+    assert!(
+        values
+            .iter()
+            .any(|value| value.starts_with(&format!("{session}=")) && value.contains("; Max-Age=7200; path=/;")),
+        "{values:?}"
+    );
+}
