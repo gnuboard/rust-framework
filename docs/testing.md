@@ -25,6 +25,7 @@
 - [Testing views](#testing-views)
 - [Testing head metadata](#testing-head-metadata)
 - [Testing errors](#testing-errors)
+- [Testing logs](#testing-logs)
 - [Testing the database](#testing-the-database)
     - [Refreshing the database](#refreshing-the-database)
     - [Seeding the database](#seeding-the-database)
@@ -736,6 +737,41 @@ app.post("/checkout")
 ```
 
 `assert_reported::<E>()` verifies that an error of type `E` was [reported](errors.md#failures-and-expected-outcomes) (either because it failed the request or because it was passed to [`laravel::report`](errors.md#reporting-and-carrying-on)). Use `assert_not_reported::<E>()` to verify that no error of type `E` was reported, and `assert_nothing_reported()` to assert that no errors were reported at all.
+
+<a name="testing-logs"></a>
+## Testing logs
+
+To assert on what your application [logs](logging.md), call `capture_logs` on the application before the code that logs. It returns a handle that records every line the application writes, at every level, until the handle drops. For example, suppose your publish handler logs each post a user publishes:
+
+```rust
+use laravel::testing::Level;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn publishing_a_post_is_logged(app: Application) {
+    let logs = app.capture_logs();
+
+    app.post("/posts/42/publish").await.assert_redirect();
+
+    logs.assert_logged(Level::INFO, "Post published");
+    logs.assert_not_logged(Level::WARN, "The mail provider is slow");
+}
+```
+
+`assert_logged` and `assert_not_logged` match a line by its level and the start of its message. `assert_nothing_logged_at(Level::WARN)` verifies that no line was written at that level or a more severe one. To check a line's [structured fields](logging.md#structured-fields), pass a closure to `assert_logged_where`, or read the line with `find`. Each line has its `level`, `target`, `message`, and `fields`, and `field` also looks in the [context](logging.md#request-context) of the request, command, or job that wrote the line:
+
+```rust
+logs.assert_logged_where(|line| line.level == Level::INFO && line.field("post.id") == Some(&42.into()));
+
+let line = logs.find("Post published").unwrap();
+
+assert_eq!(line.field("user.id"), Some(&7.into()));
+assert_eq!(line.field("path"), Some(&"/posts/42/publish".into()));
+```
+
+A field logged with `%` or `?` is recorded as its text. `records` returns every captured line, and `clear` forgets the lines captured so far.
+
+The handle belongs to the application that created it. When a test creates two applications, each handle records only the lines written inside its own application's requests, commands, jobs, and `scope` calls. The capture reads the lines written on the test's thread, which is where `#[laravel::test]` runs your application.
 
 <a name="testing-the-database"></a>
 ## Testing the database

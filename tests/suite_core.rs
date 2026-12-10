@@ -41,6 +41,7 @@ mod once_attribute;
 #[cfg(feature = "redis")]
 mod redis;
 mod testing;
+mod testing_logs;
 mod time;
 mod vendor;
 mod workspace_layout;

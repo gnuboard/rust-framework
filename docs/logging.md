@@ -16,6 +16,7 @@
 - [Framework log lines](#framework-log-lines)
 - [Sending logs elsewhere](#sending-logs-elsewhere)
     - [Sentry](#sentry)
+- [Testing](#testing)
 
 <a name="introduction"></a>
 ## Introduction
@@ -309,3 +310,25 @@ Application::configure()
 Initialize Sentry in the boot hook rather than in `main`. Laravel loads `.env` into the process environment right before booting, so `sentry::init` picks up the `SENTRY_DSN` defined there. Storing the `ClientInitGuard` in the container ensures Sentry flushes any pending events when your application exits, which keeps errors from short-lived console commands from being dropped.
 
 Because the error handler logs every server failure at the `error` level, failures arrive in Sentry alongside errors you log yourself. Note that Sentry's tracing layer doesn't automatically include values you [added to the request context](#adding-context). To include those context values (or forward failures to a service without a tracing layer), register an error [reporter](errors.md#reporting-errors) and read them with `context::all()`.
+
+<a name="testing"></a>
+## Testing
+
+In a test, `capture_logs` records the lines your application writes, so you may assert on their levels, messages, and structured fields without reading a log file:
+
+```rust
+use laravel::testing::Level;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn a_slow_mail_provider_is_logged(app: Application) {
+    let logs = app.capture_logs();
+
+    app.post("/invitations").await.assert_redirect();
+
+    logs.assert_logged(Level::WARN, "The mail provider is slow");
+    logs.assert_logged_where(|line| line.field("provider") == Some(&"postmark".into()));
+}
+```
+
+The capture sees every level, whatever `LOG_LEVEL` says, and each application in a test captures its own lines. To learn more, check out the testing guide's section on [testing logs](testing.md#testing-logs).
