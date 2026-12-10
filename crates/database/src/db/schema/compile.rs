@@ -161,6 +161,7 @@ impl Ddl {
                 column.name
             )));
         }
+        primary_without_column_options(blueprint)?;
 
         let mut definitions = Vec::new();
         for column in &blueprint.columns {
@@ -228,6 +229,7 @@ impl Ddl {
                 "`temporary`, `engine`, `charset`, and `collation` apply only to `create`",
             ));
         }
+        primary_without_column_options(blueprint)?;
         if self.driver == Driver::Sqlite && needs_rebuild(blueprint) {
             return self.rebuild(blueprint);
         }
@@ -558,7 +560,7 @@ impl Ddl {
         };
         let table = self.table(&blueprint.table);
         let quoted = self.quote(&name);
-        let columns = self.columns(&index.columns);
+        let columns = self.index_columns(index, &name)?;
         let concurrently = if index.online { "concurrently " } else { "" };
         let algorithm = match (&index.algorithm, index.kind) {
             (None, _) => None,
@@ -644,6 +646,49 @@ impl Ddl {
         self.sql(sql);
 
         Ok(())
+    }
+
+    /// An index's columns, each with the length and the order that the index gives it.
+    fn index_columns(&self, index: &IndexDefinition, name: &str) -> Result<String> {
+        if !index.has_column_options() {
+            return Ok(self.columns(&index.columns));
+        }
+        if !matches!(index.kind, IndexKind::Index | IndexKind::Unique) {
+            return Err(crate::error::fail(format!(
+                "`length` and `descending` apply to `index` and `unique`, not to `{name}`"
+            )));
+        }
+        let named = index.lengths.iter().map(|(column, _)| column).chain(&index.descending);
+        for column in named {
+            if !index.columns.contains(column) {
+                return Err(crate::error::fail(format!(
+                    "`length` and `descending` name columns of their index, and `{name}` has no column `{column}`"
+                )));
+            }
+        }
+        if self.driver == Driver::Postgres && index.kind == IndexKind::Unique && !index.descending.is_empty() {
+            return Err(crate::error::fail(format!(
+                "PostgreSQL unique constraints can't order their columns, as `descending` asks of `{name}`; use `index`"
+            )));
+        }
+
+        let columns: Vec<String> = index
+            .columns
+            .iter()
+            .map(|column| {
+                let mut sql = self.quote(column);
+                if self.is_mysql()
+                    && let Some((_, length)) = index.lengths.iter().find(|(named, _)| named == column)
+                {
+                    let _ = write!(sql, "({length})");
+                }
+                if index.descending.contains(column) {
+                    sql.push_str(" desc");
+                }
+                sql
+            })
+            .collect();
+        Ok(columns.join(", "))
     }
 
     fn foreign(&self, blueprint: &Blueprint, foreign: &ForeignKeyDefinition) -> String {
@@ -1174,6 +1219,19 @@ const fn is_auto_increment(column: &ColumnDefinition) -> bool {
             ..
         }
     )
+}
+
+/// Fail when a primary key gives a column a length or an order, which only indexes take.
+fn primary_without_column_options(blueprint: &Blueprint) -> Result<()> {
+    let primary = blueprint.commands.iter().any(|command| {
+        matches!(command, Command::Index(index) if index.kind == IndexKind::Primary && index.has_column_options())
+    });
+    if primary {
+        return Err(crate::error::fail(
+            "`length` and `descending` apply to `index` and `unique`, not to a primary key",
+        ));
+    }
+    Ok(())
 }
 
 /// The primary key's columns, in order.

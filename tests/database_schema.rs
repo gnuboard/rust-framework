@@ -375,6 +375,144 @@ async fn if_null_generated_columns_run_on_mysql() -> laravel::Result<()> {
     db.schema().drop("sb_if_null").await
 }
 
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn index_columns_take_lengths_and_orders_per_driver() {
+    let fragments = |table: &mut Blueprint| {
+        table
+            .unique(["template_id", "source", "fragment"])
+            .name("uk_fragment")
+            .length("source", 128)
+            .length("fragment", 191);
+        table.index(["template_id", "created_at"]).descending("created_at");
+    };
+
+    assert_eq!(
+        sql(&mysql().schema().alter("fragments", fragments)),
+        [
+            "alter table `fragments` add unique `uk_fragment`(`template_id`, `source`(128), `fragment`(191))",
+            "alter table `fragments` add index `fragments_template_id_created_at_index`(`template_id`, `created_at` desc)",
+        ]
+    );
+    assert_eq!(
+        sql(&sqlite().schema().alter("fragments", fragments)),
+        [
+            "create unique index `uk_fragment` on `fragments` (`template_id`, `source`, `fragment`)",
+            "create index `fragments_template_id_created_at_index` on `fragments` (`template_id`, `created_at` desc)",
+        ]
+    );
+    assert_eq!(
+        sql(&postgres().schema().alter("fragments", |table| {
+            table.unique(["template_id", "source"]).length("source", 128);
+            table.index(["template_id", "created_at"]).descending("created_at");
+        })),
+        [
+            r#"alter table "fragments" add constraint "fragments_template_id_source_unique" unique ("template_id", "source")"#,
+            r#"create index "fragments_template_id_created_at_index" on "fragments" ("template_id", "created_at" desc)"#,
+        ]
+    );
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn index_column_options_fail_where_they_dont_apply() {
+    assert_eq!(
+        error(&mysql().schema().alter("posts", |table| {
+            table.index("title").length("body", 10);
+        })),
+        "`length` and `descending` name columns of their index, and `posts_title_index` has no column `body`"
+    );
+    assert_eq!(
+        error(&mysql().schema().alter("posts", |table| {
+            table.full_text("body").length("body", 10);
+        })),
+        "`length` and `descending` apply to `index` and `unique`, not to `posts_body_fulltext`"
+    );
+    assert_eq!(
+        error(&mysql().schema().create("posts", |table| {
+            table.string("slug");
+            table.primary("slug").length("slug", 10);
+        })),
+        "`length` and `descending` apply to `index` and `unique`, not to a primary key"
+    );
+    assert_eq!(
+        error(&postgres().schema().alter("posts", |table| {
+            table.unique("slug").descending("slug");
+        })),
+        "PostgreSQL unique constraints can't order their columns, as `descending` asks of `posts_slug_unique`; use `index`"
+    );
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn index_column_lengths_and_orders_run_on_mysql() -> laravel::Result<()> {
+    let db = connect(&crate::support::mysql_or_mariadb_url().await?);
+    db.schema().drop_if_exists("sb_fragments").await?;
+    db.schema()
+        .create("sb_fragments", |table| {
+            table.id();
+            table.big_integer("template_id");
+            table.string("source").length(255);
+            table.string("fragment").length(255).nullable();
+            table.string("target").length(255);
+            table.timestamp("created_at");
+            // Without lengths, four `varchar(255)` columns of `utf8mb4` exceed InnoDB's 3072-byte key...
+            table
+                .unique(["template_id", "source", "fragment", "target"])
+                .name("uk_fragment")
+                .length("source", 128)
+                .length("fragment", 191)
+                .length("target", 128);
+            table.index(["template_id", "created_at"]).descending("created_at");
+        })
+        .await?;
+
+    let indexes = db.schema().indexes("sb_fragments").await?;
+    let unique = indexes
+        .iter()
+        .find(|index| index.name == "uk_fragment")
+        .expect("the unique index");
+    assert_eq!(unique.columns, ["template_id", "source", "fragment", "target"]);
+    assert!(unique.unique);
+    let lengths: Vec<(String, Option<i64>)> = db
+        .query(
+            "select column_name, sub_part from information_schema.statistics where table_schema = database() \
+             and table_name = ? and index_name = ? order by seq_in_index",
+        )
+        .bind("sb_fragments")
+        .bind("uk_fragment")
+        .select_as()
+        .await?;
+    assert_eq!(
+        lengths,
+        [
+            ("template_id".to_owned(), None),
+            ("source".to_owned(), Some(128)),
+            ("fragment".to_owned(), Some(191)),
+            ("target".to_owned(), Some(128)),
+        ]
+    );
+    let order: Vec<(String, String)> = db
+        .query(
+            "select column_name, collation from information_schema.statistics where table_schema = database() \
+             and table_name = ? and index_name = ? order by seq_in_index",
+        )
+        .bind("sb_fragments")
+        .bind("sb_fragments_template_id_created_at_index")
+        .select_as()
+        .await?;
+    assert_eq!(
+        order,
+        [
+            ("template_id".to_owned(), "A".to_owned()),
+            ("created_at".to_owned(), "D".to_owned())
+        ]
+    );
+
+    db.schema().drop("sb_fragments").await
+}
+
 fn types(table: &mut Blueprint) {
     table.increments("a");
     table.tiny_integer("b");

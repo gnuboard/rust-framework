@@ -1198,6 +1198,10 @@ pub struct IndexDefinition {
     pub(crate) algorithm: Option<String>,
     pub(crate) online: bool,
     pub(crate) lock: Option<Lock>,
+    /// The columns that the index covers only the first characters or bytes of, with that length.
+    pub(crate) lengths: Vec<(String, u32)>,
+    /// The columns that the index orders from the largest value.
+    pub(crate) descending: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1234,6 +1238,8 @@ impl IndexDefinition {
             algorithm: None,
             online: false,
             lock: None,
+            lengths: Vec::new(),
+            descending: Vec::new(),
         }
     }
 
@@ -1302,6 +1308,53 @@ impl IndexDefinition {
     pub const fn lock(&mut self, lock: Lock) -> &mut Self {
         self.lock = Some(lock);
         self
+    }
+
+    /// On MySQL and MariaDB, index only the first `length` characters of `column`, or its first
+    /// bytes on a binary column, as a prefix index. A long text column needs one to fit the
+    /// database's limit on the size of an index key. Other databases index the whole column.
+    ///
+    /// The length applies to an [`index`](Blueprint::index) or a [`unique`](Blueprint::unique)
+    /// index, and `column` must be one of its columns. A unique prefix index compares only the
+    /// prefixes, so two values that share one are duplicates.
+    ///
+    /// ```no_run
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
+    /// tx.schema().create("pages", |table| {
+    ///     table.string("site").length(100);
+    ///     table.string("path").length(2000);
+    ///     table.unique(["site", "path"]).length("path", 191);
+    /// }).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn length(&mut self, column: impl Into<String>, length: u32) -> &mut Self {
+        self.lengths.push((column.into(), length));
+        self
+    }
+
+    /// Order `column` from its largest value in the index, for queries that order by it the same
+    /// way. PostgreSQL, SQLite, MySQL 8, and MariaDB 10.8 or later keep the order, and older MySQL
+    /// and MariaDB servers ignore it.
+    ///
+    /// The order applies to an [`index`](Blueprint::index) or a [`unique`](Blueprint::unique)
+    /// index, and `column` must be one of its columns. PostgreSQL's unique constraints can't order
+    /// their columns, so use an `index` there.
+    ///
+    /// ```no_run
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
+    /// tx.schema().alter("posts", |table| {
+    ///     table.index(["user_id", "created_at"]).descending("created_at");
+    /// }).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn descending(&mut self, column: impl Into<String>) -> &mut Self {
+        self.descending.push(column.into());
+        self
+    }
+
+    /// Whether the index gives any column a length or an order.
+    pub(crate) const fn has_column_options(&self) -> bool {
+        !self.lengths.is_empty() || !self.descending.is_empty()
     }
 }
 

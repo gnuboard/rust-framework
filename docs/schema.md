@@ -375,6 +375,13 @@ To choose a specific index algorithm, such as `gin` for a PostgreSQL `jsonb` col
 table.index("attributes").algorithm("gin");
 ```
 
+On MySQL and MariaDB, an index key may hold at most 3072 bytes, which four `utf8mb4` columns of 255 characters exceed. Chain `.length(column, n)` to index only the first `n` characters of a column, as a prefix index. Other databases index the whole column. To order a column from its largest value in the index, chain `.descending(column)`:
+
+```rust
+table.unique(["site", "path"]).length("path", 191);
+table.index(["user_id", "created_at"]).descending("created_at");
+```
+
 On PostgreSQL, full-text indexes use the `english` text search configuration by default. To use a different configuration, chain `.language("simple")` on the index and pass the same language to [`db::search`](queries.md#full-text-search) so queries can use the index.
 
 <a name="renaming-and-dropping-indexes"></a>
