@@ -154,6 +154,16 @@ impl Slow {
 }
 
 #[derive(Queueable)]
+struct SlowOnce;
+
+#[job(timeout = 100.milliseconds(), tries = 3, fail_on_timeout)]
+impl SlowOnce {
+    async fn handle(self) {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+#[derive(Queueable)]
 struct Meet(u32);
 
 #[derive(Default)]
@@ -722,6 +732,66 @@ mod sqlite {
         let failures = failed(&app).await;
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].error, "the job ran longer than its timeout of 100ms");
+    }
+
+    #[tokio::test]
+    async fn a_dispatch_replaces_the_jobs_tries_and_backoff() {
+        let (_directory, url) = sqlite("queue-dispatch-tries");
+        let app = application(url).await;
+        app.scope(async || Flaky { id: 1, failures: 5 }.dispatch().tries(1).await)
+            .await
+            .unwrap();
+        app.scope(async || Flaky { id: 2, failures: 5 }.dispatch().backoff([5.seconds()]).await)
+            .await
+            .unwrap();
+
+        work(&app, "").await.assert_successful();
+        assert_eq!(
+            records(&app).await,
+            [
+                "flaky 1 ran as attempt 1",
+                "failed hook for flaky 1: flaky 1 broke",
+                "flaky 2 ran as attempt 1"
+            ]
+        );
+        let failures = failed(&app).await;
+        assert_eq!(failures.len(), 1, "the first job has one try");
+        assert_eq!(failures[0].error, "flaky 1 broke");
+        assert_eq!(
+            rows(&app).await,
+            [row("default", 1, 5)],
+            "the second job waits 5 seconds rather than 10"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dispatch_replaces_the_jobs_timeout_and_can_fail_on_timeout() {
+        let (_directory, url) = sqlite("queue-dispatch-timeout");
+        let app = application(url).await;
+        app.scope(async || Hold.dispatch().timeout(100.milliseconds()).await)
+            .await
+            .unwrap();
+        app.scope(async || Slow.dispatch().tries(3).fail_on_timeout().await)
+            .await
+            .unwrap();
+        dispatch(&app, SlowOnce).await;
+
+        let result = work(&app, "").await;
+        result.assert_successful();
+        assert_eq!(
+            result.error_output().matches(" retrying  ").count(),
+            0,
+            "a timeout fails each job for good"
+        );
+        let failures = failed(&app).await;
+        assert_eq!(failures.len(), 3);
+        assert!(
+            failures
+                .iter()
+                .all(|failure| failure.error == "the job ran longer than its timeout of 100ms"),
+            "{failures:?}"
+        );
+        assert!(rows(&app).await.is_empty());
     }
 
     /// An attempt that will retry logs a warning with the job and its error, and only the last

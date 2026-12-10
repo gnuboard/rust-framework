@@ -700,6 +700,66 @@ pub(crate) mod database {
 
     #[cfg(feature = "database-sqlite")]
     #[tokio::test]
+    async fn fakes_record_a_dispatchs_options_and_whether_it_waited_for_the_commit() {
+        let app = configure("sync")
+            .with_config(|config, _| {
+                config.database.default = "primary".into();
+                config
+                    .database
+                    .connections
+                    .insert("primary".into(), ConnectionConfig::new("sqlite::memory:"));
+            })
+            .create();
+        app.scope(async || {
+            let queue = queue::fake();
+            let rolled_back = db::default_connection()
+                .unwrap()
+                .transaction(async |_| {
+                    ProcessPodcast::new(1)
+                        .dispatch()
+                        .tries(5)
+                        .max_errors(2)
+                        .backoff([1.seconds(), 2.seconds()])
+                        .timeout(10.seconds())
+                        .retry_for(2.hours())
+                        .fail_on_timeout()
+                        .before_commit()
+                        .await?;
+                    ProcessPodcast::new(2).dispatch().await?;
+                    Err::<(), _>(laravel::abort_with(500, "rolled back"))
+                })
+                .await;
+            assert!(rolled_back.is_err());
+
+            let pushed = queue.pushed::<ProcessPodcast>();
+            assert_eq!(pushed.len(), 1, "only the job pushed before the commit is kept");
+            assert_eq!(pushed[0].podcast_id, 1);
+            assert!(pushed[0].before_commit());
+            let options = pushed[0].options();
+            assert_eq!(options.queue, Some("podcasts"));
+            assert_eq!(options.tries, Some(5));
+            assert_eq!(options.max_errors, Some(2));
+            assert_eq!(options.backoff, [1.seconds(), 2.seconds()]);
+            assert_eq!(options.timeout.unwrap(), 10.seconds());
+            assert_eq!(options.retry_for.unwrap(), 2.hours());
+            assert!(options.fail_on_timeout);
+
+            ProcessPodcast::new(3).dispatch().await.unwrap();
+            let pushed = queue.pushed::<ProcessPodcast>();
+            assert!(!pushed[1].before_commit());
+            let options = pushed[1].options();
+            assert_eq!(options.tries, Some(3), "the job's own options");
+            assert_eq!(options.max_errors, None);
+            assert_eq!(options.backoff, [10.seconds(), 1.minutes()]);
+            assert_eq!(options.timeout.unwrap(), 2.minutes());
+            assert_eq!(options.retry_for.unwrap(), 1.hours());
+            assert!(!options.fail_on_timeout);
+        })
+        .await;
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test]
     async fn sync_jobs_in_a_transaction_run_once_it_commits_and_dispatch_sync_runs_at_once() {
         let app = configure("sync")
             .with_config(|config, _| {

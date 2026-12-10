@@ -9,6 +9,7 @@ use tracing::Instrument;
 use super::attempt::{Effects, Requested};
 use super::batch::{self, BatchChanges, BatchId, Ended};
 use super::chain::{Chain, EncodedJob};
+use super::dispatch::DispatchOptions;
 use super::fake::Dispatched;
 use super::job::__Registration;
 use super::queueable::{MissingModels, Undecodable};
@@ -44,6 +45,9 @@ pub struct Payload {
     pub(crate) chain: Chain,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<BatchId>,
+    /// The retries and timeout that the dispatch gave the job, which replace the job type's own.
+    #[serde(default, skip_serializing_if = "DispatchOptions::is_empty")]
+    pub(crate) options: DispatchOptions,
     /// The W3C Trace Context fields of the span that pushed the job, which its runs continue.
     #[cfg(feature = "opentelemetry")]
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
@@ -101,6 +105,7 @@ impl Payload {
             debounce_id: job.debounce_id,
             chain: Chain::default(),
             batch: None,
+            options: DispatchOptions::default(),
             #[cfg(feature = "opentelemetry")]
             trace: crate::foundation::telemetry::job_trace(&tracing::Span::current()),
             dispatched: job.dispatched,

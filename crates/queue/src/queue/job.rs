@@ -120,6 +120,9 @@ pub struct JobOptions {
     /// Whether to fail the job for good, rather than delete it, when the row of one of its models
     /// is gone.
     pub fail_when_missing_models: bool,
+    /// Whether an attempt that runs longer than `timeout` fails the job for good, rather than
+    /// letting the worker retry it while it has tries left.
+    pub fail_on_timeout: bool,
 }
 
 impl JobOptions {
@@ -185,6 +188,14 @@ impl JobOptions {
     #[must_use]
     pub fn max_wait(mut self, wait: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.max_wait = Some(crate::clock::exact_duration(wait).into());
+        self
+    }
+
+    /// Fail the job for good when an attempt runs longer than its `timeout`, rather than retry it
+    /// while it has tries left.
+    #[must_use]
+    pub const fn fail_on_timeout(mut self) -> Self {
+        self.fail_on_timeout = true;
         self
     }
 

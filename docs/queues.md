@@ -616,12 +616,32 @@ With these options, a failing job waits 10 seconds before its second attempt and
 | `debounce_for`, `max_wait` | Deduplication window for [debounced jobs](#debounced-jobs) | Not debounced |
 | `name = "podcasts.process"` | Stable [job name](#job-names) stored in the queue payload | The type's path |
 | `fail_when_missing_models` | Fails the job when [a model row is missing](#models-in-jobs) | Deletes the job |
+| `fail_on_timeout` | Fails the job for good when an attempt exceeds its `timeout` | Retries while tries remain |
 
 Job options are attached to the job type, so updating them applies to jobs already sitting on the queue once you deploy the new code.
 
 When a job exceeds its `timeout`, the worker cancels it at its next `.await` point and fails the attempt with a `JobTimedOut` error. Because Rust futures can only be cancelled at `.await` points, move CPU-bound or blocking work into [`task::spawn_blocking`](tasks.md#blocking-work).
 
 When an attempt fails and the job will be retried, the worker logs the error as a warning. Once a job fails permanently, the worker records it in the [failed jobs table](#failed-jobs), invokes its [`failed` hook](#handling-failures), and reports the error through your [error handler](errors.md#reporting-errors). A job with a `retry_for` fails permanently as soon as its window would end before its next attempt, and the failed job keeps that attempt's error.
+
+<a name="options-for-one-dispatch"></a>
+### Options for one dispatch
+
+A dispatch may replace the job's retry and timeout options for that dispatch alone, as the queue options of a PHP Laravel listener do. The options travel in the job's payload, so the worker applies them to every attempt of that job:
+
+```rust
+ProcessPodcast { podcast }
+    .dispatch()
+    .tries(5)
+    .max_errors(2)
+    .backoff([10.seconds(), 1.minutes()])
+    .timeout(2.minutes())
+    .retry_for(1.hours())
+    .fail_on_timeout()
+    .await?;
+```
+
+Each method replaces the job option of the same name, and the options the dispatch doesn't give still come from `#[job]`. `before_commit` pushes the job at once, even inside a [database transaction](#database-transactions), rather than when the transaction commits.
 
 <a name="limiting-errors"></a>
 ### Limiting errors
@@ -1679,7 +1699,7 @@ async fn uploading_a_podcast_queues_it_for_processing(app: Application) {
 }
 ```
 
-The predicate receives the deserialized job along with `id()`, `connection()`, `queue()`, and `delay()`. `connection()` reflects the connection requested at dispatch, and `delay()` compares directly with duration spans (`job.delay() == 10.minutes()`). You can also assert with `assert_not_pushed::<T>()`, `assert_not_pushed_where`, and `assert_nothing_pushed()`.
+The predicate receives the deserialized job along with `id()`, `connection()`, `queue()`, and `delay()`. `connection()` reflects the connection requested at dispatch, and `delay()` compares directly with duration spans (`job.delay() == 10.minutes()`). `options()` returns the job's retries and timeout as a worker reads them, with any [options its dispatch gave](#options-for-one-dispatch) in place of the job's own (`job.options().tries == Some(5)`), and `before_commit()` says whether the dispatch skipped waiting for the transaction to commit. You can also assert with `assert_not_pushed::<T>()`, `assert_not_pushed_where`, and `assert_nothing_pushed()`.
 
 The fake respects database transactions and records jobs only after commit. It also round-trips each job through serialization so serialization bugs fail your test immediately. Model fields like `job.user` are preserved without relationships and do not require database access inside the predicate.
 

@@ -29,7 +29,10 @@ pub(crate) const NAMES: [&str; 9] = [
 ];
 
 const OPTIONS: &str = "`name`, `queue`, `tries`, `max_errors`, `backoff`, `timeout`, `retry_for`, `debounce_for`, \
-     `max_wait` or `fail_when_missing_models`";
+     `max_wait`, `fail_when_missing_models` or `fail_on_timeout`";
+
+/// The options that are a bare name, such as `#[job(fail_on_timeout)]`, each the name of its `JobOptions` setter.
+pub(crate) const FLAGS: [&str; 2] = ["fail_when_missing_models", "fail_on_timeout"];
 
 impl Parse for Options {
     fn parse(input: ParseStream) -> syn::Result<Self> {
@@ -38,16 +41,14 @@ impl Parse for Options {
         let mut max_wait = None;
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             if let Meta::Path(path) = &option
-                && path.is_ident("fail_when_missing_models")
+                && let Some(flag) = FLAGS.into_iter().find(|flag| path.is_ident(flag))
             {
-                if seen.iter().any(|key| key == "fail_when_missing_models") {
-                    return Err(syn::Error::new_spanned(
-                        path,
-                        "`fail_when_missing_models` is given twice",
-                    ));
+                if seen.iter().any(|key| key == flag) {
+                    return Err(syn::Error::new_spanned(path, format!("`{flag}` is given twice")));
                 }
-                options.setters.push(quote!(.fail_when_missing_models()));
-                seen.push("fail_when_missing_models".to_owned());
+                let setter = syn::Ident::new(flag, path.span());
+                options.setters.push(quote!(.#setter()));
+                seen.push(flag.to_owned());
                 continue;
             }
             let Meta::NameValue(option) = option else {

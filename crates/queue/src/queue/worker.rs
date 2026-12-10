@@ -74,9 +74,11 @@ impl Worker {
             Ok(payload) => payload,
             Err(error) => return self.unreadable(&job, error, started).await,
         };
-        let options = __Registration::find(&payload.job)
-            .map(|registered| registered.options())
-            .unwrap_or_default();
+        let options = payload.options.apply(
+            __Registration::find(&payload.job)
+                .map(|registered| registered.options())
+                .unwrap_or_default(),
+        );
         let run = Run {
             worker: self,
             job: &job,
@@ -244,7 +246,7 @@ impl Run<'_> {
             Err(_) => (
                 Outcome::Failed {
                     error: JobTimedOut::new(self.timeout).into(),
-                    retry: true,
+                    retry: !self.options.fail_on_timeout,
                 },
                 None,
             ),

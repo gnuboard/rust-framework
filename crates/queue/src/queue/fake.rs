@@ -13,7 +13,7 @@ use super::callback::{Callback, EncodedCallback};
 use super::chain::{Chain, Link};
 use super::payload::Payload;
 use super::queueable::ModelRows;
-use super::{Job, JobId, QueueManager, Queueable};
+use super::{Job, JobId, JobOptions, QueueManager, Queueable};
 use crate::context::{Context, Internals};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
 use crate::time::ExactDuration;
@@ -142,6 +142,8 @@ impl QueueFake {
                     .collect();
 
                 Pushed {
+                    options: record.payload.options.apply(J::options()),
+                    before_commit: record.payload.options.before_commit,
                     job: dispatched::<J>(&record.payload.dispatched, record.payload.data, "job"),
                     id: record.payload.id,
                     connection: record.connection,
@@ -420,6 +422,8 @@ pub struct Pushed<J> {
     delay: Duration,
     chain: JobList,
     catch: CallbackList,
+    options: JobOptions,
+    before_commit: bool,
 }
 
 impl<J> Clone for Pushed<J> {
@@ -432,6 +436,8 @@ impl<J> Clone for Pushed<J> {
             delay: self.delay,
             chain: self.chain.clone(),
             catch: self.catch.clone(),
+            options: self.options.clone(),
+            before_commit: self.before_commit,
         }
     }
 }
@@ -473,6 +479,33 @@ impl<J> Pushed<J> {
     /// The callbacks that this job's chain calls if a job in the chain fails for good.
     pub const fn chain_catch(&self) -> &CallbackList {
         &self.catch
+    }
+
+    /// The job's retries and timeout as a worker would read them: the options of the job's type,
+    /// with the ones its dispatch gave, such as
+    /// [`tries`](super::PendingDispatch::tries), in their place.
+    ///
+    /// ```no_run
+    /// # #[derive(laravel::queue::Queueable)]
+    /// # pub struct ProcessPodcast;
+    /// # #[laravel::queue::job(tries = 3)]
+    /// # impl ProcessPodcast { async fn handle(self) {} }
+    /// # async fn test() -> laravel::Result<()> {
+    /// let queue = laravel::queue::fake();
+    /// ProcessPodcast.dispatch().tries(5).await?;
+    ///
+    /// assert_eq!(queue.pushed::<ProcessPodcast>()[0].options().tries, Some(5));
+    /// # Ok(()) }
+    /// ```
+    pub const fn options(&self) -> &JobOptions {
+        &self.options
+    }
+
+    /// Whether the job was dispatched with
+    /// [`before_commit`](super::PendingDispatch::before_commit), so it didn't wait for a database
+    /// transaction to commit.
+    pub const fn before_commit(&self) -> bool {
+        self.before_commit
     }
 }
 

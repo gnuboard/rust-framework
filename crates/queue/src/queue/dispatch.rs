@@ -4,12 +4,14 @@ use std::panic::Location;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use jiff::ZonedDateTimeArithmetic;
+use serde::{Deserialize, Serialize};
 
 use super::chain::{EncodedJob, IntoJobs, Link};
 use super::debounce;
 use super::job::__Registration;
 use super::payload::Payload;
-use super::{Job, JobId, QueueManager};
+use super::{Job, JobId, JobOptions, QueueManager};
 use crate::Result;
 use crate::container::Inject;
 use crate::context::{Context, Internals};
@@ -47,6 +49,28 @@ use crate::time::MomentInternals as _;
 ///     .await?;
 /// # Ok(()) }
 /// ```
+///
+/// A dispatch may also replace the retries and timeout of the job's
+/// [options](super::JobOptions), as the queue options of a PHP Laravel listener do, for this
+/// dispatch alone. The worker reads them from the job's payload:
+///
+/// ```no_run
+/// # #[derive(laravel::queue::Queueable)]
+/// # pub struct ProcessPodcast { pub podcast_id: i64 }
+/// # #[laravel::queue::job]
+/// # impl ProcessPodcast { async fn handle(self) {} }
+/// use laravel::time::ToSpan;
+///
+/// # async fn example() -> laravel::Result<()> {
+/// ProcessPodcast { podcast_id: 42 }
+///     .dispatch()
+///     .tries(5)
+///     .backoff([10.seconds(), 1.minutes()])
+///     .timeout(2.minutes())
+///     .fail_on_timeout()
+///     .await?;
+/// # Ok(()) }
+/// ```
 #[derive(Debug)]
 #[must_use = "a job is dispatched only when the dispatch is awaited"]
 pub struct PendingDispatch<J> {
@@ -57,6 +81,7 @@ pub struct PendingDispatch<J> {
     group: Option<String>,
     deduplication_id: Option<String>,
     display_name: Option<String>,
+    options: DispatchOptions,
     caller: &'static Location<'static>,
 }
 
@@ -71,6 +96,7 @@ impl<J: Job> PendingDispatch<J> {
             group: None,
             deduplication_id: None,
             display_name: None,
+            options: DispatchOptions::default(),
             caller: Location::caller(),
         }
     }
@@ -84,6 +110,61 @@ impl<J: Job> PendingDispatch<J> {
     /// Push the job to this queue, rather than the queue that its options or connection choose.
     pub fn on_queue(mut self, queue: impl Into<String>) -> Self {
         self.queue = Some(queue.into());
+        self
+    }
+
+    /// Run the job at most this many times, counting releases, in place of the job's `tries`. The
+    /// value must be at least one. The worker ignores this limit when the job has a `retry_for`.
+    pub fn tries(mut self, tries: u32) -> Self {
+        self.options.tries = Some(tries.max(1));
+        self
+    }
+
+    /// Fail the job for good once this many of its runs have failed, in place of the job's
+    /// `max_errors`. The value must be at least one.
+    pub fn max_errors(mut self, errors: u32) -> Self {
+        self.options.max_errors = Some(errors.max(1));
+        self
+    }
+
+    /// Wait this long before each retry, in order, in place of the job's `backoff`. The last delay
+    /// repeats once the list runs out.
+    pub fn backoff(mut self, delays: impl IntoIterator<Item = impl Into<ZonedDateTimeArithmetic>>) -> Self {
+        self.options.backoff = Some(
+            delays
+                .into_iter()
+                .map(|delay| milliseconds(crate::clock::exact_duration(delay)))
+                .collect(),
+        );
+        self
+    }
+
+    /// Stop an attempt that runs longer than this, in place of the job's `timeout`.
+    pub fn timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.options.timeout = Some(milliseconds(crate::clock::exact_duration(timeout)));
+        self
+    }
+
+    /// Keep retrying the job for at most this long after dispatch, however many runs that takes,
+    /// in place of the job's `retry_for`. This is PHP Laravel's `retryUntil`, counted from the
+    /// dispatch.
+    pub fn retry_for(mut self, lifetime: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.options.retry_for = Some(milliseconds(crate::clock::exact_duration(lifetime)));
+        self
+    }
+
+    /// Fail the job for good when an attempt runs longer than its timeout, rather than retry it
+    /// while it has tries left.
+    pub fn fail_on_timeout(mut self) -> Self {
+        self.options.fail_on_timeout = Some(true);
+        self
+    }
+
+    /// Push the job at once, even inside a database transaction, rather than when the
+    /// transaction commits. A worker may then run the job before the transaction's changes are
+    /// visible, or after they've rolled back.
+    pub fn before_commit(mut self) -> Self {
+        self.options.before_commit = true;
         self
     }
 
@@ -136,11 +217,69 @@ impl<J: Job> PendingDispatch<J> {
         payload.group = self.group;
         payload.deduplication_id = self.deduplication_id;
         payload.display_name = self.display_name;
+        payload.options = self.options;
         let id = payload.id;
 
         send(manager, payload, connection, queue, delay).await?;
         Ok(id)
     }
+}
+
+/// The retries and timeout that a dispatch gave its job, which replace the job type's own options. The durations are
+/// in milliseconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DispatchOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tries: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_errors: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backoff: Option<Vec<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    timeout: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_for: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fail_on_timeout: Option<bool>,
+    /// Whether the dispatch pushed the job without waiting for the transaction to commit. The worker doesn't need
+    /// it, so it isn't stored, and only a queue fake's record keeps it.
+    #[serde(skip)]
+    pub(crate) before_commit: bool,
+}
+
+impl DispatchOptions {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The job type's `options` with the ones the dispatch gave in their place.
+    pub(crate) fn apply(&self, mut options: JobOptions) -> JobOptions {
+        let duration = |milliseconds: u64| Duration::from_millis(milliseconds).into();
+        if let Some(tries) = self.tries {
+            options.tries = Some(tries);
+        }
+        if let Some(errors) = self.max_errors {
+            options.max_errors = Some(errors);
+        }
+        if let Some(backoff) = &self.backoff {
+            options.backoff = backoff.iter().copied().map(duration).collect();
+        }
+        if let Some(timeout) = self.timeout {
+            options.timeout = Some(duration(timeout));
+        }
+        if let Some(retry_for) = self.retry_for {
+            options.retry_for = Some(duration(retry_for));
+        }
+        if let Some(fail_on_timeout) = self.fail_on_timeout {
+            options.fail_on_timeout = fail_on_timeout;
+        }
+
+        options
+    }
+}
+
+fn milliseconds(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 // Boxed so the drivers it reaches compile once, in this crate, rather than in every crate that dispatches...
@@ -152,6 +291,7 @@ pub(super) fn send(
     queue: String,
     delay: Option<Duration>,
 ) -> BoxFuture<'static, Result<()>> {
+    let before_commit = payload.options.before_commit;
     let push = move || async move {
         let (delay, claim) = debounce::claim(&mut payload, delay).await?;
         if manager.fakes.record(&payload, &connection, &queue, delay) {
@@ -170,6 +310,10 @@ pub(super) fn send(
         }
         pushed
     };
+
+    if before_commit {
+        return Box::pin(push());
+    }
 
     Box::pin(super::after_commit(push))
 }
