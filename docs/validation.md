@@ -927,6 +927,12 @@ Most rules skip missing fields and blank strings. Add `required` to a field that
 | `string` | Text. `String` fields have this rule already |
 | `min_length(3)` | Text of at least 3 characters |
 | `max_length(255)` | Text of at most 255 characters |
+| `length(2)` | Text of exactly 2 characters |
+| `length_between(2, 10)` | Text of 2 to 10 characters |
+| `gt_length(title)` | Text longer than another field's text |
+| `gte_length(title)` | Text at least as long as another field's text |
+| `lt_length(body)` | Text shorter than another field's text |
+| `lte_length(body)` | Text at most as long as another field's text |
 | `one_of("draft", "published")` | One of the choices |
 | `not_one_of("admin", "root")` | None of the choices |
 | `confirmed` | The same as the `<name>_confirmation` field (for example, `password_confirmation`) |
@@ -947,7 +953,7 @@ Most rules skip missing fields and blank strings. Add `required` to a field that
 | `min_digits(4)` | At least 4 digits |
 | `max_digits(6)` | At most 6 digits |
 
-Lengths count characters, not bytes, and limits are inclusive.
+Lengths count characters, not bytes, and limits are inclusive. The `gt_length` family fails when the other field is missing or isn't text.
 
 <a name="numeric-bounds"></a>
 ### Numbers
@@ -957,6 +963,7 @@ Lengths count characters, not bytes, and limits are inclusive.
 | `min_value(1)` | At least 1 |
 | `max_value(100)` | At most 100 |
 | `between(0.0, 5.0)` | From 0 to 5, inclusive |
+| `size(4)` | Exactly 4 |
 | `gt(minimum)` | Greater than another field |
 | `gte(minimum)` | Greater than or equal to another field |
 | `lt(price)` | Less than another field |
@@ -1463,6 +1470,12 @@ Use `Option<UploadedFile>` for an optional file. For an `<input type="file" mult
 | `extensions("csv")` | A file whose name has one of these extensions |
 | `min_kilobytes(10)` | A file of at least 10 kilobytes |
 | `max_kilobytes(2048)` | A file of at most 2,048 kilobytes |
+| `kilobytes(64)` | A file of exactly 64 kilobytes |
+| `kilobytes_between(10, 2048)` | A file of 10 to 2,048 kilobytes |
+| `gt_kilobytes(original)` | A file larger than another field's file |
+| `gte_kilobytes(original)` | A file at least as large as another field's file |
+| `lt_kilobytes(original)` | A file smaller than another field's file |
+| `lte_kilobytes(original)` | A file at most as large as another field's file |
 
 `image` and `mimes` check the file's contents, not the name the user gave it, so a renamed text file fails `image`. SVG fails `image`, because an SVG can carry scripts.
 
@@ -1643,6 +1656,12 @@ Rules outside `each(...)` apply to the list itself, so `required` rejects an emp
 | --- | --- |
 | `min_items(1)` | Has at least 1 item |
 | `max_items(10)` | Has at most 10 items |
+| `items(2)` | Has exactly 2 items |
+| `items_between(1, 10)` | Has 1 to 10 items |
+| `gt_items(choices)` | Has more items than another field's list |
+| `gte_items(choices)` | Has at least as many items as another field's list |
+| `lt_items(choices)` | Has fewer items than another field's list |
+| `lte_items(choices)` | Has at most as many items as another field's list |
 | `distinct` | Has no duplicate items |
 | `contains("editor")` | Includes every one of the listed values |
 | `doesnt_contain("admin")` | Includes none of the listed values |
@@ -1756,7 +1775,26 @@ Application::configure().with_services(|app| {
 })
 ```
 
-`rule` receives the rule's name from the list of [available rules](#available-rules), and `attribute` receives the field's path, such as `user.email`. Returning `None` keeps the English default. A message chained onto a rule and a field's `label` or `invalid` still win over the application's wording. The framework reads the wording without waiting for a service to be built, so when you register it with a factory, such as `singleton_as`, the application builds it as it boots, after your `booted` callbacks. If that factory fails, the application fails to boot rather than writing messages without your wording. The wording belongs to the application that registered it, so a test may [swap](testing.md#swapping-services) in another with `swap_as`.
+`rule` receives the rule's name from the list of [available rules](#available-rules), and `attribute` receives the field's path, such as `user.email`. Returning `None` keeps the English default. A message chained onto a rule and a field's `label` or `invalid` still win over the application's wording.
+
+To choose a template by the rule's values, such as a singular message for `min_items(1)`, implement `rule_with` instead of `rule`. It receives the values that fill the rule's placeholders, such as `min`, `max`, `value`, or `size`:
+
+```rust
+use laravel::validation::{Placeholders, Wording};
+
+struct English;
+
+impl Wording for English {
+    fn rule_with(&self, rule: &str, placeholders: &Placeholders<'_>) -> Option<String> {
+        match (rule, placeholders.get("min")) {
+            ("min_items", Some("1")) => Some("The :attribute field must have at least 1 item.".to_owned()),
+            _ => None,
+        }
+    }
+}
+```
+
+`laravel::validation::builtin_messages()` lists every rule name a wording may receive, with the rule's English message, so a test can check that your translations cover every rule. The framework reads the wording without waiting for a service to be built, so when you register it with a factory, such as `singleton_as`, the application builds it as it boots, after your `booted` callbacks. If that factory fails, the application fails to boot rather than writing messages without your wording. The wording belongs to the application that registered it, so a test may [swap](testing.md#swapping-services) in another with `swap_as`.
 
 <a name="custom-rules"></a>
 ## Custom rules

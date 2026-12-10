@@ -8,6 +8,7 @@ use futures_util::{FutureExt, future::BoxFuture};
 use serde_json::Value;
 
 use super::messages::Message;
+use super::sizes::{self, Measure};
 use super::{Field, InputValue, Number, RuleError, ValidationRule};
 
 /// A built-in or custom input validation rule.
@@ -226,6 +227,7 @@ enum Kind {
     Gte(String),
     Lt(String),
     Lte(String),
+    Size(Number),
     Decimal(usize),
     DecimalBetween(usize, usize),
     MultipleOf(Number),
@@ -260,6 +262,18 @@ enum Kind {
     Extensions(Vec<String>),
     MinKilobytes(usize),
     MaxKilobytes(usize),
+
+    /// A text's length, a collection's items, or a file's kilobytes, exactly.
+    Exactly(Measure, &'static str, usize),
+    /// A size from the first limit through the second.
+    SizeBetween(Measure, &'static str, usize, usize),
+    /// A size compared with another field's size of the same type.
+    SizeCompared {
+        measure: Measure,
+        rule: &'static str,
+        other: String,
+        expected: fn(Ordering) -> bool,
+    },
 }
 
 impl Rule {
@@ -320,6 +334,68 @@ impl Rule {
     #[must_use]
     pub const fn max_length(max: usize) -> Self {
         Self::new(Kind::MaxLength(max))
+    }
+
+    /// Requires exactly this many Unicode scalar values in a string.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("country", [Rule::length(2)]);
+    /// ```
+    #[must_use]
+    pub const fn length(length: usize) -> Self {
+        Self::new(Kind::Exactly(Measure::Length, "length", length))
+    }
+
+    /// Requires a number of Unicode scalar values in a string from `min` through `max`.
+    #[must_use]
+    pub const fn length_between(min: usize, max: usize) -> Self {
+        Self::new(Kind::SizeBetween(Measure::Length, "length_between", min, max))
+    }
+
+    /// Requires a string longer than the string in another submitted field.
+    ///
+    /// The other field's name resolves relative to the current object. The comparison fails when
+    /// the other field is missing or isn't a string.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("summary", [Rule::lt_length("body")]);
+    /// ```
+    pub fn gt_length(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Length, "gt_length", field, Ordering::is_gt)
+    }
+
+    /// Requires a string at least as long as the string in another submitted field, as for
+    /// [`Rule::gt_length`].
+    pub fn gte_length(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Length, "gte_length", field, Ordering::is_ge)
+    }
+
+    /// Requires a string shorter than the string in another submitted field, as for
+    /// [`Rule::gt_length`].
+    pub fn lt_length(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Length, "lt_length", field, Ordering::is_lt)
+    }
+
+    /// Requires a string at most as long as the string in another submitted field, as for
+    /// [`Rule::gt_length`].
+    pub fn lte_length(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Length, "lte_length", field, Ordering::is_le)
+    }
+
+    fn compared(
+        measure: Measure,
+        rule: &'static str,
+        field: impl Into<String>,
+        expected: fn(Ordering) -> bool,
+    ) -> Self {
+        Self::new(Kind::SizeCompared {
+            measure,
+            rule,
+            other: field.into(),
+            expected,
+        })
     }
 
     /// Requires a scalar whose text representation is one of these choices.
@@ -528,6 +604,17 @@ impl Rule {
     /// ```
     pub fn lte(field: impl Into<String>) -> Self {
         Self::new(Kind::Lte(field.into()))
+    }
+
+    /// Requires a number equal to `size`. The value may be a JSON number or a numeric string, as
+    /// for [`Rule::min_value`].
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("seats", [Rule::size(4)]);
+    /// ```
+    pub fn size(size: impl Into<Number>) -> Self {
+        Self::new(Kind::Size(size.into()))
     }
 
     /// Requires exactly this many written decimal places in a numeric value.
@@ -1079,6 +1166,49 @@ impl Rule {
         Self::new(Kind::MaxKilobytes(max))
     }
 
+    /// Requires an uploaded file of exactly this many kilobytes, of 1,024 bytes each. For a list,
+    /// every file must pass.
+    #[must_use]
+    pub const fn kilobytes(kilobytes: usize) -> Self {
+        Self::new(Kind::Exactly(Measure::Kilobytes, "kilobytes", kilobytes))
+    }
+
+    /// Requires an uploaded file of `min` through `max` kilobytes, of 1,024 bytes each. For a list,
+    /// every file must pass.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("avatar", [Rule::image(), Rule::kilobytes_between(10, 2048)]);
+    /// ```
+    #[must_use]
+    pub const fn kilobytes_between(min: usize, max: usize) -> Self {
+        Self::new(Kind::SizeBetween(Measure::Kilobytes, "kilobytes_between", min, max))
+    }
+
+    /// Requires an uploaded file larger than the file in another submitted field. The comparison
+    /// fails when the other field is missing or isn't a file.
+    pub fn gt_kilobytes(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Kilobytes, "gt_kilobytes", field, Ordering::is_gt)
+    }
+
+    /// Requires an uploaded file at least as large as the file in another submitted field, as for
+    /// [`Rule::gt_kilobytes`].
+    pub fn gte_kilobytes(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Kilobytes, "gte_kilobytes", field, Ordering::is_ge)
+    }
+
+    /// Requires an uploaded file smaller than the file in another submitted field, as for
+    /// [`Rule::gt_kilobytes`].
+    pub fn lt_kilobytes(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Kilobytes, "lt_kilobytes", field, Ordering::is_lt)
+    }
+
+    /// Requires an uploaded file at most as large as the file in another submitted field, as for
+    /// [`Rule::gt_kilobytes`].
+    pub fn lte_kilobytes(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Kilobytes, "lte_kilobytes", field, Ordering::is_le)
+    }
+
     /// Requires a nonempty value when another field has a given value.
     ///
     /// A string matches only the exact same string. A boolean or number also matches input that
@@ -1240,6 +1370,49 @@ impl Rule {
     #[must_use]
     pub const fn max_items(max: usize) -> Self {
         Self::new(Kind::MaxItems(max))
+    }
+
+    /// Requires exactly this many entries in an array or object. Other values fail with the `array`
+    /// message.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    /// let rules = Rules::new().field("coordinates", [Rule::items(2)]);
+    /// ```
+    #[must_use]
+    pub const fn items(items: usize) -> Self {
+        Self::new(Kind::Exactly(Measure::Items, "items", items))
+    }
+
+    /// Requires `min` through `max` entries in an array or object. Other values fail with the
+    /// `array` message.
+    #[must_use]
+    pub const fn items_between(min: usize, max: usize) -> Self {
+        Self::new(Kind::SizeBetween(Measure::Items, "items_between", min, max))
+    }
+
+    /// Requires more entries than the array or object in another submitted field. The comparison
+    /// fails when the other field is missing or isn't an array or object.
+    pub fn gt_items(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Items, "gt_items", field, Ordering::is_gt)
+    }
+
+    /// Requires at least as many entries as the array or object in another submitted field, as for
+    /// [`Rule::gt_items`].
+    pub fn gte_items(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Items, "gte_items", field, Ordering::is_ge)
+    }
+
+    /// Requires fewer entries than the array or object in another submitted field, as for
+    /// [`Rule::gt_items`].
+    pub fn lt_items(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Items, "lt_items", field, Ordering::is_lt)
+    }
+
+    /// Requires at most as many entries as the array or object in another submitted field, as for
+    /// [`Rule::gt_items`].
+    pub fn lte_items(field: impl Into<String>) -> Self {
+        Self::compared(Measure::Items, "lte_items", field, Ordering::is_le)
     }
 
     /// Requires the values of a submitted array or object to differ from each other. Any other value
@@ -1698,6 +1871,16 @@ impl Kind {
             Self::Extensions(extensions) => files::extensions(field, extensions),
             Self::MinKilobytes(min) => files::min_kilobytes(field, *min),
             Self::MaxKilobytes(max) => files::max_kilobytes(field, *max),
+
+            Self::Size(size) => numeric::size(field, size),
+            Self::Exactly(measure, rule, size) => sizes::exactly(field, *measure, rule, *size),
+            Self::SizeBetween(measure, rule, min, max) => sizes::between(field, *measure, rule, *min, *max),
+            Self::SizeCompared {
+                measure,
+                rule,
+                other,
+                expected,
+            } => sizes::compare(field, *measure, other, rule, *expected),
         };
         failure.map_or(Ok(()), |failure| Err(RuleError::invalid(field.message(&failure))))
     }
@@ -1813,6 +1996,10 @@ impl Kind {
             | Self::Extensions(_)
             | Self::MinKilobytes(_)
             | Self::MaxKilobytes(_)
+            | Self::Size(_)
+            | Self::Exactly(..)
+            | Self::SizeBetween(..)
+            | Self::SizeCompared { .. }
             | Self::Database(_) => false,
         }
     }

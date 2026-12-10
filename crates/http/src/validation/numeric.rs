@@ -289,6 +289,13 @@ pub(super) fn between(field: &Field<'_>, min: &Number, max: &Number) -> Option<M
     })
 }
 
+pub(super) fn size(field: &Field<'_>, size: &Number) -> Option<Message> {
+    numeric(field, |value| {
+        (!(at_least(&value, size) && at_most(&value, size)))
+            .then(|| Message::rule("size").with("size", size.to_string()))
+    })
+}
+
 pub(super) fn compare(
     field: &Field<'_>,
     other: &str,

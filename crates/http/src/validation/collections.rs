@@ -133,7 +133,12 @@ fn raw_item_count(value: Option<&InputValue>) -> Option<usize> {
 }
 
 fn decoded_item_count(field: &Field<'_>) -> Option<usize> {
-    match field.decoded {
+    item_count(field.decoded)
+}
+
+/// The number of items in a decoded list, set, or map. `None` for any other value.
+pub(super) fn item_count(decoded: &Decoded<'_>) -> Option<usize> {
+    match decoded {
         Decoded::List(items) => Some(items.len()),
         Decoded::Set(set) => Some(set.len),
         Decoded::Map(map) => Some(map.len),

@@ -143,6 +143,25 @@ pub(super) const BUILTINS: &[Builtin] = {
         rule("extensions", Choices),
         rule("min_kilobytes", Count),
         rule("max_kilobytes", Count),
+        rule("size", Number),
+        rule("length", Count),
+        rule("length_between", Range),
+        rule("gt_length", Reference),
+        rule("gte_length", Reference),
+        rule("lt_length", Reference),
+        rule("lte_length", Reference),
+        rule("items", Count),
+        rule("items_between", Range),
+        rule("gt_items", Reference),
+        rule("gte_items", Reference),
+        rule("lt_items", Reference),
+        rule("lte_items", Reference),
+        rule("kilobytes", Count),
+        rule("kilobytes_between", Range),
+        rule("gt_kilobytes", Reference),
+        rule("gte_kilobytes", Reference),
+        rule("lt_kilobytes", Reference),
+        rule("lte_kilobytes", Reference),
     ]
 };
 
@@ -456,7 +475,10 @@ impl Arguments {
             }
             (Self::Range, Shape::Listed(content)) => match counts(&content).map_err(fix)?.as_slice() {
                 [min, max] if min <= max => quote!(#rule::#ident(#min, #max)),
-                [_, _] => return Err(syn::Error::new(span, "expected inclusive digit bounds with min <= max")),
+                [_, _] if ident == "digits_between" => {
+                    return Err(syn::Error::new(span, "expected inclusive digit bounds with min <= max"));
+                }
+                [_, _] => return Err(syn::Error::new(span, "expected inclusive bounds with min <= max")),
                 _ => return Err(usage(span)),
             },
             (Self::Places, Shape::Listed(content)) => match counts(&content).map_err(fix)?.as_slice() {

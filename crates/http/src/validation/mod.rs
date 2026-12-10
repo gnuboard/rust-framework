@@ -44,11 +44,12 @@ pub use query::{Lenient, Query, QueryInput};
 mod request;
 mod responses;
 mod rules;
+mod sizes;
 mod text;
 #[doc(hidden)]
 pub mod typed;
 use messages::Presentation;
-pub use messages::{Message, MessageInternals, Wording};
+pub use messages::{Message, MessageInternals, Placeholders, Wording, builtin_messages};
 /// The [regex](https://docs.rs/regex) crate that [`Rule::regex`] uses. Use it to compile a pattern
 /// yourself and pass it to `Rule::from`, or to name the error type that `Rule::regex` returns.
 pub use regex;

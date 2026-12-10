@@ -236,18 +236,16 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
             quote!(#[validate(min)]),
             "validation rule `min` doesn't exist; use `min_length`, `min_items` or `min_value`",
         ),
+        (quote!(#[validate(length = 40)]), "expected `length(10)`"),
         (
-            quote!(#[validate(length = 40)]),
-            "validation rule `length` doesn't exist",
+            quote!(#[validate(length_between(4, 2))]),
+            "expected inclusive bounds with min <= max",
         ),
         (
             quote!(#[validate(max_lenght = 40)]),
             "validation rule `max_lenght` doesn't exist; did you mean `max_length`?",
         ),
-        (
-            quote!(#[validate(size = "large")]),
-            "validation rule `size` doesn't exist",
-        ),
+        (quote!(#[validate(size = "large")]), "expected `size(10)`"),
         (
             quote!(#[validate(slug = Slug)]),
             "custom rules don't take a name; attach `.message(\"...\")` directly to the rule",

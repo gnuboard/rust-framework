@@ -48,6 +48,31 @@ pub trait Wording: Send + Sync + 'static {
         None
     }
 
+    /// The template for a built-in rule, given the values that fill its placeholders, such as
+    /// `min` for `min_items`. A wording may read them to choose a template, such as a singular one
+    /// for `min_items(1)` and a plural one otherwise.
+    ///
+    /// By default, this returns [`rule`](Self::rule).
+    ///
+    /// ```
+    /// use laravel::validation::{Placeholders, Wording};
+    ///
+    /// struct Counted;
+    ///
+    /// impl Wording for Counted {
+    ///     fn rule_with(&self, rule: &str, placeholders: &Placeholders<'_>) -> Option<String> {
+    ///         match (rule, placeholders.get("min")) {
+    ///             ("min_items", Some("1")) => Some("The :attribute field must have at least 1 item.".to_owned()),
+    ///             _ => None,
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    fn rule_with(&self, rule: &str, placeholders: &Placeholders<'_>) -> Option<String> {
+        let _ = placeholders;
+        self.rule(rule)
+    }
+
     /// The name shown for the field at a dotted path, such as `user.email`, when the field has no
     /// label.
     fn attribute(&self, path: &str) -> Option<String> {
@@ -56,16 +81,53 @@ pub trait Wording: Send + Sync + 'static {
     }
 }
 
+/// Every built-in rule, as its name and its English message, in no particular order.
+///
+/// The names are the ones a [`Wording`] receives, such as `required`, `max_length`, or `invalid`,
+/// which a field reports when its value can't be read as the field's type. A wording may map each
+/// name to its own catalog, and a test may check that the catalog covers every rule.
+///
+/// ```
+/// let names: Vec<&str> = laravel::validation::builtin_messages().map(|(name, _)| name).collect();
+///
+/// assert!(names.contains(&"max_length"));
+/// ```
+pub fn builtin_messages() -> impl ExactSizeIterator<Item = (&'static str, &'static str)> {
+    RULES.iter().copied()
+}
+
 /// The [`Wording`] that the current application registered, if it registered one. Outside an
 /// application, such as in a unit test of a rule, there is none.
 fn wording() -> Option<Arc<dyn Wording>> {
     crate::context::Context::current()?.services().built::<dyn Wording>()
 }
 
-fn worded(rule: &str) -> Cow<'static, str> {
+fn worded(rule: &str, replacements: &[(&'static str, String)]) -> Cow<'static, str> {
     wording()
-        .and_then(|wording| wording.rule(rule))
+        .and_then(|wording| wording.rule_with(rule, &Placeholders(replacements)))
         .map_or_else(|| Cow::Borrowed(default(rule)), Cow::Owned)
+}
+
+/// The values that fill a built-in rule's placeholders, which a [`Wording`] may read in
+/// [`rule_with`](Wording::rule_with). The field's own placeholders, such as `:attribute`, aren't
+/// among them.
+#[derive(Clone, Copy, Debug)]
+pub struct Placeholders<'a>(&'a [(&'static str, String)]);
+
+impl<'a> Placeholders<'a> {
+    /// The value of a placeholder, named without its leading colon, such as `min` for `:min`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&'a str> {
+        self.0
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Every placeholder's name and value, in the order the rule added them.
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &'a str)> + 'a {
+        self.0.iter().map(|(name, value)| (*name, value.as_str()))
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -156,14 +218,14 @@ impl Message {
             Template::Rule(rule) if self.from_type => presentation
                 .invalid
                 .as_deref()
-                .map_or_else(|| worded(rule), Cow::Borrowed),
+                .map_or_else(|| worded(rule, &self.replacements), Cow::Borrowed),
             Template::Rule(rule) => overridden
                 .or_else(|| {
                     (*rule == "invalid")
                         .then_some(presentation.invalid.as_deref())
                         .flatten()
                 })
-                .map_or_else(|| worded(rule), Cow::Borrowed),
+                .map_or_else(|| worded(rule, &self.replacements), Cow::Borrowed),
         };
         render(&template, path, presentation, &self.replacements)
     }
@@ -300,123 +362,320 @@ fn capitalize(text: &str) -> String {
     })
 }
 
+/// Every built-in rule's name and its English message.
+const RULES: [(&str, &str); 136] = [
+    ("min_value", "The :attribute field must be at least :min."),
+    ("max_value", "The :attribute field must not be greater than :max."),
+    ("decimal", "The :attribute field must have :decimal decimal places."),
+    ("multiple_of", "The :attribute field must be a multiple of :value."),
+    ("gt", "The :attribute field must be greater than :value."),
+    ("gte", "The :attribute field must be greater than or equal to :value."),
+    ("lt", "The :attribute field must be less than :value."),
+    ("lte", "The :attribute field must be less than or equal to :value."),
+    ("date", "The :attribute field must be a valid date."),
+    ("datetime", "The :attribute field must be a valid date."),
+    ("timezone", "The :attribute field must be a valid timezone."),
+    ("date_format", "The :attribute field must match the format :format."),
+    ("date_equals", "The :attribute field must be a date equal to :date."),
+    ("after", "The :attribute field must be a date after :date."),
+    (
+        "after_or_equal",
+        "The :attribute field must be a date after or equal to :date.",
+    ),
+    ("after_today", "The :attribute field must be a date after today."),
+    (
+        "today_or_after",
+        "The :attribute field must be a date after or equal to today.",
+    ),
+    ("before_today", "The :attribute field must be a date before today."),
+    (
+        "today_or_before",
+        "The :attribute field must be a date before or equal to today.",
+    ),
+    ("before", "The :attribute field must be a date before :date."),
+    (
+        "before_or_equal",
+        "The :attribute field must be a date before or equal to :date.",
+    ),
+    ("min_length", "The :attribute field must be at least :min characters."),
+    ("filled", "The :attribute field must have a value."),
+    ("present", "The :attribute field must be present."),
+    ("missing", "The :attribute field must be missing."),
+    ("accepted", "The :attribute field must be accepted."),
+    ("declined", "The :attribute field must be declined."),
+    (
+        "ascii",
+        "The :attribute field must only contain single-byte alphanumeric characters and symbols.",
+    ),
+    ("alpha", "The :attribute field must only contain letters."),
+    (
+        "alpha_dash",
+        "The :attribute field must only contain letters, numbers, dashes, and underscores.",
+    ),
+    (
+        "alpha_num",
+        "The :attribute field must only contain letters and numbers.",
+    ),
+    ("lowercase", "The :attribute field must be lowercase."),
+    ("uppercase", "The :attribute field must be uppercase."),
+    ("email", "The :attribute field must be a valid email address."),
+    ("url", "The :attribute field must be a valid URL."),
+    ("hex_color", "The :attribute field must be a valid hexadecimal color."),
+    ("ip", "The :attribute field must be a valid IP address."),
+    ("ipv4", "The :attribute field must be a valid IPv4 address."),
+    ("ipv6", "The :attribute field must be a valid IPv6 address."),
+    ("mac_address", "The :attribute field must be a valid MAC address."),
+    ("json", "The :attribute field must be a valid JSON string."),
+    ("uuid", "The :attribute field must be a valid UUID."),
+    ("ulid", "The :attribute field must be a valid ULID."),
+    ("regex", "The :attribute field format is invalid."),
+    ("not_regex", "The :attribute field format is invalid."),
+    ("base64", "The :attribute field must be a valid Base64 string."),
+    ("digits", "The :attribute field must be :digits digits."),
+    ("min_digits", "The :attribute field must have at least :min digits."),
+    (
+        "max_digits",
+        "The :attribute field must not have more than :max digits.",
+    ),
+    (
+        "accepted_if",
+        "The :attribute field must be accepted when :other is :value.",
+    ),
+    (
+        "declined_if",
+        "The :attribute field must be declined when :other is :value.",
+    ),
+    (
+        "present_if",
+        "The :attribute field must be present when :other is :value.",
+    ),
+    (
+        "present_unless",
+        "The :attribute field must be present unless :other is :value.",
+    ),
+    (
+        "missing_if",
+        "The :attribute field must be missing when :other is :value.",
+    ),
+    (
+        "missing_unless",
+        "The :attribute field must be missing unless :other is :value.",
+    ),
+    (
+        "required_unless",
+        "The :attribute field is required unless :other is in :values.",
+    ),
+    (
+        "prohibited_unless",
+        "The :attribute field is prohibited unless :other is in :values.",
+    ),
+    (
+        "required_with_all",
+        "The :attribute field is required when :values are present.",
+    ),
+    (
+        "required_without",
+        "The :attribute field is required when :values is not present.",
+    ),
+    (
+        "required_without_all",
+        "The :attribute field is required when none of :values are present.",
+    ),
+    (
+        "present_with",
+        "The :attribute field must be present when :values is present.",
+    ),
+    (
+        "present_with_all",
+        "The :attribute field must be present when :values are present.",
+    ),
+    (
+        "missing_with",
+        "The :attribute field must be missing when :values is present.",
+    ),
+    (
+        "missing_with_all",
+        "The :attribute field must be missing when :values are present.",
+    ),
+    ("prohibits", "The :attribute field prohibits :other from being present."),
+    (
+        "starts_with",
+        "The :attribute field must start with one of the following: :values.",
+    ),
+    (
+        "ends_with",
+        "The :attribute field must end with one of the following: :values.",
+    ),
+    (
+        "doesnt_start_with",
+        "The :attribute field must not start with one of the following: :values.",
+    ),
+    (
+        "doesnt_end_with",
+        "The :attribute field must not end with one of the following: :values.",
+    ),
+    ("one_of", "The selected :attribute is invalid."),
+    ("not_one_of", "The selected :attribute is invalid."),
+    ("selected", "The selected :attribute is invalid."),
+    (
+        "required_if_accepted",
+        "The :attribute field is required when :other is accepted.",
+    ),
+    (
+        "required_if_declined",
+        "The :attribute field is required when :other is declined.",
+    ),
+    (
+        "prohibited_if_accepted",
+        "The :attribute field is prohibited when :other is accepted.",
+    ),
+    (
+        "prohibited_if_declined",
+        "The :attribute field is prohibited when :other is declined.",
+    ),
+    ("same", "The :attribute field must match :other."),
+    ("different", "The :attribute field and :other must be different."),
+    (
+        "digits_between",
+        "The :attribute field must be between :min and :max digits.",
+    ),
+    ("required", "The :attribute field is required."),
+    ("string", "The :attribute field must be a string."),
+    (
+        "max_length",
+        "The :attribute field must not be greater than :max characters.",
+    ),
+    ("max_bytes", "The :attribute field must not be greater than :max bytes."),
+    ("min_items", "The :attribute field must have at least :min items."),
+    ("max_items", "The :attribute field must not have more than :max items."),
+    ("list", "The :attribute field must be a list."),
+    (
+        "allowed_keys",
+        "The :attribute field must only contain the following keys: :values.",
+    ),
+    (
+        "required_keys",
+        "The :attribute field must contain entries for: :values.",
+    ),
+    ("contains", "The :attribute field is missing a required value."),
+    (
+        "doesnt_contain",
+        "The :attribute field must not contain any of the following: :values.",
+    ),
+    ("distinct", "The :attribute field has a duplicate value."),
+    ("required_if", "The :attribute field is required when :other is :value."),
+    (
+        "required_with",
+        "The :attribute field is required when :values is present.",
+    ),
+    (
+        "prohibited_if",
+        "The :attribute field is prohibited when :other is :value.",
+    ),
+    ("confirmed", "The :attribute field confirmation does not match."),
+    ("current_password", "The password is incorrect."),
+    (
+        "password_letters",
+        "The :attribute field must contain at least one letter.",
+    ),
+    (
+        "password_mixed_case",
+        "The :attribute field must contain at least one uppercase and one lowercase letter.",
+    ),
+    (
+        "password_numbers",
+        "The :attribute field must contain at least one number.",
+    ),
+    (
+        "password_symbols",
+        "The :attribute field must contain at least one symbol.",
+    ),
+    ("unique", "The :attribute has already been taken."),
+    ("exists", "The selected :attribute is invalid."),
+    ("array", "The :attribute field must be an array."),
+    ("integer", "The :attribute field must be an integer."),
+    ("between", "The :attribute field must be between :min and :max."),
+    ("numeric", "The :attribute field must be a number."),
+    ("finite", "The :attribute field must be a finite number."),
+    ("boolean", "The :attribute field must be true or false."),
+    ("character", "The :attribute field must be a single character."),
+    ("prohibited", "The :attribute field is prohibited."),
+    ("file", "The :attribute field must be a file."),
+    ("image", "The :attribute field must be an image."),
+    ("mimes", "The :attribute field must be a file of type: :values."),
+    (
+        "extensions",
+        "The :attribute field must have one of the following extensions: :values.",
+    ),
+    ("min_kilobytes", "The :attribute field must be at least :min kilobytes."),
+    (
+        "max_kilobytes",
+        "The :attribute field must not be greater than :max kilobytes.",
+    ),
+    ("size", "The :attribute field must be :size."),
+    ("length", "The :attribute field must be :size characters."),
+    (
+        "length_between",
+        "The :attribute field must be between :min and :max characters.",
+    ),
+    (
+        "gt_length",
+        "The :attribute field must be greater than :value characters.",
+    ),
+    (
+        "gte_length",
+        "The :attribute field must be greater than or equal to :value characters.",
+    ),
+    ("lt_length", "The :attribute field must be less than :value characters."),
+    (
+        "lte_length",
+        "The :attribute field must be less than or equal to :value characters.",
+    ),
+    ("items", "The :attribute field must contain :size items."),
+    (
+        "items_between",
+        "The :attribute field must have between :min and :max items.",
+    ),
+    ("gt_items", "The :attribute field must have more than :value items."),
+    ("gte_items", "The :attribute field must have :value items or more."),
+    ("lt_items", "The :attribute field must have less than :value items."),
+    (
+        "lte_items",
+        "The :attribute field must not have more than :value items.",
+    ),
+    ("kilobytes", "The :attribute field must be :size kilobytes."),
+    (
+        "kilobytes_between",
+        "The :attribute field must be between :min and :max kilobytes.",
+    ),
+    (
+        "gt_kilobytes",
+        "The :attribute field must be greater than :value kilobytes.",
+    ),
+    (
+        "gte_kilobytes",
+        "The :attribute field must be greater than or equal to :value kilobytes.",
+    ),
+    (
+        "lt_kilobytes",
+        "The :attribute field must be less than :value kilobytes.",
+    ),
+    (
+        "lte_kilobytes",
+        "The :attribute field must be less than or equal to :value kilobytes.",
+    ),
+    ("invalid", "The :attribute field is invalid."),
+];
+
+/// The default message of a built-in rule, or the generic one for a name that isn't a rule.
 fn default(rule: &str) -> &'static str {
-    match rule {
-        "min_value" => "The :attribute field must be at least :min.",
-        "max_value" => "The :attribute field must not be greater than :max.",
-        "decimal" => "The :attribute field must have :decimal decimal places.",
-        "multiple_of" => "The :attribute field must be a multiple of :value.",
-        "gt" => "The :attribute field must be greater than :value.",
-        "gte" => "The :attribute field must be greater than or equal to :value.",
-        "lt" => "The :attribute field must be less than :value.",
-        "lte" => "The :attribute field must be less than or equal to :value.",
-        "date" | "datetime" => "The :attribute field must be a valid date.",
-        "timezone" => "The :attribute field must be a valid timezone.",
-        "date_format" => "The :attribute field must match the format :format.",
-        "date_equals" => "The :attribute field must be a date equal to :date.",
-        "after" => "The :attribute field must be a date after :date.",
-        "after_or_equal" => "The :attribute field must be a date after or equal to :date.",
-        "after_today" => "The :attribute field must be a date after today.",
-        "today_or_after" => "The :attribute field must be a date after or equal to today.",
-        "before_today" => "The :attribute field must be a date before today.",
-        "today_or_before" => "The :attribute field must be a date before or equal to today.",
-        "before" => "The :attribute field must be a date before :date.",
-        "before_or_equal" => "The :attribute field must be a date before or equal to :date.",
-        "min_length" => "The :attribute field must be at least :min characters.",
-        "filled" => "The :attribute field must have a value.",
-        "present" => "The :attribute field must be present.",
-        "missing" => "The :attribute field must be missing.",
-        "accepted" => "The :attribute field must be accepted.",
-        "declined" => "The :attribute field must be declined.",
-        "ascii" => "The :attribute field must only contain single-byte alphanumeric characters and symbols.",
-        "alpha" => "The :attribute field must only contain letters.",
-        "alpha_dash" => "The :attribute field must only contain letters, numbers, dashes, and underscores.",
-        "alpha_num" => "The :attribute field must only contain letters and numbers.",
-        "lowercase" => "The :attribute field must be lowercase.",
-        "uppercase" => "The :attribute field must be uppercase.",
-        "email" => "The :attribute field must be a valid email address.",
-        "url" => "The :attribute field must be a valid URL.",
-        "hex_color" => "The :attribute field must be a valid hexadecimal color.",
-        "ip" => "The :attribute field must be a valid IP address.",
-        "ipv4" => "The :attribute field must be a valid IPv4 address.",
-        "ipv6" => "The :attribute field must be a valid IPv6 address.",
-        "mac_address" => "The :attribute field must be a valid MAC address.",
-        "json" => "The :attribute field must be a valid JSON string.",
-        "uuid" => "The :attribute field must be a valid UUID.",
-        "ulid" => "The :attribute field must be a valid ULID.",
-        "regex" | "not_regex" => "The :attribute field format is invalid.",
-        "base64" => "The :attribute field must be a valid Base64 string.",
-        "digits" => "The :attribute field must be :digits digits.",
-        "min_digits" => "The :attribute field must have at least :min digits.",
-        "max_digits" => "The :attribute field must not have more than :max digits.",
-        "accepted_if" => "The :attribute field must be accepted when :other is :value.",
-        "declined_if" => "The :attribute field must be declined when :other is :value.",
-        "present_if" => "The :attribute field must be present when :other is :value.",
-        "present_unless" => "The :attribute field must be present unless :other is :value.",
-        "missing_if" => "The :attribute field must be missing when :other is :value.",
-        "missing_unless" => "The :attribute field must be missing unless :other is :value.",
-        "required_unless" => "The :attribute field is required unless :other is in :values.",
-        "prohibited_unless" => "The :attribute field is prohibited unless :other is in :values.",
-        "required_with_all" => "The :attribute field is required when :values are present.",
-        "required_without" => "The :attribute field is required when :values is not present.",
-        "required_without_all" => "The :attribute field is required when none of :values are present.",
-        "present_with" => "The :attribute field must be present when :values is present.",
-        "present_with_all" => "The :attribute field must be present when :values are present.",
-        "missing_with" => "The :attribute field must be missing when :values is present.",
-        "missing_with_all" => "The :attribute field must be missing when :values are present.",
-        "prohibits" => "The :attribute field prohibits :other from being present.",
-        "starts_with" => "The :attribute field must start with one of the following: :values.",
-        "ends_with" => "The :attribute field must end with one of the following: :values.",
-        "doesnt_start_with" => "The :attribute field must not start with one of the following: :values.",
-        "doesnt_end_with" => "The :attribute field must not end with one of the following: :values.",
-        "one_of" | "not_one_of" | "selected" => "The selected :attribute is invalid.",
-        "required_if_accepted" => "The :attribute field is required when :other is accepted.",
-        "required_if_declined" => "The :attribute field is required when :other is declined.",
-        "prohibited_if_accepted" => "The :attribute field is prohibited when :other is accepted.",
-        "prohibited_if_declined" => "The :attribute field is prohibited when :other is declined.",
-        "same" => "The :attribute field must match :other.",
-        "different" => "The :attribute field and :other must be different.",
-        "digits_between" => "The :attribute field must be between :min and :max digits.",
-        "required" => "The :attribute field is required.",
-        "string" => "The :attribute field must be a string.",
-        "max_length" => "The :attribute field must not be greater than :max characters.",
-        "max_bytes" => "The :attribute field must not be greater than :max bytes.",
-        "min_items" => "The :attribute field must have at least :min items.",
-        "max_items" => "The :attribute field must not have more than :max items.",
-        "list" => "The :attribute field must be a list.",
-        "allowed_keys" => "The :attribute field must only contain the following keys: :values.",
-        "required_keys" => "The :attribute field must contain entries for: :values.",
-        "contains" => "The :attribute field is missing a required value.",
-        "doesnt_contain" => "The :attribute field must not contain any of the following: :values.",
-        "distinct" => "The :attribute field has a duplicate value.",
-        "required_if" => "The :attribute field is required when :other is :value.",
-        "required_with" => "The :attribute field is required when :values is present.",
-        "prohibited_if" => "The :attribute field is prohibited when :other is :value.",
-        "confirmed" => "The :attribute field confirmation does not match.",
-        "current_password" => "The password is incorrect.",
-        "password_letters" => "The :attribute field must contain at least one letter.",
-        "password_mixed_case" => "The :attribute field must contain at least one uppercase and one lowercase letter.",
-        "password_numbers" => "The :attribute field must contain at least one number.",
-        "password_symbols" => "The :attribute field must contain at least one symbol.",
-        "unique" => "The :attribute has already been taken.",
-        "exists" => "The selected :attribute is invalid.",
-        "array" => "The :attribute field must be an array.",
-        "integer" => "The :attribute field must be an integer.",
-        "between" => "The :attribute field must be between :min and :max.",
-        "numeric" => "The :attribute field must be a number.",
-        "finite" => "The :attribute field must be a finite number.",
-        "boolean" => "The :attribute field must be true or false.",
-        "character" => "The :attribute field must be a single character.",
-        "prohibited" => "The :attribute field is prohibited.",
-        "file" => "The :attribute field must be a file.",
-        "image" => "The :attribute field must be an image.",
-        "mimes" => "The :attribute field must be a file of type: :values.",
-        "extensions" => "The :attribute field must have one of the following extensions: :values.",
-        "min_kilobytes" => "The :attribute field must be at least :min kilobytes.",
-        "max_kilobytes" => "The :attribute field must not be greater than :max kilobytes.",
-        _ => "The :attribute field is invalid.",
-    }
+    RULES
+        .iter()
+        .find(|(name, _)| *name == rule)
+        .map_or(INVALID, |(_, template)| template)
 }
+
+const INVALID: &str = "The :attribute field is invalid.";
 
 #[cfg(test)]
 mod tests {
