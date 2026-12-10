@@ -21,6 +21,14 @@ pub struct Table {
     /// The PostgreSQL schema, or the MySQL or MariaDB database, that holds the table. On SQLite,
     /// it is `main`.
     pub schema: String,
+    /// The table's comment, on PostgreSQL, MySQL, and MariaDB.
+    pub comment: Option<String>,
+    /// The table's storage engine on MySQL and MariaDB, such as `InnoDB`.
+    pub engine: Option<String>,
+    /// The table's default collation on MySQL and MariaDB, such as `utf8mb4_unicode_ci`.
+    pub collation: Option<String>,
+    /// Whether the table is partitioned, on PostgreSQL, MySQL, and MariaDB.
+    pub partitioned: bool,
 }
 
 /// A column that [`Schema::columns`] returns.
@@ -40,6 +48,32 @@ pub struct Column {
     pub auto_increment: bool,
     /// The column's comment, on PostgreSQL, MySQL, and MariaDB.
     pub comment: Option<String>,
+    /// The column's collation, on MySQL and MariaDB, and on PostgreSQL when it differs from its
+    /// type's.
+    pub collation: Option<String>,
+    /// How the database computes the column's values, when it's a generated column.
+    pub generation: Option<Generation>,
+}
+
+/// How the database computes a generated column, from [`Column::generation`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Generation {
+    /// Whether the database stores the values, or computes them when they're read.
+    pub kind: GenerationKind,
+    /// The expression that computes the values, as the database reports it. SQLite doesn't
+    /// report it.
+    pub expression: Option<String>,
+}
+
+/// Whether a generated column's values are stored, from [`Generation::kind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GenerationKind {
+    /// The values are computed when a row is written, and stored.
+    Stored,
+    /// The values are computed when they're read.
+    Virtual,
 }
 
 /// An index or a primary key that [`Schema::indexes`] returns.
@@ -60,6 +94,11 @@ pub struct Index {
     /// `fulltext`, or `spatial` on MySQL and MariaDB, and `btree`, `gin`, `gist`, or `hnsw` on
     /// PostgreSQL. SQLite has only B-tree indexes and reports none.
     pub type_name: Option<String>,
+    /// For each of [`Self::columns`], the number of leading characters that the index holds, as
+    /// a MySQL or MariaDB prefix index such as `email(191)` does, or `None` for the whole value.
+    pub lengths: Vec<Option<u32>>,
+    /// For each of [`Self::columns`], whether the index sorts it in descending order.
+    pub descending: Vec<bool>,
 }
 
 impl Index {
@@ -439,19 +478,22 @@ impl<'a> Schema<'a> {
         Box::pin(async move {
             let sql = match on.driver() {
                 Driver::Postgres => {
-                    "select c.relname as name, n.nspname as schema from pg_class c \
+                    "select c.relname as name, n.nspname as schema, obj_description(c.oid, 'pg_class') as comment, \
+                     null as engine, null as collation, (c.relkind = 'p')::int as partitioned from pg_class c \
                      join pg_namespace n on n.oid = c.relnamespace \
                      where c.relkind in ('r', 'p') and n.nspname = any(current_schemas(false)) \
                      order by n.nspname, c.relname"
                 }
                 Driver::MySql | Driver::MariaDb => {
-                    "select table_name as `name`, table_schema as `schema` from information_schema.tables \
+                    "select table_name as `name`, table_schema as `schema`, nullif(table_comment, '') as `comment`, \
+                     `engine`, table_collation as `collation`, \
+                     (coalesce(create_options, '') like '%partitioned%') as `partitioned` from information_schema.tables \
                      where table_schema = database() and table_type in ('BASE TABLE', 'SYSTEM VERSIONED') \
                      order by table_name"
                 }
                 Driver::Sqlite => {
-                    "select name, schema from pragma_table_list \
-                     where schema = 'main' and type in ('table', 'virtual') \
+                    "select name, schema, null as comment, null as engine, null as collation, 0 as partitioned \
+                     from pragma_table_list where schema = 'main' and type in ('table', 'virtual') \
                      and name not like 'sqlite\\_%' escape '\\' order by name"
                 }
             };
@@ -461,6 +503,10 @@ impl<'a> Schema<'a> {
                     Ok(Table {
                         name: row.try_get("name")?,
                         schema: row.try_get("schema")?,
+                        comment: row.try_get("comment")?,
+                        engine: row.try_get("engine")?,
+                        collation: row.try_get("collation")?,
+                        partitioned: row.try_get::<Option<i64>>("partitioned")?.unwrap_or(0) != 0,
                     })
                 })
                 .collect::<Result<_>>()
@@ -497,7 +543,11 @@ impl<'a> Schema<'a> {
                          (not a.attnotnull)::int as nullable, \
                          case when a.attgenerated = '' then pg_get_expr(d.adbin, d.adrelid) end as default_value, \
                          (a.attidentity <> '' or coalesce(pg_get_expr(d.adbin, d.adrelid) like 'nextval(%', false))::int \
-                         as auto_increment, col_description(a.attrelid, a.attnum) as comment \
+                         as auto_increment, col_description(a.attrelid, a.attnum) as comment, \
+                         (select co.collname from pg_collation co join pg_type t on t.oid = a.atttypid \
+                         where co.oid = a.attcollation and a.attcollation <> t.typcollation) as collation, \
+                         case a.attgenerated when 's' then 'stored' when 'v' then 'virtual' end as generated, \
+                         case when a.attgenerated <> '' then pg_get_expr(d.adbin, d.adrelid) end as generation_expression \
                          from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum \
                          where a.attrelid = to_regclass($1) and a.attnum > 0 and not a.attisdropped order by a.attnum"
                             .into(),
@@ -507,7 +557,10 @@ impl<'a> Schema<'a> {
                     on.query(
                         "select column_name as `name`, column_type as `type_name`, (is_nullable = 'YES') as `nullable`, \
                          column_default as `default_value`, (extra like '%auto_increment%') as `auto_increment`, \
-                         nullif(column_comment, '') as `comment` from information_schema.columns \
+                         nullif(column_comment, '') as `comment`, collation_name as `collation`, \
+                         case when extra like '%STORED GENERATED%' then 'stored' \
+                         when extra like '%VIRTUAL GENERATED%' then 'virtual' end as `generated`, \
+                         nullif(generation_expression, '') as `generation_expression` from information_schema.columns \
                          where table_schema = coalesce(?, database()) and table_name = ? order by ordinal_position"
                             .into(),
                     )
@@ -519,8 +572,9 @@ impl<'a> Schema<'a> {
                     on.query(format!(
                         "select name, type as type_name, (\"notnull\" = 0) as nullable, dflt_value as default_value, \
                          (pk = 1 and lower(type) = 'integer' and (select sql from {master} where type = 'table' \
-                         and name = ?1 collate nocase) like '%autoincrement%') as auto_increment, null as comment \
-                         from pragma_table_xinfo(?1, ?2) where hidden <> 1 order by cid"
+                         and name = ?1 collate nocase) like '%autoincrement%') as auto_increment, null as comment, \
+                         null as collation, case hidden when 2 then 'virtual' when 3 then 'stored' end as generated, \
+                         null as generation_expression from pragma_table_xinfo(?1, ?2) where hidden <> 1 order by cid"
                     ))
                     .bind(table.name.clone())
                     .bind(table.sqlite_schema().to_owned())
@@ -552,6 +606,8 @@ impl<'a> Schema<'a> {
                 if !primary.is_empty() {
                     indexes.push(Index {
                         name: "primary".into(),
+                        lengths: vec![None; primary.len()],
+                        descending: vec![false; primary.len()],
                         columns: primary,
                         unique: true,
                         primary: true,
@@ -578,7 +634,10 @@ async fn indexes(
                 "select ic.relname as name, (select string_agg(a.attname, ',' order by k.position) \
                  from unnest(i.indkey::int2[]) with ordinality as k(attnum, position) \
                  join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum) as columns, \
-                 i.indisunique::int as is_unique, i.indisprimary::int as is_primary, am.amname::text as type_name \
+                 i.indisunique::int as is_unique, i.indisprimary::int as is_primary, am.amname::text as type_name, \
+                 null as lengths, (select string_agg(case when i.indoption[k.position - 1] & 1 = 1 then 'D' else 'A' end, \
+                 ',' order by k.position) from unnest(i.indkey::int2[]) with ordinality as k(attnum, position) \
+                 join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum) as orders \
                  from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_am am on am.oid = ic.relam \
                  where i.indrelid = to_regclass($1) order by ic.relname"
                     .into(),
@@ -588,7 +647,9 @@ async fn indexes(
             on.query(
                 "select index_name as `name`, group_concat(column_name order by seq_in_index separator ',') as `columns`, \
                  (min(non_unique) = 0) as `is_unique`, (index_name = 'PRIMARY') as `is_primary`, \
-                 lower(min(index_type)) as `type_name` \
+                 lower(min(index_type)) as `type_name`, \
+                 group_concat(coalesce(sub_part, '') order by seq_in_index separator ',') as `lengths`, \
+                 group_concat(coalesce(`collation`, 'A') order by seq_in_index separator ',') as `orders` \
                  from information_schema.statistics where table_schema = coalesce(?, database()) and table_name = ? \
                  group by index_name order by index_name"
                     .into(),
@@ -600,7 +661,9 @@ async fn indexes(
             on.query(
                 "select l.name as name, (select group_concat(name, ',') from \
                  (select name from pragma_index_info(l.name, ?2) order by seqno)) as columns, \
-                 l.\"unique\" as is_unique, (l.origin = 'pk') as is_primary, null as type_name \
+                 l.\"unique\" as is_unique, (l.origin = 'pk') as is_primary, null as type_name, null as lengths, \
+                 (select group_concat(case when \"desc\" then 'D' else 'A' end, ',') from \
+                 (select \"desc\" from pragma_index_xinfo(l.name, ?2) where key = 1 order by seqno)) as orders \
                  from pragma_index_list(?1, ?2) l order by l.name"
                     .into(),
             )
@@ -611,15 +674,28 @@ async fn indexes(
     let rows = query.at(location).select().await?;
     rows.iter()
         .map(|row| {
-            let columns: Option<String> = row.try_get("columns")?;
+            let columns: Vec<String> = row
+                .try_get::<Option<String>>("columns")?
+                .map(|columns| columns.split(',').map(str::to_owned).collect())
+                .unwrap_or_default();
+            let lengths: Option<String> = row.try_get("lengths")?;
+            let orders: Option<String> = row.try_get("orders")?;
+            let lengths = match lengths {
+                Some(lengths) => lengths.split(',').map(|length| length.parse().ok()).collect(),
+                None => vec![None; columns.len()],
+            };
+            let descending = match orders {
+                Some(orders) => orders.split(',').map(|order| order == "D").collect(),
+                None => vec![false; columns.len()],
+            };
             Ok(Index {
                 name: row.try_get("name")?,
-                columns: columns
-                    .map(|columns| columns.split(',').map(str::to_owned).collect())
-                    .unwrap_or_default(),
+                columns,
                 unique: row.try_get::<i64>("is_unique")? != 0,
                 primary: row.try_get::<i64>("is_primary")? != 0,
                 type_name: row.try_get("type_name")?,
+                lengths,
+                descending,
             })
         })
         .collect::<Result<_>>()
@@ -650,7 +726,23 @@ fn column(driver: Driver, row: &Row) -> Result<Column> {
         default,
         auto_increment: row.try_get::<Option<i64>>("auto_increment")?.unwrap_or(0) != 0,
         comment: row.try_get("comment")?,
+        collation: row.try_get("collation")?,
+        generation: generation(row)?,
     })
+}
+
+/// How a column's values are generated, from its `generated` kind and `generation_expression`.
+fn generation(row: &Row) -> Result<Option<Generation>> {
+    let kind = match row.try_get::<Option<String>>("generated")?.as_deref() {
+        Some("stored") => GenerationKind::Stored,
+        Some("virtual") => GenerationKind::Virtual,
+        _ => return Ok(None),
+    };
+
+    Ok(Some(Generation {
+        kind,
+        expression: row.try_get("generation_expression")?,
+    }))
 }
 
 /// The views of `schema`, or of the PostgreSQL search path, the connection's MySQL or MariaDB

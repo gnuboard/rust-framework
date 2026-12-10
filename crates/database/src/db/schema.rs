@@ -43,7 +43,7 @@ pub use self::blueprint::{
     Blueprint, ColumnDefinition, DropColumns, ForeignColumns, ForeignKeyDefinition, IndexDefinition, IntoColumns,
     IntoIndexName, Lock, ReferentialAction, Timestamps,
 };
-pub use self::inspect::{Column, ForeignKey, Index, Table, TypeKind, UserType, View};
+pub use self::inspect::{Column, ForeignKey, Generation, GenerationKind, Index, Table, TypeKind, UserType, View};
 
 impl Connection {
     /// Return a [`Schema`] that creates, changes, and inspects this connection's tables. Each
@@ -429,11 +429,32 @@ impl<'a> IntoFuture for Change<'a> {
     }
 }
 
-/// Run `callback` in a transaction for schema changes. On SQLite, the transaction runs with foreign
-/// key enforcement off, because SQLite rebuilds a table by dropping the old one, which would run the
-/// `on delete` actions of the rows that reference it. Every foreign key is checked before the
-/// transaction commits.
-pub(super) async fn transaction<T>(
+/// Run `callback` in a transaction for schema changes, as a migration runner does. On SQLite, the
+/// transaction runs with foreign key enforcement off, because SQLite rebuilds a table by dropping
+/// the old one, which would run the `on delete` actions of the rows that reference it. Every
+/// foreign key is checked before the transaction commits, and a row that references a missing row
+/// rolls the transaction back. Other databases run an ordinary transaction.
+///
+/// Start it outside a transaction: SQLite reads `PRAGMA foreign_keys` only outside one.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db::{self, schema};
+///
+/// let connection = db::default_connection()?;
+/// schema::transaction(&connection, async |tx| {
+///     tx.query("ALTER TABLE users RENAME TO members").statement().await?;
+///     Ok(())
+/// })
+/// .await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// Returns the callback's error, or an error when the transaction can't begin or commit, or when a
+/// foreign key check fails.
+pub async fn transaction<T>(
     connection: &Connection,
     callback: impl AsyncFnOnce(&mut Transaction<'_>) -> Result<T>,
 ) -> Result<T> {

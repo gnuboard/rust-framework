@@ -2173,3 +2173,154 @@ async fn column_values_round_trip_on_postgres() -> laravel::Result<()> {
 async fn column_values_round_trip_on_mysql() -> laravel::Result<()> {
     column_values_round_trip(connect(&crate::support::mysql_or_mariadb_url().await?)).await
 }
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn schema_transactions_on_sqlite_keep_rows_that_reference_a_rebuilt_table() -> laravel::Result<()> {
+    let directory = crate::support::TempDir::new("schema-transaction");
+    let db = connect(&format!(
+        "sqlite://{}?mode=rwc",
+        directory.join("schema.sqlite").display()
+    ));
+    db.query("CREATE TABLE parents (id INTEGER PRIMARY KEY)")
+        .statement()
+        .await?;
+    db.query(
+        "CREATE TABLE children (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parents (id) ON DELETE CASCADE)",
+    )
+    .statement()
+    .await?;
+    db.query("INSERT INTO parents (id) VALUES (1)").statement().await?;
+    db.query("INSERT INTO children (id, parent_id) VALUES (1, 1)")
+        .statement()
+        .await?;
+
+    laravel::db::schema::transaction(&db, async |tx| {
+        tx.query("CREATE TABLE parents_new (id INTEGER PRIMARY KEY)")
+            .statement()
+            .await?;
+        tx.query("INSERT INTO parents_new SELECT id FROM parents")
+            .statement()
+            .await?;
+        tx.query("DROP TABLE parents").statement().await?;
+        tx.query("ALTER TABLE parents_new RENAME TO parents")
+            .statement()
+            .await?;
+        Ok(())
+    })
+    .await?;
+    let children = db.query("SELECT COUNT(*) FROM children").scalar::<i64>().await?;
+    assert_eq!(children, Some(1), "dropping the old table doesn't cascade");
+
+    let orphaned = laravel::db::schema::transaction(&db, async |tx| {
+        tx.query("DELETE FROM parents").statement().await?;
+        Ok(())
+    })
+    .await;
+    assert!(
+        orphaned.is_err(),
+        "a row that references a missing row fails the transaction"
+    );
+    let parents = db.query("SELECT COUNT(*) FROM parents").scalar::<i64>().await?;
+    assert_eq!(parents, Some(1), "the failed transaction rolls back");
+    Ok(())
+}
+
+/// The details of tables, columns, and indexes that a schema comparison reads.
+#[cfg(any(feature = "database-sqlite", feature = "database-mysql"))]
+async fn inspection_details_contract(db: &Connection) -> laravel::Result<()> {
+    use laravel::db::schema::GenerationKind;
+
+    let driver = db.driver();
+    let mysql = matches!(driver, laravel::db::Driver::MySql | laravel::db::Driver::MariaDb);
+    db.schema().drop_if_exists("sb_details").await?;
+    let create = if mysql {
+        "CREATE TABLE sb_details (id INT PRIMARY KEY, email VARCHAR(255) COLLATE utf8mb4_bin NOT NULL, \
+         price INT NOT NULL, doubled INT GENERATED ALWAYS AS (price * 2) STORED, \
+         halved INT GENERATED ALWAYS AS (price DIV 2) VIRTUAL, UNIQUE KEY sb_details_email (email(191)), \
+         KEY sb_details_price (price DESC)) ENGINE=InnoDB COMMENT='Price list'"
+    } else {
+        "CREATE TABLE sb_details (id INTEGER PRIMARY KEY, email TEXT NOT NULL, price INTEGER NOT NULL, \
+         doubled INTEGER GENERATED ALWAYS AS (price * 2) STORED, halved INTEGER GENERATED ALWAYS AS (price / 2) VIRTUAL)"
+    };
+    db.query(laravel::db::AssertSqlSafe(create.to_owned()))
+        .statement()
+        .await?;
+    if !mysql {
+        db.query("CREATE INDEX sb_details_price ON sb_details (price DESC)")
+            .statement()
+            .await?;
+    }
+
+    let tables = db.schema().tables().await?;
+    let table = tables
+        .iter()
+        .find(|table| table.name == "sb_details")
+        .expect("the table");
+    assert!(!table.partitioned);
+    if mysql {
+        assert_eq!(table.comment.as_deref(), Some("Price list"));
+        assert_eq!(table.engine.as_deref(), Some("InnoDB"));
+        assert!(table.collation.is_some());
+    } else {
+        assert_eq!((table.comment.as_deref(), table.engine.as_deref()), (None, None));
+    }
+
+    let columns = db.schema().columns("sb_details").await?;
+    let column = |name: &str| {
+        columns
+            .iter()
+            .find(|column| column.name == name)
+            .expect("the column")
+            .clone()
+    };
+    let doubled = column("doubled").generation.expect("a generated column");
+    assert_eq!(doubled.kind, GenerationKind::Stored);
+    assert_eq!(
+        column("halved").generation.expect("a generated column").kind,
+        GenerationKind::Virtual
+    );
+    assert_eq!(column("price").generation, None);
+    if mysql {
+        assert!(doubled.expression.expect("an expression").contains("price"));
+        assert_eq!(column("email").collation.as_deref(), Some("utf8mb4_bin"));
+    }
+
+    let indexes = db.schema().indexes("sb_details").await?;
+    let price = indexes
+        .iter()
+        .find(|index| index.name == "sb_details_price")
+        .expect("the index");
+    assert_eq!(price.descending, [true]);
+    assert_eq!(price.lengths, [None]);
+    if mysql {
+        let email = indexes
+            .iter()
+            .find(|index| index.name == "sb_details_email")
+            .expect("the index");
+        assert_eq!(email.lengths, [Some(191)]);
+        assert_eq!(email.descending, [false]);
+    }
+
+    db.schema().drop_if_exists("sb_details").await?;
+    Ok(())
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn sqlite_reports_generated_columns_and_index_orders() -> laravel::Result<()> {
+    let directory = crate::support::TempDir::new("schema-details");
+    let db = connect(&format!(
+        "sqlite://{}?mode=rwc",
+        directory.join("details.sqlite").display()
+    ));
+    inspection_details_contract(&db).await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn mysql_reports_table_details_generated_columns_and_prefix_lengths() -> laravel::Result<()> {
+    let url = crate::support::mysql_or_mariadb_url().await?;
+    inspection_details_contract(&connect(&url)).await
+}

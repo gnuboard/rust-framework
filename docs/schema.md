@@ -573,3 +573,7 @@ let full_text: Vec<String> = tx
     .map(|index| index.name)
     .collect();
 ```
+
+The other details match what PHP Laravel's `getTables`, `getColumns`, and `getIndexes` return. A table has its `comment`, and on MySQL and MariaDB its `engine` and `collation`, and whether it's `partitioned`. A column has its `collation` and, for a generated column, a `generation` with its `kind` (`Stored` or `Virtual`) and, except on SQLite, its `expression`. An index has, for each of its columns, the prefix length in `lengths`, as a MySQL index on `email(191)` has, and whether it sorts the column in `descending` order.
+
+To run your own schema changes the way the migrator does, call `schema::transaction`. On SQLite, it turns foreign key enforcement off while the transaction runs, so rebuilding a table doesn't delete the rows that reference it, and checks every foreign key before it commits.
