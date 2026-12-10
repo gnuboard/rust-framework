@@ -106,6 +106,8 @@ let agent = request.header("user-agent"); // Option<&str>
 let token = request.bearer_token();       // Option<&str>
 ```
 
+To read the token as PHP Laravel's `bearerToken` does, use `last_bearer_token`. It takes the text after the last `Bearer ` in the header, in any letter case, up to the first comma, so `Basic abc, Bearer xyz` gives `xyz`.
+
 Sometimes you'll need every header the client sent, for example to log what a webhook provider sends you while you set up its integration. For that, use `headers`, which returns the request's `HeaderMap`. You may loop over the map to read each header's name and value. A header's value may contain bytes that aren't text, so convert it with `to_str`, which fails for those values:
 
 ```rust

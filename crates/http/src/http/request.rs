@@ -578,6 +578,34 @@ impl Request {
         (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
     }
 
+    /// The bearer token in the `Authorization` header, as PHP Laravel's `bearerToken` reads it:
+    /// the text after the last `Bearer ` in the header, in any case, up to the first comma.
+    ///
+    /// Unlike [`bearer_token`](Self::bearer_token), it finds the token after another scheme, as in
+    /// `Basic abc, Bearer xyz`, stops at a comma, and returns `Some("")` for a header that ends with
+    /// `Bearer `, as PHP Laravel returns an empty string. It returns `None` when the header has no
+    /// `Bearer `.
+    ///
+    /// ```
+    /// use laravel::http::Request;
+    ///
+    /// // `Authorization: Basic abc, bearer xyz, other` gives `xyz`...
+    /// async fn token(request: Request) -> String {
+    ///     request.last_bearer_token().unwrap_or_default().to_owned()
+    /// }
+    /// ```
+    pub fn last_bearer_token(&self) -> Option<&str> {
+        let header = self.header(header::AUTHORIZATION)?;
+        // PHP's `strripos` folds ASCII case, so each byte compares as ASCII...
+        let position = header
+            .as_bytes()
+            .windows(7)
+            .rposition(|window| window.eq_ignore_ascii_case(b"Bearer "))?;
+        let token = &header[position + 7..];
+
+        Some(token.split_once(',').map_or(token, |(token, _)| token))
+    }
+
     /// The client's IP address. Behind a [trusted proxy](crate::http::MiddlewareConfig::trust_proxies),
     /// it's the address the proxy reports. Otherwise, it's the address of the peer the server is
     /// connected to.
