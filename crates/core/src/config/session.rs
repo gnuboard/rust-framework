@@ -41,6 +41,10 @@ pub struct Session {
     /// name stops the application from starting.
     #[env("SESSION_TABLE", default = "sessions")]
     pub table: String,
+    /// How the `database` driver stores each session's `last_activity` column. The default is a
+    /// timestamp, and [`LastActivity::UnixSeconds`] reads and writes an integer column instead.
+    #[section(default = LastActivity::Timestamp)]
+    pub last_activity: LastActivity,
     /// The odds that a request also cleans up expired sessions. The default is 2 in 100.
     #[section(default = Lottery::odds(2, 100))]
     pub lottery: Lottery,
@@ -74,6 +78,24 @@ fn cookie_from_env(env: &Env) -> Option<String> {
 
 fn cookie_name(app_name: &str) -> String {
     format!("{}_session", super::app::slug(app_name))
+}
+
+/// How the `database` session driver stores the time of a session's most recent request.
+///
+/// ```
+/// use laravel::config::session::{LastActivity, Session};
+/// use laravel::config::Env;
+///
+/// assert_eq!(Session::from_env(&Env::default()).last_activity, LastActivity::Timestamp);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LastActivity {
+    /// A timestamp column, as the `session::table!` migration creates.
+    #[default]
+    Timestamp,
+    /// An integer column holding the seconds since the Unix epoch, as PHP Laravel's sessions table
+    /// does, so an application can share that table.
+    UnixSeconds,
 }
 
 /// Where session data is stored.

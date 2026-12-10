@@ -87,6 +87,22 @@ Each row records the signed-in user's ID, IP address, and user agent from the se
 
 By default, the `database` driver uses your default [database connection](database.md#configuration) and a table named `sessions`. To use a different connection or table name, set `SESSION_CONNECTION` or `SESSION_TABLE`.
 
+The `session::table!` migration stores `last_activity` as a timestamp. If your sessions table instead keeps it as an integer number of seconds since the Unix epoch, as a table created by PHP Laravel does, set the `last_activity` field in `src/config/session.rs` to `LastActivity::UnixSeconds`. The driver then writes, reads, and expires sessions by that integer:
+
+```rust
+// src/config/session.rs
+use laravel::config::session::{LastActivity, Session};
+use laravel::config::{self, Env};
+
+#[config::section]
+fn session(env: &Env) -> Session {
+    Session {
+        last_activity: LastActivity::UnixSeconds,
+        ..Session::from_env(env)
+    }
+}
+```
+
 You don't need to schedule a cleanup job, because Laravel automatically deletes expired rows on 2 out of every 100 requests using a [lottery](lottery.md). To customize these cleanup odds, set the `lottery` field in `src/config/session.rs`:
 
 ```rust

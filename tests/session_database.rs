@@ -4,7 +4,7 @@ use laravel::Application;
 use laravel::auth::{Auth, Authenticatable, Passwords, UserProvider};
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Endpoint};
-use laravel::config::session::Driver;
+use laravel::config::session::{Driver, LastActivity};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::db::{self, Connection, DatabaseManager};
 use laravel::hash::PasswordHash;
@@ -70,10 +70,15 @@ struct Gate {
     release: Notify,
 }
 
-fn create_table(connection: &Connection) -> String {
+fn create_table(connection: &Connection, last_activity: LastActivity) -> String {
     let (payload, time) = match connection.driver() {
         db::Driver::MySql | db::Driver::MariaDb => ("MEDIUMTEXT", "DATETIME(6)"),
         _ => ("TEXT", "TIMESTAMP(6)"),
+    };
+    // PHP Laravel's sessions table keeps the last activity as an `INT` of seconds...
+    let time = match last_activity {
+        LastActivity::UnixSeconds => "INTEGER",
+        LastActivity::Timestamp => time,
     };
 
     format!(
@@ -84,6 +89,14 @@ fn create_table(connection: &Connection) -> String {
 }
 
 async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel::Result<Application> {
+    application_storing(connection, lottery, LastActivity::Timestamp).await
+}
+
+async fn application_storing(
+    connection: ConnectionConfig,
+    lottery: Lottery,
+    last_activity: LastActivity,
+) -> laravel::Result<Application> {
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(move |config, _| {
@@ -97,6 +110,7 @@ async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel:
             config.session.connection = Some("sessions".into());
             config.session.table = TABLE.into();
             config.session.lottery = lottery;
+            config.session.last_activity = last_activity;
         })
         .with_services(|app| {
             app.instance(Users);
@@ -181,7 +195,7 @@ async fn application(connection: ConnectionConfig, lottery: Lottery) -> laravel:
         .statement()
         .await?;
     connection
-        .query(db::AssertSqlSafe(create_table(&connection)))
+        .query(db::AssertSqlSafe(create_table(&connection, last_activity)))
         .statement()
         .await?;
 
@@ -202,18 +216,14 @@ fn sqlite(directory: &TempDir) -> ConnectionConfig {
 const NEVER: Lottery = Lottery { wins: 0, out_of: 1 };
 const ALWAYS: Lottery = Lottery { wins: 1, out_of: 1 };
 
-async fn rows(app: &Application) -> laravel::Result<Vec<(String, laravel::time::Timestamp)>> {
+async fn rows(app: &Application) -> laravel::Result<Vec<String>> {
     let rows = sessions(app)
         .await?
-        .query(db::AssertSqlSafe(format!(
-            "SELECT id, last_activity FROM {TABLE} ORDER BY id"
-        )))
+        .query(db::AssertSqlSafe(format!("SELECT id FROM {TABLE} ORDER BY id")))
         .select()
         .await?;
 
-    rows.iter()
-        .map(|row| Ok((row.try_get(0_usize)?, row.try_get(1_usize)?)))
-        .collect()
+    rows.iter().map(|row| Ok(row.try_get(0_usize)?)).collect()
 }
 
 async fn identity(app: &Application, id: &str) -> laravel::Result<(Option<i64>, Option<String>, Option<String>)> {
@@ -279,7 +289,7 @@ async fn identity_contract(app: &Application) -> laravel::Result<()> {
     let guest = app.post("/remember").json(json!({ "name": "Abigail" })).await.text();
     let changed = app.post("/auth/password").with_cookies_from(&login).await;
     let changed_id = changed.text();
-    let ids: Vec<String> = rows(app).await?.into_iter().map(|(id, _)| id).collect();
+    let ids: Vec<String> = rows(app).await?;
     assert!(
         !ids.contains(&other_device),
         "changing the password destroys the user's other sessions"
@@ -296,7 +306,7 @@ async fn identity_contract(app: &Application) -> laravel::Result<()> {
 
     let other_device = app.post("/auth/login").await.text();
     let reset_id = app.post("/auth/reset").await.text();
-    let ids: Vec<String> = rows(app).await?.into_iter().map(|(id, _)| id).collect();
+    let ids: Vec<String> = rows(app).await?;
     assert!(
         !ids.contains(&other_device),
         "resetting the password from a guest's session destroys the user's sessions"
@@ -349,7 +359,7 @@ async fn session_contract(app: &Application) -> laravel::Result<()> {
     let login = app.post("/login").with_cookies_from(&third).await;
     let login_id = login.text();
     assert_ne!(login_id, id);
-    let ids = rows(app).await?.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    let ids = rows(app).await?;
     assert!(
         ids.contains(&login_id) && !ids.contains(&third.text()),
         "regenerating destroys the old ID's session"
@@ -367,7 +377,7 @@ async fn session_contract(app: &Application) -> laravel::Result<()> {
         new_id
     });
     assert_ne!(new_id, login_id);
-    let ids = rows(app).await?.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    let ids = rows(app).await?;
     assert!(
         ids.contains(&new_id) && !ids.contains(&login_id),
         "a request in flight during logout doesn't store the invalidated session again"
@@ -444,7 +454,7 @@ async fn recent_writes_send_only_the_same_sessions_reads_to_the_writer(
     for (connection, title) in [(writer, "Writer title"), (ConnectionConfig::new(replica), "Old title")] {
         let connection = database.connect(connection)?;
         connection
-            .query(db::AssertSqlSafe(create_table(&connection)))
+            .query(db::AssertSqlSafe(create_table(&connection, LastActivity::Timestamp)))
             .statement()
             .await?;
         connection
@@ -522,6 +532,62 @@ async fn rows_hold_the_session_json_and_its_last_activity() -> laravel::Result<(
 }
 
 #[tokio::test]
+async fn sqlite_keeps_the_last_activity_as_unix_seconds_when_configured() -> laravel::Result<()> {
+    let directory = TempDir::new("session-sqlite-unix-seconds");
+    let app = application_storing(sqlite(&directory), NEVER, LastActivity::UnixSeconds).await?;
+
+    session_contract(&app).await?;
+    unix_seconds_contract(&app).await
+}
+
+/// Writes, reads, and expires sessions in a table whose `last_activity` is an integer.
+async fn unix_seconds_contract(app: &Application) -> laravel::Result<()> {
+    app.travel_to("2026-10-12T12:00:00Z".parse::<laravel::time::Timestamp>()?);
+    let first = app.post("/remember").json(json!({ "name": "Taylor" })).await;
+    let id = first.text();
+
+    let connection = sessions(app).await?;
+    let placeholder = match connection.driver() {
+        db::Driver::Postgres => "$1",
+        _ => "?",
+    };
+    let last_activity = || async {
+        connection
+            .query(db::AssertSqlSafe(format!(
+                "SELECT last_activity FROM {TABLE} WHERE id = {placeholder}"
+            )))
+            .bind(id.as_str())
+            .scalar::<i64>()
+            .await
+    };
+    assert_eq!(last_activity().await?, Some(1_791_806_400));
+
+    app.travel(Duration::from_secs(120 * 60));
+    app.get("/show")
+        .with_cookies_from(&first)
+        .await
+        .assert_json(json!({ "id": id, "name": "Taylor" }));
+    assert_eq!(last_activity().await?, Some(1_791_806_400 + 120 * 60));
+
+    let cookie = &app.config().session.cookie;
+    let stale = first.cookie(cookie).expect("a session cookie");
+    app.travel(Duration::from_secs(120 * 60 + 1));
+    app.get("/show")
+        .cookie(cookie, &stale)
+        .await
+        .assert_json_path("name", json!(null))
+        .assert_json_path_where("id", |fresh: String| fresh != id);
+
+    app.scope(async || Lottery::always_win()).await;
+    app.post("/remember").json(json!({ "name": "New" })).await;
+    assert!(
+        !rows(app).await?.contains(&id),
+        "garbage collection compares seconds too"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn garbage_collection_deletes_only_expired_sessions() -> laravel::Result<()> {
     let directory = TempDir::new("session-sqlite-gc");
     let app = application(sqlite(&directory), ALWAYS).await?;
@@ -536,10 +602,7 @@ async fn garbage_collection_deletes_only_expired_sessions() -> laravel::Result<(
 
     let mut expected = vec![kept, new];
     expected.sort();
-    assert_eq!(
-        rows(&app).await?.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
-        expected
-    );
+    assert_eq!(rows(&app).await?, expected);
     Ok(())
 }
 
@@ -554,10 +617,7 @@ async fn garbage_collection_follows_the_applications_lottery() -> laravel::Resul
     app.travel(Duration::from_secs(3 * 60 * 60));
     let new = app.post("/remember").json(json!({ "name": "New" })).await.text();
 
-    assert_eq!(
-        rows(&app).await?.into_iter().map(|(id, _)| id).collect::<Vec<_>>(),
-        [new]
-    );
+    assert_eq!(rows(&app).await?, [new]);
     Ok(())
 }
 
@@ -636,4 +696,26 @@ async fn mysql_keeps_sessions_in_the_table() -> laravel::Result<()> {
     let app = application(ConnectionConfig::new(url), NEVER).await?;
 
     session_contract(&app).await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_keeps_the_last_activity_as_unix_seconds_when_configured() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
+    let app = application_storing(ConnectionConfig::new(url), NEVER, LastActivity::UnixSeconds).await?;
+
+    session_contract(&app).await?;
+    unix_seconds_contract(&app).await
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_keeps_the_last_activity_as_unix_seconds_when_configured() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let app = application_storing(ConnectionConfig::new(url), NEVER, LastActivity::UnixSeconds).await?;
+
+    session_contract(&app).await?;
+    unix_seconds_contract(&app).await
 }

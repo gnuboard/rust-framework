@@ -4,7 +4,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 
 use super::{Identity, SessionStore, Write};
-use crate::config::session::{Driver, Session as SessionConfig};
+use crate::config::session::{Driver, LastActivity, Session as SessionConfig};
 use crate::container::Registrar;
 use crate::db::identifier::is_identifier_path;
 use crate::db::{self, Builder, DatabaseManager, Value, col, values};
@@ -15,6 +15,7 @@ struct DatabaseStore {
     database: Arc<DatabaseManager>,
     connection: Option<String>,
     table: String,
+    last_activity: LastActivity,
 }
 
 /// Adds the `database` session driver, the way a package adds a driver of its own.
@@ -29,6 +30,7 @@ impl ServiceProvider for DatabaseSessionServiceProvider {
                 database: app.resolve::<DatabaseManager>().await?,
                 connection: config.connection.clone(),
                 table: config.table.clone(),
+                last_activity: config.last_activity,
             })
         });
     }
@@ -55,6 +57,27 @@ impl DatabaseStore {
 
         Ok(connection.table(self.table.as_str()))
     }
+
+    /// The `last_activity` value for a session that is active now.
+    fn now(&self) -> Value<'static> {
+        self.activity(crate::clock::system_timestamp())
+    }
+
+    /// The `last_activity` value before which a session has expired.
+    fn idle_since(&self, lifetime: Duration) -> Value<'static> {
+        let since = crate::clock::system_timestamp()
+            .checked_sub(lifetime)
+            .unwrap_or(Timestamp::MIN);
+
+        self.activity(since)
+    }
+
+    fn activity(&self, at: Timestamp) -> Value<'static> {
+        match self.last_activity {
+            LastActivity::UnixSeconds => Value::BigInteger(Some(at.as_second())),
+            LastActivity::Timestamp => Value::Timestamp(Some(at)),
+        }
+    }
 }
 
 impl SessionStore for DatabaseStore {
@@ -62,7 +85,7 @@ impl SessionStore for DatabaseStore {
         // A replica may not have the previous request's write yet...
         self.sessions()?
             .select(["payload"])
-            .filter(col("id").eq(id) & col("last_activity").ge(idle_since(lifetime)))
+            .filter(col("id").eq(id) & col("last_activity").ge(self.idle_since(lifetime)))
             .use_write_connection()
             .into_query()
             .retry_on_lost_connection()
@@ -86,7 +109,7 @@ impl SessionStore for DatabaseStore {
             ip_address: identity.ip_address().map(|ip| ip.to_string()),
             user_agent: identity.user_agent(),
             payload: payload,
-            last_activity: crate::clock::system_timestamp(),
+            last_activity: self.now(),
         };
 
         // Only update a session that was read, so a request in flight during a logout can't store it again...
@@ -118,19 +141,12 @@ impl SessionStore for DatabaseStore {
 
     async fn collect_garbage(&self, lifetime: Duration) -> Result<()> {
         self.sessions()?
-            .filter(col("last_activity").lt(idle_since(lifetime)))
+            .filter(col("last_activity").lt(self.idle_since(lifetime)))
             .delete()
             .await?;
 
         Ok(())
     }
-}
-
-/// The last activity before which a session has expired.
-fn idle_since(lifetime: Duration) -> Timestamp {
-    crate::clock::system_timestamp()
-        .checked_sub(lifetime)
-        .unwrap_or(Timestamp::MIN)
 }
 
 /// Bind a user's ID as the column type it most likely has: integers for a `BIGINT`, UUIDs for a PostgreSQL `UUID`,
