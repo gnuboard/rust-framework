@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 pub use self::body::{CutOff, InContext};
 use self::locals::Locals;
 use self::once::Memos;
-pub use self::once::{once, once_for};
+pub use self::once::{flush_once, once, once_for};
 #[doc(hidden)]
 pub use self::values::Values;
 pub use self::values::{add, add_hidden, all, forget, forget_hidden, get, get_hidden, has};

@@ -57,7 +57,7 @@ pub use inventory as __inventory;
 pub use crate::clock::{now, now_or_system};
 pub use crate::config::config;
 pub use crate::container::resolve;
-pub use crate::context::{once, once_for};
+pub use crate::context::{flush_once, once, once_for};
 pub use crate::error::{Error, ErrorContext, OrAbort, Result, abort, abort_if, abort_unless, abort_with, report};
 
 /// The framework's version, which every crate of the framework shares.

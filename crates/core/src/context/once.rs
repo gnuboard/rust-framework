@@ -129,6 +129,32 @@ where
     }
 }
 
+/// Forgets every value that [`once`], [`once_for`], and [`#[laravel::once]`](macro@crate::once)
+/// remembered in the current [context](Context), as PHP Laravel's `Once::flush` does, so the next
+/// call computes each value again.
+///
+/// Call it after a change that makes the remembered values stale, such as after saving the
+/// settings that a memoized function read. Calls still waiting for a computation get its value,
+/// but the value isn't remembered.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// laravel::flush_once();
+/// # Ok(()) }
+/// ```
+///
+/// # Panics
+///
+/// Panics outside the application, as [`once`] does.
+#[track_caller]
+pub fn flush_once() {
+    let context = Context::expect_for("laravel::flush_once()", Location::caller());
+    let memos = std::mem::take(&mut *context.memos().lock());
+
+    // Drop the values after the lock, since dropping them runs application code...
+    drop(memos);
+}
+
 const fn assert_captures_nothing<F>() {
     assert!(
         size_of::<F>() == 0,
@@ -291,6 +317,29 @@ mod tests {
             .await;
 
         assert_eq!((first, second), (1, 2));
+    }
+
+    #[tokio::test]
+    async fn flushing_forgets_every_value() {
+        static RUNS: AtomicUsize = AtomicUsize::new(0);
+
+        async fn counted() -> usize {
+            once(|| async { RUNS.fetch_add(1, Ordering::SeqCst) }).await
+        }
+
+        let runs = context()
+            .scope(async {
+                let first = (
+                    counted().await,
+                    counted().await,
+                    once_for(1, |id| async move { id }).await,
+                );
+                flush_once();
+                (first, counted().await)
+            })
+            .await;
+
+        assert_eq!(runs, ((0, 0, 1), 1));
     }
 
     #[tokio::test]
