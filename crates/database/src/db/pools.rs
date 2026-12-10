@@ -817,6 +817,7 @@ fn shuffled_targets<'a>(
             .map(|host| match host {
                 EndpointHost::Address(address) => (Cow::Borrowed(source), Some(address.as_str())),
                 EndpointHost::Url(url) => (Cow::Owned(Source::Url(url.clone())), None),
+                EndpointHost::Source(other) => (Cow::Borrowed(&**other), None),
             })
             .collect(),
         _ => vec![(Cow::Borrowed(source), None)],

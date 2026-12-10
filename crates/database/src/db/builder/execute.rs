@@ -1297,7 +1297,7 @@ fn map_columns(expr: &mut Expr, map: &impl Fn(&mut ColumnRef)) {
     match &mut expr.0 {
         ExprKind::Column(column) => map(column),
         ExprKind::Json(path) => map(&mut path.column),
-        ExprKind::Binary(left, _, right) | ExprKind::CosineDistance(left, right) => {
+        ExprKind::Binary(left, _, right) | ExprKind::CosineDistance(left, right) | ExprKind::IfNull(left, right) => {
             map_columns(left, map);
             map_columns(right, map);
         }

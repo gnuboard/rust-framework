@@ -66,14 +66,16 @@ impl MySqlConn {
             broken: false,
         };
 
-        wrapper.execute_simple("SET time_zone = '+00:00'").await?;
-        if !options.charset.eq_ignore_ascii_case("utf8mb4") && !options.charset.is_empty() {
-            let safe_charset = options.charset.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if safe_charset {
-                wrapper
-                    .execute_simple(&format!("SET NAMES {}", options.charset))
-                    .await?;
+        let version = wrapper.conn.server_version();
+        let session = match session_settings(options, version) {
+            Ok(session) => session,
+            Err(error) => {
+                wrapper.close().await;
+                return Err(error);
             }
+        };
+        for statement in session {
+            wrapper.execute_simple(&statement).await?;
         }
 
         Ok(wrapper)
@@ -346,6 +348,50 @@ async fn connect_with_timeout(opts: OptsBuilder, deadline: tokio::time::Instant)
 
 fn non_zero_insert_id(id: Option<u64>) -> Option<LastInsertId> {
     id.filter(|&n| n != 0).map(LastInsertId::Unsigned)
+}
+
+/// The statements that set up a session as `options` ask, on a server of `version`: its time zone,
+/// character set and collation, and SQL mode.
+fn session_settings(options: &MySqlOptions, version: (u16, u16, u16)) -> Result<Vec<String>, DatabaseError> {
+    let name = |what: &str, value: &str| {
+        if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            Ok(())
+        } else {
+            Err(DatabaseError::Protocol(format!(
+                "a MySQL {what} must contain only letters, digits, and `_`, not `{value}`"
+            )))
+        }
+    };
+    let mut statements = Vec::new();
+    if let Some(zone) = &options.time_zone {
+        if zone.is_empty() || !zone.chars().all(|c| c.is_ascii_alphanumeric() || "_+-:/".contains(c)) {
+            return Err(DatabaseError::Protocol(format!(
+                "a MySQL time zone must be an offset such as `+09:00` or a name such as `Asia/Seoul`, not `{zone}`"
+            )));
+        }
+        statements.push(format!("SET time_zone = '{zone}'"));
+    }
+    match &options.collation {
+        Some(collation) => {
+            name("character set", &options.charset)?;
+            name("collation", collation)?;
+            statements.push(format!("SET NAMES {} COLLATE {collation}", options.charset));
+        }
+        // The handshake asks for `utf8mb4`, so only another character set needs `SET NAMES`...
+        None if !options.charset.eq_ignore_ascii_case("utf8mb4") && name("character set", &options.charset).is_ok() => {
+            statements.push(format!("SET NAMES {}", options.charset));
+        }
+        None => {}
+    }
+    if let Some(mode) = &options.sql_mode {
+        let modes = mode.modes(version);
+        for mode in modes.split(',').filter(|mode| !mode.is_empty()) {
+            name("SQL mode", mode)?;
+        }
+        statements.push(format!("SET SESSION sql_mode = '{modes}'"));
+    }
+
+    Ok(statements)
 }
 
 fn build_opts(options: &MySqlOptions, ssl: Option<SslOpts>) -> OptsBuilder {

@@ -136,7 +136,14 @@ impl PgConn {
             conn_error,
             task: Some(task),
         };
-        conn.execute_simple("SET TIME ZONE 'UTC'").await?;
+        if let Some(zone) = &options.time_zone {
+            if zone.is_empty() || !zone.chars().all(|c| c.is_ascii_alphanumeric() || "_+-:/".contains(c)) {
+                return Err(DatabaseError::Protocol(format!(
+                    "a PostgreSQL time zone must be a name such as `Asia/Seoul` or an offset, not `{zone}`"
+                )));
+            }
+            conn.execute_simple(&format!("SET TIME ZONE '{zone}'")).await?;
+        }
 
         Ok(conn)
     }

@@ -32,8 +32,9 @@ use std::panic::Location;
 
 use futures_util::future::BoxFuture;
 
-use self::compile::Step;
+use self::compile::{Backslashes, Step};
 use crate::Result;
+use crate::config::database::ConnectionConfig;
 use crate::db::identifier::TableName;
 use crate::db::{AssertSqlSafe, Connection, Driver, Query, Transaction};
 use crate::error::ErrorInternals as _;
@@ -134,7 +135,7 @@ impl<'a> Schema<'a> {
     /// ```
     #[track_caller]
     pub fn create(self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Change<'a> {
-        let mut blueprint = Blueprint::new(self.on.table(&table.into()), self.on.time_precision());
+        let mut blueprint = Blueprint::new(self.on.table(&table.into()), self.on.config());
         define(&mut blueprint);
         self.change(Operation::Create(blueprint.with_column_constraints()))
     }
@@ -168,7 +169,7 @@ impl<'a> Schema<'a> {
     /// ```
     #[track_caller]
     pub fn alter(self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Change<'a> {
-        let mut blueprint = Blueprint::new(self.on.table(&table.into()), self.on.time_precision());
+        let mut blueprint = Blueprint::new(self.on.table(&table.into()), self.on.config());
         define(&mut blueprint);
         self.change(Operation::Alter(blueprint.with_column_constraints()))
     }
@@ -356,10 +357,17 @@ impl Change<'_> {
     /// Returns an error when the change can't compile for the database, such as a vector column on
     /// SQLite. On SQLite, also returns an error when the change rebuilds the table, renames an
     /// index, or drops a column, because those changes read the table's current definition when
-    /// they run.
+    /// they run. On MySQL and MariaDB, also returns an error when a comment or an enumeration value
+    /// contains a backslash, which the session's `NO_BACKSLASH_ESCAPES` mode decides how to write;
+    /// awaiting the change reads the mode first.
     pub fn to_sql(&self) -> Result<Vec<String>> {
-        let steps = compile::plan(self.on.driver(), self.on.prefix(), &self.operation)
-            .map_err(|error| error.at(self.location))?;
+        let steps = compile::plan(
+            self.on.driver(),
+            self.on.config(),
+            &self.operation,
+            Backslashes::Unknown,
+        )
+        .map_err(|error| error.at(self.location))?;
         steps
             .into_iter()
             .map(|step| match step {
@@ -384,7 +392,19 @@ impl<'a> IntoFuture for Change<'a> {
             location,
         } = self;
         Box::pin(async move {
-            let steps = compile::plan(on.driver(), on.prefix(), &operation).map_err(|error| error.at(location))?;
+            let mut on = on;
+            let backslashes = if compile::quotes_backslash(on.driver(), on.config(), &operation) {
+                let mode = on
+                    .query("select @@session.sql_mode".into())
+                    .at(location)
+                    .scalar::<String>()
+                    .await?;
+                Backslashes::of_sql_mode(mode.as_deref().unwrap_or_default())
+            } else {
+                Backslashes::Unknown
+            };
+            let steps =
+                compile::plan(on.driver(), on.config(), &operation, backslashes).map_err(|error| error.at(location))?;
             match on {
                 On::Connection(connection) if connection.driver() == Driver::Sqlite => {
                     transaction(connection, async |tx| sqlite_steps(tx, location, steps).await)
@@ -542,19 +562,17 @@ impl On<'_> {
         }
     }
 
-    fn time_precision(&self) -> u8 {
+    /// The connection's configuration, whose prefix and schema options the change follows.
+    fn config(&self) -> &ConnectionConfig {
         match self {
-            Self::Connection(connection) => connection.configuration().time_precision,
-            Self::Transaction(tx) => tx.time_precision(),
+            Self::Connection(connection) => connection.configuration(),
+            Self::Transaction(tx) => tx.config(),
         }
     }
 
     /// The connection's table prefix.
     fn prefix(&self) -> &str {
-        match self {
-            Self::Connection(connection) => connection.table_prefix(),
-            Self::Transaction(tx) => tx.prefix(),
-        }
+        &self.config().prefix
     }
 
     /// The table that the application names `table`, as the database names it: with the
@@ -575,8 +593,7 @@ impl On<'_> {
 /// A transaction, erased so [`Schema`] needs one lifetime.
 trait Statements {
     fn driver(&self) -> Driver;
-    fn time_precision(&self) -> u8;
-    fn prefix(&self) -> &str;
+    fn config(&self) -> &ConnectionConfig;
     fn query(&mut self, sql: String) -> Query<'_>;
 }
 
@@ -585,12 +602,8 @@ impl Statements for Transaction<'_> {
         Self::driver(self)
     }
 
-    fn time_precision(&self) -> u8 {
-        Self::time_precision(self)
-    }
-
-    fn prefix(&self) -> &str {
-        self.table_prefix()
+    fn config(&self) -> &ConnectionConfig {
+        Self::config(self)
     }
 
     fn query(&mut self, sql: String) -> Query<'_> {

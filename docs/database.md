@@ -165,7 +165,7 @@ database.add_connection(
 );
 ```
 
-With the prefix `blog_`, `db::table("posts")` and a `Post` model read the `blog_posts` table, the [schema builder](schema.md) creates it, and [migrations](migrations.md) are recorded in `blog_migrations`. The names that the schema builder gives indexes and foreign keys start with the prefixed table name, such as `blog_posts_user_id_foreign`, so they stay unique across the applications. Your code keeps naming tables and qualifying columns without the prefix, as in `col("posts.id")`. A prefix may contain letters, digits, and `_`.
+With the prefix `blog_`, `db::table("posts")` and a `Post` model read the `blog_posts` table, the [schema builder](schema.md) creates it, and [migrations](migrations.md) are recorded in `blog_migrations`. The names that the schema builder gives indexes and foreign keys start with the prefixed table name, such as `blog_posts_user_id_foreign`, so they stay unique across the applications. Your code keeps naming tables and qualifying columns without the prefix, as in `col("posts.id")`. A prefix may contain letters, digits, and `_`. A `DB_PREFIX` with other characters stops the application at startup, with the other invalid variables, and a prefix set in code with them fails the connection's first query.
 
 [Raw SQL](#raw-queries) is sent as you write it, so name its tables as the database does. `Connection::table_prefix` returns the connection's prefix:
 
@@ -205,6 +205,23 @@ fn database(env: &Env) -> Database {
 ```
 
 When replacing the default connection in code, set fields such as `max_connections` or `time_precision` on the `ConnectionConfig` if you need values other than the defaults.
+
+Each MySQL and MariaDB session runs in UTC, and each PostgreSQL session in `UTC`, unless you choose otherwise. `MySqlOptions` also sets each session's collation and SQL mode, as Laravel's `collation`, `strict`, and `modes` connection settings do. The URL parameters `collation`, `strict`, `sql_mode`, and `time_zone` set the same, and an empty `time_zone=` keeps the server's time zone:
+
+```rust
+use laravel::config::database::{ConnectionConfig, MySqlOptions};
+
+let options = MySqlOptions::new()
+    .host("10.0.0.5")
+    .database("legacy")
+    .collation("utf8mb4_unicode_ci")
+    .strict(true)
+    .server_time_zone();
+
+database.add_connection("legacy", ConnectionConfig::mysql(options));
+```
+
+`strict(true)` sets Laravel's strict modes, `strict(false)` sets `NO_ENGINE_SUBSTITUTION` alone, and `modes([...])` sets the modes you list. Without them, sessions keep the server's SQL mode. `server_time_zone()`, on `MySqlOptions` and `PostgresOptions`, keeps the server's time zone instead of UTC, as a Laravel connection without a `timezone` setting does. Laravel still writes and reads times in UTC, so in such a session MySQL converts the values of `timestamp` columns between the session's time zone and UTC, while `datetime` columns keep the values as written. To set another zone, call `time_zone("+09:00")`.
 
 PostgreSQL keeps its default `plan_cache_mode` (`auto`), which uses custom plans for the first five runs of a prepared statement and switches to a generic plan when PostgreSQL estimates it is as cheap. That default is right for most applications. If a query on a heavily skewed column, a partial index, or a `LIKE` prefix degrades after repeated executions, you may force custom plans per connection with `initialize("SET plan_cache_mode = 'force_custom_plan'")`. When connecting through a transaction-mode pooler such as PgBouncer, add `statement_cache_capacity=0` to the connection URL (or call `.statement_cache_capacity(0)` on `PostgresOptions`) so Laravel uses unnamed statements.
 
@@ -1040,7 +1057,24 @@ database.add_connection(
 );
 ```
 
-`Endpoint::hosts` keeps the connection's credentials, database, and options, and changes only the host. To connect with other credentials, use `Endpoint::new(url)` instead. To read a list in the same format as `DB_READ_HOSTS` from a variable of your own, use `env.get::<Endpoint>("REPORTING_READ_HOSTS")`.
+`Endpoint::hosts` keeps the connection's credentials, database, and options, and changes only the host. To connect with other credentials, use `Endpoint::new(url)` instead, or `Endpoint::sources` with typed options, such as a reader with its own database, username, and password, as Laravel's `read` settings allow:
+
+```rust
+use laravel::config::database::{ConnectionConfig, Endpoint, MySqlOptions};
+
+let reader = MySqlOptions::new()
+    .host("replica")
+    .database("app_replica")
+    .username("reader")
+    .password(env.string("DB_READ_PASSWORD"));
+
+database.add_connection(
+    "mysql",
+    ConnectionConfig::mysql(MySqlOptions::new().host("primary").database("app"))
+        .read(Endpoint::sources([ConnectionConfig::mysql(reader).source])),
+);
+```
+ To read a list in the same format as `DB_READ_HOSTS` from a variable of your own, use `env.get::<Endpoint>("REPORTING_READ_HOSTS")`.
 
 When you configure the default connection in code and call `apply_env`, each of these variables that's set replaces the setting it names, and the connection keeps the settings whose variables aren't set.
 

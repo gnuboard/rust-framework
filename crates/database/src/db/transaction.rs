@@ -203,14 +203,9 @@ impl<'c> Transaction<'c> {
         self.connection.driver()
     }
 
-    /// The fractional digits of seconds that the transaction's connection keeps of times.
-    pub(crate) fn time_precision(&self) -> u8 {
-        self.connection.entry.config.time_precision
-    }
-
-    /// The prefix that every table name gets on the transaction's connection.
-    pub(crate) fn table_prefix(&self) -> &str {
-        &self.connection.entry.config.prefix
+    /// The configuration of the transaction's connection.
+    pub(crate) fn config(&self) -> &crate::config::database::ConnectionConfig {
+        &self.connection.entry.config
     }
 
     /// Return the nesting level: 1 for a root transaction, and 2 or more for a savepoint.

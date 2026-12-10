@@ -95,6 +95,25 @@ fn the_environment_sets_the_default_connections_prefix() {
 }
 
 #[test]
+fn an_invalid_prefix_in_the_environment_stops_the_application() {
+    let env = Env::from_iter([("DATABASE_URL", "sqlite::memory:"), ("DB_PREFIX", "blog-")]);
+    let database = Database::from_env(&env);
+
+    assert_eq!(
+        database.connections[&database.default].prefix, "",
+        "the value isn't applied"
+    );
+    assert_eq!(
+        env.validate().unwrap_err().to_string(),
+        "the environment is invalid:\n  - `DB_PREFIX` is set to `blog-`, which is invalid: a prefix may contain only letters, digits, and `_`"
+    );
+
+    let env = Env::from_iter([("DB_PREFIX", "blog.")]);
+    let _ = Database::from_env(&env);
+    assert!(env.validate().is_err(), "even without a default connection");
+}
+
+#[test]
 fn each_connection_has_its_own_prefix() {
     let blog = connect("sqlite::memory:", "blog_");
     let shop = connect("sqlite::memory:", "shop_");

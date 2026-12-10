@@ -279,6 +279,8 @@ pub(crate) fn parse_postgres_url(raw: &str) -> Result<PostgresOptions> {
             "sslkey" => options.ssl_client_key = Some(value.into_owned().into()),
             "application_name" => options.application_name = Some(value.into_owned()),
             "options" => options.options = Some(value.into_owned()),
+            // An empty value keeps the server's time zone...
+            "time_zone" | "time-zone" => options.time_zone = Some(value.into_owned()).filter(|zone| !zone.is_empty()),
             "statement_cache_capacity" | "statement-cache-capacity" => {
                 options.statement_cache_capacity = value
                     .parse()
@@ -312,6 +314,20 @@ pub(crate) fn parse_mysql_url(raw: &str) -> Result<MySqlOptions> {
             "ssl-cert" | "sslcert" => options.ssl_client_cert = Some(value.into_owned().into()),
             "ssl-key" | "sslkey" => options.ssl_client_key = Some(value.into_owned().into()),
             "charset" => options.charset = value.into_owned(),
+            "collation" => options.collation = Some(value.into_owned()),
+            "strict" => {
+                let strict = match value.to_ascii_lowercase().as_str() {
+                    "1" | "true" | "on" | "yes" => true,
+                    "0" | "false" | "off" | "no" => false,
+                    _ => return Err(crate::error::fail(format!("unknown value {value:?} for `strict`"))),
+                };
+                options = options.strict(strict);
+            }
+            // An empty value keeps the server's time zone...
+            "time_zone" | "time-zone" => options.time_zone = Some(value.into_owned()).filter(|zone| !zone.is_empty()),
+            "sql_mode" | "sql-mode" => {
+                options = options.modes(value.split(',').map(str::trim).filter(|mode| !mode.is_empty()));
+            }
             "statement_cache_capacity" | "statement-cache-capacity" => {
                 options.statement_cache_capacity = value
                     .parse()

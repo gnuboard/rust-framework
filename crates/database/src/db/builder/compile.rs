@@ -726,6 +726,16 @@ impl Compiler<'_> {
                 }
                 Driver::MySql | Driver::Sqlite => return Err(vectors_unsupported()),
             },
+            ExprKind::IfNull(expr, fallback) => {
+                self.sql.push_str(match self.driver {
+                    Driver::Postgres => "coalesce(",
+                    Driver::MySql | Driver::MariaDb | Driver::Sqlite => "ifnull(",
+                });
+                self.expr(expr)?;
+                self.sql.push_str(", ");
+                self.expr(fallback)?;
+                self.sql.push(')');
+            }
             ExprKind::Random => self.sql.push_str(match self.driver {
                 Driver::Postgres | Driver::Sqlite => "random()",
                 Driver::MySql | Driver::MariaDb => "rand()",

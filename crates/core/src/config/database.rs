@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use jiff::ZonedDateTimeArithmetic;
 
-use super::Env;
+use super::{Env, EnvInternals as _};
 use crate::db::{SqlSafeStr, SqlStr};
 use crate::time::ExactDuration;
 
@@ -79,7 +79,7 @@ impl Database {
     /// | Variable | Setting |
     /// | --- | --- |
     /// | `DATABASE_URL` | The URL, in `source` |
-    /// | `DB_PREFIX` | `prefix` |
+    /// | `DB_PREFIX` | `prefix`. A value with other characters than letters, digits, and `_` stops the application at startup |
     /// | `DB_MAX_CONNECTIONS` | `max_connections` |
     /// | `DB_TIME_PRECISION` | `time_precision` |
     /// | `DB_READ_HOSTS` | `read`, as a comma-separated list of hosts such as `replica-1:5432,replica-2:5432`. An entry that contains `://`, such as `postgres://reader:secret@replica-3/app`, is a URL used as written. Other entries keep `DATABASE_URL`'s credentials, database, and options |
@@ -124,7 +124,16 @@ impl Database {
             }
         }
         // Read every variable first, so an invalid value is reported even without a default connection...
-        let prefix = env.get::<String>("DB_PREFIX");
+        let prefix = env.get::<String>("DB_PREFIX").filter(|prefix| {
+            let valid = prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !valid {
+                env.record_problem(
+                    "DB_PREFIX",
+                    format!("`DB_PREFIX` is set to `{prefix}`, which is invalid: a prefix may contain only letters, digits, and `_`"),
+                );
+            }
+            valid
+        });
         let max_connections = env.get("DB_MAX_CONNECTIONS");
         let time_precision = env.get("DB_TIME_PRECISION");
         let read = env.get("DB_READ_HOSTS");
@@ -230,6 +239,9 @@ pub struct ConnectionConfig {
     /// read that runs concurrently with a write may still use a reader, so await the write first.
     /// Defaults to `true`.
     pub sticky: bool,
+    /// How the [schema builder](crate::db::schema) writes this connection's tables, such as the
+    /// length of a `string` column that doesn't set one. Set it with [`schema`](Self::schema).
+    pub schema: SchemaOptions,
 }
 
 impl ConnectionConfig {
@@ -323,6 +335,7 @@ impl ConnectionConfig {
             write: None,
             read: None,
             sticky: true,
+            schema: SchemaOptions::new(),
         }
     }
 
@@ -470,6 +483,153 @@ impl ConnectionConfig {
 
         self
     }
+
+    /// Sets how the schema builder writes this connection's tables.
+    ///
+    /// ```
+    /// use laravel::config::database::{ConnectionConfig, SchemaOptions};
+    ///
+    /// let connection = ConnectionConfig::new("mysql://app@10.0.0.5/legacy").schema(
+    ///     SchemaOptions::new()
+    ///         .string_length(191)
+    ///         .charset("utf8mb4")
+    ///         .collation("utf8mb4_unicode_ci"),
+    /// );
+    ///
+    /// assert_eq!(connection.schema.string_length, 191);
+    /// ```
+    #[must_use]
+    pub fn schema(mut self, schema: SchemaOptions) -> Self {
+        self.schema = schema;
+
+        self
+    }
+}
+
+/// How the schema builder writes a connection's tables. Set it with
+/// [`ConnectionConfig::schema`].
+///
+/// The defaults keep the builder's own lengths and each database's own defaults, so set only the
+/// options that an existing schema, such as one that a Laravel PHP application made, needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SchemaOptions {
+    /// The length of `string` and `char` columns that don't set one, as Laravel's
+    /// `Schema::defaultStringLength` sets it. Defaults to 255.
+    pub string_length: u32,
+    /// The default character set of the tables that `create` makes on MySQL and MariaDB, unless
+    /// a table sets its own. Defaults to `None`, which keeps the database's default. Other
+    /// databases ignore it.
+    pub charset: Option<String>,
+    /// The default collation of the tables that `create` makes on MySQL and MariaDB, unless a
+    /// table sets its own. Defaults to `None`, which keeps the database's default. Other databases
+    /// ignore it.
+    pub collation: Option<String>,
+    /// The storage engine of the tables that `create` makes on MySQL and MariaDB, unless a table
+    /// sets its own. Defaults to `None`, which keeps the database's default. Other databases ignore
+    /// it.
+    pub engine: Option<String>,
+    /// The MySQL and MariaDB column type of `timestamp` columns, including those of `timestamps`
+    /// and `soft_deletes`. Defaults to [`TimestampType::DateTime`].
+    pub timestamp_type: TimestampType,
+    /// Whether `create` adds a new table's foreign keys with `alter table` after it creates the
+    /// table, in the order of the blueprint's indexes and foreign keys, as Laravel's PHP schema
+    /// builder does on MySQL, MariaDB, and PostgreSQL. Defaults to `false`, which defines them in
+    /// `create table`. SQLite can't add foreign keys to a table, so it always defines them there.
+    ///
+    /// On MySQL and MariaDB, the order decides which index a foreign key uses: a foreign key added
+    /// after an index that starts with its columns uses that index, and one added before creates
+    /// an index of its own, named after the foreign key.
+    pub foreign_keys_after_create: bool,
+}
+
+/// The MySQL and MariaDB column type of the schema builder's `timestamp` columns. Other databases
+/// ignore it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TimestampType {
+    /// `datetime`, which holds the years 1000 to 9999 and keeps values as written. Laravel writes
+    /// times in UTC, so the column holds UTC times.
+    #[default]
+    DateTime,
+    /// `timestamp`, as Laravel's PHP schema builder makes it, for tables that must match a schema
+    /// it made. It holds 1970 to 2038, and the database converts values between the session's time
+    /// zone and UTC.
+    Timestamp,
+}
+
+impl Default for SchemaOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SchemaOptions {
+    /// Returns the default options: 255 characters for `string` and `char` columns, and the
+    /// database's own character set, collation, and engine.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            string_length: 255,
+            charset: None,
+            collation: None,
+            engine: None,
+            timestamp_type: TimestampType::DateTime,
+            foreign_keys_after_create: false,
+        }
+    }
+
+    /// Sets the length of `string` and `char` columns that don't set one, such as 191 for indexed
+    /// `utf8mb4` columns on old MySQL servers.
+    #[must_use]
+    pub const fn string_length(mut self, length: u32) -> Self {
+        self.string_length = length;
+        self
+    }
+
+    /// Sets the default character set of new MySQL and MariaDB tables, such as `utf8mb4`.
+    #[must_use]
+    pub fn charset(mut self, charset: impl Into<String>) -> Self {
+        self.charset = Some(charset.into());
+        self
+    }
+
+    /// Sets the default collation of new MySQL and MariaDB tables, such as `utf8mb4_unicode_ci`.
+    #[must_use]
+    pub fn collation(mut self, collation: impl Into<String>) -> Self {
+        self.collation = Some(collation.into());
+        self
+    }
+
+    /// Sets the storage engine of new MySQL and MariaDB tables, such as `InnoDB`.
+    #[must_use]
+    pub fn engine(mut self, engine: impl Into<String>) -> Self {
+        self.engine = Some(engine.into());
+        self
+    }
+
+    /// Sets the MySQL and MariaDB column type of `timestamp` columns.
+    ///
+    /// ```
+    /// use laravel::config::database::{SchemaOptions, TimestampType};
+    ///
+    /// let options = SchemaOptions::new().timestamp_type(TimestampType::Timestamp);
+    ///
+    /// assert_eq!(options.timestamp_type, TimestampType::Timestamp);
+    /// ```
+    #[must_use]
+    pub const fn timestamp_type(mut self, timestamp_type: TimestampType) -> Self {
+        self.timestamp_type = timestamp_type;
+        self
+    }
+
+    /// Sets whether `create` adds a new table's foreign keys after it creates the table, in the
+    /// blueprint's order, as Laravel's PHP schema builder does.
+    #[must_use]
+    pub const fn foreign_keys_after_create(mut self, after: bool) -> Self {
+        self.foreign_keys_after_create = after;
+        self
+    }
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -486,6 +646,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("write", &self.write)
             .field("read", &self.read)
             .field("sticky", &self.sticky)
+            .field("schema", &self.schema)
             .finish()
     }
 }
@@ -612,6 +773,10 @@ pub struct PostgresOptions {
     /// Maximum prepared statements cached per physical connection. Defaults to `100`.
     /// Set to `0` for transaction-mode poolers that don't support named prepared statements.
     pub statement_cache_capacity: usize,
+    /// The time zone that each session sets, which decides how PostgreSQL shows and reads
+    /// `timestamp with time zone` values as text. Defaults to `UTC`. `None` keeps the server's
+    /// time zone.
+    pub time_zone: Option<String>,
 }
 
 #[cfg(feature = "database-postgres")]
@@ -640,6 +805,7 @@ impl PostgresOptions {
             application_name: None,
             options: None,
             statement_cache_capacity: 100,
+            time_zone: Some("UTC".into()),
         }
     }
 
@@ -720,6 +886,20 @@ impl PostgresOptions {
         self.statement_cache_capacity = capacity;
         self
     }
+
+    /// Sets the time zone that each session sets, such as `Asia/Seoul`. The default is `UTC`.
+    #[must_use]
+    pub fn time_zone(mut self, zone: impl Into<String>) -> Self {
+        self.time_zone = Some(zone.into());
+        self
+    }
+
+    /// Keeps the server's time zone in each session, instead of setting `UTC`.
+    #[must_use]
+    pub fn server_time_zone(mut self) -> Self {
+        self.time_zone = None;
+        self
+    }
 }
 
 #[cfg(feature = "database-postgres")]
@@ -734,6 +914,7 @@ impl fmt::Debug for PostgresOptions {
             .field("database", &self.database)
             .field("ssl_mode", &self.ssl_mode)
             .field("statement_cache_capacity", &self.statement_cache_capacity)
+            .field("time_zone", &self.time_zone)
             .finish_non_exhaustive()
     }
 }
@@ -767,8 +948,52 @@ pub struct MySqlOptions {
     pub ssl_client_key: Option<PathBuf>,
     /// Connection character set. Defaults to `"utf8mb4"`.
     pub charset: String,
+    /// The connection's collation, such as `utf8mb4_unicode_ci`, which each session sets with
+    /// `SET NAMES`. Defaults to `None`, which keeps the character set's default collation.
+    pub collation: Option<String>,
+    /// The SQL mode that each session sets. Defaults to `None`, which keeps the server's.
+    pub sql_mode: Option<SqlMode>,
+    /// The time zone that each session sets, which decides how MySQL converts `timestamp`
+    /// columns. Defaults to `+00:00`. `None` keeps the server's time zone.
+    pub time_zone: Option<String>,
     /// Maximum prepared statements cached per physical connection. Defaults to `100`.
     pub statement_cache_capacity: usize,
+}
+
+/// The SQL mode that a MySQL or MariaDB session sets, as Laravel's `strict` and `modes`
+/// connection settings choose it.
+#[cfg(feature = "database-mysql")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SqlMode {
+    /// Laravel's `strict => true`: `ONLY_FULL_GROUP_BY`, `STRICT_TRANS_TABLES`,
+    /// `NO_ZERO_IN_DATE`, `NO_ZERO_DATE`, `ERROR_FOR_DIVISION_BY_ZERO`, and
+    /// `NO_ENGINE_SUBSTITUTION`, with `NO_AUTO_CREATE_USER` on servers before MySQL 8.0.11.
+    Strict,
+    /// Laravel's `strict => false`: `NO_ENGINE_SUBSTITUTION` alone.
+    NotStrict,
+    /// These modes, as Laravel's `modes` setting lists them.
+    Modes(Vec<String>),
+}
+
+#[cfg(feature = "database-mysql")]
+impl SqlMode {
+    /// The modes as `sql_mode` takes them, on a server of `version`.
+    #[must_use]
+    pub fn modes(&self, version: (u16, u16, u16)) -> String {
+        match self {
+            Self::Strict if version >= (8, 0, 11) => {
+                "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,\
+                                                      ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
+                    .into()
+            }
+            Self::Strict => "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,\
+                             ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION"
+                .into(),
+            Self::NotStrict => "NO_ENGINE_SUBSTITUTION".into(),
+            Self::Modes(modes) => modes.join(","),
+        }
+    }
 }
 
 #[cfg(feature = "database-mysql")]
@@ -795,6 +1020,9 @@ impl MySqlOptions {
             ssl_client_cert: None,
             ssl_client_key: None,
             charset: "utf8mb4".into(),
+            collation: None,
+            sql_mode: None,
+            time_zone: Some("+00:00".into()),
             statement_cache_capacity: 100,
         }
     }
@@ -865,6 +1093,59 @@ impl MySqlOptions {
         self
     }
 
+    /// Sets the connection's collation, such as `utf8mb4_unicode_ci`, as Laravel's `collation`
+    /// connection setting does.
+    #[must_use]
+    pub fn collation(mut self, collation: impl Into<String>) -> Self {
+        self.collation = Some(collation.into());
+        self
+    }
+
+    /// Sets each session's SQL mode to Laravel's strict modes, or to `NO_ENGINE_SUBSTITUTION`
+    /// alone, as Laravel's `strict` connection setting does.
+    ///
+    /// ```
+    /// # #[cfg(feature = "database-mysql")] {
+    /// use laravel::config::database::{MySqlOptions, SqlMode};
+    ///
+    /// let options = MySqlOptions::new().strict(true);
+    ///
+    /// assert_eq!(options.sql_mode, Some(SqlMode::Strict));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn strict(mut self, strict: bool) -> Self {
+        self.sql_mode = Some(if strict { SqlMode::Strict } else { SqlMode::NotStrict });
+        self
+    }
+
+    /// Sets each session's SQL mode to these modes, as Laravel's `modes` connection setting does.
+    #[must_use]
+    pub fn modes(mut self, modes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.sql_mode = Some(SqlMode::Modes(modes.into_iter().map(Into::into).collect()));
+        self
+    }
+
+    /// Sets the time zone that each session sets, such as `+09:00` or, with the server's time zone
+    /// tables loaded, `Asia/Seoul`. The default is `+00:00`.
+    #[must_use]
+    pub fn time_zone(mut self, zone: impl Into<String>) -> Self {
+        self.time_zone = Some(zone.into());
+        self
+    }
+
+    /// Keeps the server's time zone in each session, as a Laravel connection without a `timezone`
+    /// setting does, instead of setting `+00:00`.
+    ///
+    /// Laravel writes and reads times in UTC. In a session whose time zone isn't UTC, MySQL converts
+    /// the values of `timestamp` columns between that time zone and UTC, while `datetime` columns
+    /// keep the values as written.
+    #[must_use]
+    pub fn server_time_zone(mut self) -> Self {
+        self.time_zone = None;
+        self
+    }
+
     #[must_use]
     pub const fn statement_cache_capacity(mut self, capacity: usize) -> Self {
         self.statement_cache_capacity = capacity;
@@ -884,6 +1165,9 @@ impl fmt::Debug for MySqlOptions {
             .field("database", &self.database)
             .field("ssl_mode", &self.ssl_mode)
             .field("charset", &self.charset)
+            .field("collation", &self.collation)
+            .field("sql_mode", &self.sql_mode)
+            .field("time_zone", &self.time_zone)
             .field("statement_cache_capacity", &self.statement_cache_capacity)
             .finish_non_exhaustive()
     }
@@ -1140,6 +1424,28 @@ impl Endpoint {
         }
     }
 
+    /// Returns an endpoint that connects with typed options instead of the source, such as a reader
+    /// with its own database, credentials, or TLS settings. Each source is one host.
+    ///
+    /// ```
+    /// # #[cfg(feature = "database-mysql")] {
+    /// use laravel::config::database::{ConnectionConfig, Endpoint, MySqlOptions};
+    ///
+    /// let writer = MySqlOptions::new().host("primary").database("app").username("writer");
+    /// let reader = MySqlOptions::new().host("replica").database("app_replica").username("reader");
+    ///
+    /// let connection = ConnectionConfig::mysql(writer).read(Endpoint::sources([ConnectionConfig::mysql(reader).source]));
+    /// # }
+    /// ```
+    pub fn sources(sources: impl IntoIterator<Item = Source>) -> Self {
+        Self {
+            hosts: sources
+                .into_iter()
+                .map(|source| Host::Source(Box::new(source)))
+                .collect(),
+        }
+    }
+
     /// Returns an endpoint that connects to other PostgreSQL or MySQL hosts, such as `replica-1`
     /// or `10.0.0.6:5432`, and keeps the source's credentials, database, and options.
     pub fn hosts(addresses: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -1188,6 +1494,9 @@ pub enum Host {
     Address(String),
     /// A URL to connect to instead of the source, such as a URL with different credentials.
     Url(String),
+    /// Typed options to connect with instead of the source, such as options with another
+    /// database, other credentials, or other TLS settings. They must use the source's driver.
+    Source(Box<Source>),
 }
 
 impl fmt::Debug for Host {
@@ -1195,6 +1504,7 @@ impl fmt::Debug for Host {
         match self {
             Self::Address(address) => f.debug_tuple("Address").field(address).finish(),
             Self::Url(_) => f.write_str("Url([redacted])"),
+            Self::Source(source) => f.debug_tuple("Source").field(source).finish(),
         }
     }
 }

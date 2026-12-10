@@ -122,6 +122,24 @@ You may configure these table options inside `create`. MySQL and MariaDB honor a
 | `table.collation("utf8mb4_unicode_ci")` | Sets the MySQL and MariaDB default collation |
 | `table.comment("Blog posts")` | Adds a comment on PostgreSQL, MySQL, and MariaDB. It works in `alter` too |
 
+To give every table that a connection creates the same character set, collation, or engine, set them once on the connection with `SchemaOptions` in `src/config/database.rs`, as Laravel's `charset`, `collation`, and `engine` connection settings do. A table's own `charset`, `collation`, or `engine` still comes first. `SchemaOptions::string_length` sets the length of `string` and `char` columns that don't set one, as Laravel's `Schema::defaultStringLength` does:
+
+```rust
+use laravel::config::database::{ConnectionConfig, SchemaOptions};
+
+database.add_connection(
+    "legacy",
+    ConnectionConfig::new("mysql://app@10.0.0.5/legacy").schema(
+        SchemaOptions::new()
+            .string_length(191)
+            .charset("utf8mb4")
+            .collation("utf8mb4_unicode_ci"),
+    ),
+);
+```
+
+Laravel's PHP schema builder makes `timestamp` columns MySQL and MariaDB `timestamp` columns, which hold the years 1970 to 2038 and convert values through the session's time zone. To make the same columns, such as for tables that must match a schema a PHP application made, set `.timestamp_type(TimestampType::Timestamp)` on `SchemaOptions`. `date_time` columns stay `datetime`.
+
 <a name="columns"></a>
 ## Columns
 
@@ -138,14 +156,14 @@ The schema builder provides methods for adding every common column type to your 
 | `float`, `double` | A floating-point number |
 | `decimal(name, total, places)` | An exact decimal with `total` digits, `places` of them after the decimal point |
 | `boolean` | A boolean |
-| `char`, `string` | Text of up to 255 characters. Set another length with `.length(n)` |
+| `char`, `string` | Text of up to 255 characters, or the connection's [`string_length`](#table-options). Set another length with `.length(n)` |
 | `tiny_text`, `text`, `medium_text`, `long_text` | Longer text. Only MySQL and MariaDB distinguish the sizes |
 | `enumeration(name, ["draft", "published"])` | Text restricted to the listed allowed values |
 | `set(name, values)` | A MySQL and MariaDB `set` |
 | `json`, `jsonb` | A JSON document. Only PostgreSQL distinguishes `jsonb` |
 | `date`, `time`, `time_tz` | A calendar date or a time of day. Only PostgreSQL stores the time zone of `time_tz` |
 | `date_time` | A wall-clock date and time without a time zone, such as an appointment at 9:00 wherever it takes place |
-| `timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite |
+| `timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite, unless the connection's [`timestamp_type`](#table-options) asks for MySQL and MariaDB `timestamp` columns |
 | `timestamps()` | Nullable `created_at` and `updated_at` timestamps |
 | `soft_deletes()` | A nullable `deleted_at` timestamp |
 | `year` | A year |
@@ -212,6 +230,8 @@ tx.schema()
 | `.instant()`, `.lock(Lock::None)` | On MySQL and MariaDB, alters [large tables](#changing-large-tables) without copying rows or blocking writes |
 | `.primary()`, `.unique()`, `.index()`, `.full_text()`, `.spatial_index()` | Adds an [index](#indexes) on the column |
 
+MySQL and MariaDB accept comments and enumeration values only as quoted strings, where a backslash means what the session's `NO_BACKSLASH_ESCAPES` SQL mode says. When such text contains a backslash, as in `.comment(r"For example, App\Models\Post")`, awaiting the change first reads the session's SQL mode and escapes the backslash to match, so the database stores the text as written. `to_sql()` can't read the mode, so it returns an error for such a change.
+
 To place several new columns after a given column on MySQL and MariaDB, add them inside `table.after(column, |table| { .. })`, where each column is placed immediately after the previous column:
 
 ```rust
@@ -260,6 +280,14 @@ tx.schema()
         table.integer("total").stored_as(col("price") * col("quantity"));
     })
     .await?;
+```
+
+A generated column may compute any expression of the query builder, such as `if_null`, which replaces NULL with a fallback. A unique index on the column below treats rows without a `region` as one group, which a unique index on `region` itself would not:
+
+```rust
+table.string("region").nullable();
+table.string("region_key").virtual_as(col("region").if_null(""));
+table.unique(["user_id", "region_key"]);
 ```
 
 `stored_as` computes and persists the value whenever a row is inserted or updated. `virtual_as` computes the value on read and requires PostgreSQL 18 or later when used on PostgreSQL.
@@ -347,6 +375,13 @@ To choose a specific index algorithm, such as `gin` for a PostgreSQL `jsonb` col
 table.index("attributes").algorithm("gin");
 ```
 
+On MySQL and MariaDB, an index key may hold at most 3072 bytes, which four `utf8mb4` columns of 255 characters exceed. Chain `.length(column, n)` to index only the first `n` characters of a column, as a prefix index. Other databases index the whole column. To order a column from its largest value in the index, chain `.descending(column)`:
+
+```rust
+table.unique(["site", "path"]).length("path", 191);
+table.index(["user_id", "created_at"]).descending("created_at");
+```
+
 On PostgreSQL, full-text indexes use the `english` text search configuration by default. To use a different configuration, chain `.language("simple")` on the index and pass the same language to [`db::search`](queries.md#full-text-search) so queries can use the index.
 
 <a name="renaming-and-dropping-indexes"></a>
@@ -404,6 +439,8 @@ table.drop_foreign("posts_user_id_foreign");
 table.drop_foreign(["user_id"]);
 table.drop_constrained_foreign_id("author_id");
 ```
+
+`create` defines a new table's foreign keys in its `create table` statement. Laravel's PHP schema builder instead adds them with `alter table` after it creates the table, in the order of the blueprint's indexes and foreign keys. On MySQL and MariaDB, that order decides which index each foreign key uses: a foreign key added after an index that starts with its columns uses that index, while one added before creates an index of its own named after the foreign key. To match tables that a PHP application made, set `.foreign_keys_after_create(true)` on the connection's [`SchemaOptions`](#table-options). SQLite can't add foreign keys to an existing table, so it keeps them in `create table`.
 
 <a name="turning-foreign-key-checks-off"></a>
 ### Turning foreign key checks off
@@ -524,4 +561,15 @@ if tx.schema().has_column("users", "email").await? {
 | `tables()`, `views()`, `types()` | The database's tables, views, and PostgreSQL types |
 | `columns(table)`, `indexes(table)`, `foreign_keys(table)` | The table's columns, indexes, and foreign keys |
 
-Column type names and default expressions are returned in each database engine's native format, so they vary across PostgreSQL, MySQL, MariaDB, and SQLite.
+Column type names and default expressions are returned in each database engine's native format, so they vary across PostgreSQL, MySQL, MariaDB, and SQLite. Each index that `indexes(table)` returns also has a `type_name`, the index's type in lowercase as the database reports it, such as `btree` or `fulltext` on MySQL and MariaDB and `btree` or `gin` on PostgreSQL. SQLite reports none, so the list of a table's full-text indexes needs no database-specific query:
+
+```rust
+let full_text: Vec<String> = tx
+    .schema()
+    .indexes("posts")
+    .await?
+    .into_iter()
+    .filter(|index| index.type_name.as_deref() == Some("fulltext"))
+    .map(|index| index.name)
+    .collect();
+```

@@ -1,6 +1,7 @@
 //! The definition of a new table, or the changes to an existing one, which the closure that
 //! [`Schema::create`] and [`Schema::alter`] take builds on a [`Blueprint`].
 
+use crate::config::database::ConnectionConfig;
 use crate::db::identifier::TableName;
 #[cfg(doc)]
 use crate::db::schema::Schema;
@@ -37,6 +38,8 @@ pub struct Blueprint {
     pub(crate) options: TableOptions,
     /// The connection's time precision, which time columns keep unless they set their own.
     time_precision: u8,
+    /// The connection's length of `string` and `char` columns that don't set one.
+    string_length: u32,
 }
 
 /// Options that apply to the table itself.
@@ -65,13 +68,14 @@ pub(crate) enum Command {
 }
 
 impl Blueprint {
-    pub(crate) fn new(table: TableName, time_precision: u8) -> Self {
+    pub(crate) fn new(table: TableName, config: &ConnectionConfig) -> Self {
         Self {
             table,
             columns: Vec::new(),
             commands: Vec::new(),
             options: TableOptions::default(),
-            time_precision,
+            time_precision: config.time_precision,
+            string_length: config.schema.string_length,
         }
     }
 
@@ -186,16 +190,18 @@ impl Blueprint {
         self.column(name, Type::Boolean)
     }
 
-    /// Add a fixed-length text column of 255 characters. Set another length with
-    /// [`ColumnDefinition::length`].
+    /// Add a fixed-length text column of 255 characters, or of the connection's
+    /// [`string_length`](crate::config::database::SchemaOptions::string_length). Set another length
+    /// with [`ColumnDefinition::length`].
     pub fn char(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
-        self.column(name, Type::Char(255))
+        self.column(name, Type::Char(self.string_length))
     }
 
-    /// Add a text column of up to 255 characters, as `varchar(255)`. Set another length with
-    /// [`ColumnDefinition::length`].
+    /// Add a text column of up to 255 characters, as `varchar(255)`, or of the connection's
+    /// [`string_length`](crate::config::database::SchemaOptions::string_length). Set another length
+    /// with [`ColumnDefinition::length`].
     pub fn string(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
-        self.column(name, Type::String(255))
+        self.column(name, Type::String(self.string_length))
     }
 
     /// Add a text column that holds up to 255 bytes on MySQL and MariaDB, and that is `text` on
@@ -294,7 +300,10 @@ impl Blueprint {
     ///
     /// It is `timestamp without time zone` on PostgreSQL, and `datetime` on MySQL and MariaDB, whose
     /// `timestamp` type ends in 2038 and converts values through the session's time zone, and on
-    /// SQLite. Laravel writes times to them in UTC and reads them back in UTC.
+    /// SQLite. Laravel writes times to them in UTC and reads them back in UTC. A connection whose
+    /// [`timestamp_type`](crate::config::database::SchemaOptions::timestamp_type) is
+    /// [`Timestamp`](crate::config::database::TimestampType::Timestamp) makes MySQL and MariaDB
+    /// `timestamp` columns instead.
     pub fn timestamp(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,
@@ -918,6 +927,9 @@ impl ColumnDefinition {
     }
 
     /// Set a comment on the column, on PostgreSQL, MySQL, and MariaDB.
+    ///
+    /// On MySQL and MariaDB, a comment with a backslash is written for the session's
+    /// `NO_BACKSLASH_ESCAPES` mode, which awaiting the change reads.
     pub fn comment(&mut self, comment: impl Into<String>) -> &mut Self {
         self.comment = Some(comment.into());
         self
@@ -1186,6 +1198,10 @@ pub struct IndexDefinition {
     pub(crate) algorithm: Option<String>,
     pub(crate) online: bool,
     pub(crate) lock: Option<Lock>,
+    /// The columns that the index covers only the first characters or bytes of, with that length.
+    pub(crate) lengths: Vec<(String, u32)>,
+    /// The columns that the index orders from the largest value.
+    pub(crate) descending: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1222,6 +1238,8 @@ impl IndexDefinition {
             algorithm: None,
             online: false,
             lock: None,
+            lengths: Vec::new(),
+            descending: Vec::new(),
         }
     }
 
@@ -1290,6 +1308,53 @@ impl IndexDefinition {
     pub const fn lock(&mut self, lock: Lock) -> &mut Self {
         self.lock = Some(lock);
         self
+    }
+
+    /// On MySQL and MariaDB, index only the first `length` characters of `column`, or its first
+    /// bytes on a binary column, as a prefix index. A long text column needs one to fit the
+    /// database's limit on the size of an index key. Other databases index the whole column.
+    ///
+    /// The length applies to an [`index`](Blueprint::index) or a [`unique`](Blueprint::unique)
+    /// index, and `column` must be one of its columns. A unique prefix index compares only the
+    /// prefixes, so two values that share one are duplicates.
+    ///
+    /// ```no_run
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
+    /// tx.schema().create("pages", |table| {
+    ///     table.string("site").length(100);
+    ///     table.string("path").length(2000);
+    ///     table.unique(["site", "path"]).length("path", 191);
+    /// }).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn length(&mut self, column: impl Into<String>, length: u32) -> &mut Self {
+        self.lengths.push((column.into(), length));
+        self
+    }
+
+    /// Order `column` from its largest value in the index, for queries that order by it the same
+    /// way. PostgreSQL, SQLite, MySQL 8, and MariaDB 10.8 or later keep the order, and older MySQL
+    /// and MariaDB servers ignore it.
+    ///
+    /// The order applies to an [`index`](Blueprint::index) or a [`unique`](Blueprint::unique)
+    /// index, and `column` must be one of its columns. PostgreSQL's unique constraints can't order
+    /// their columns, so use an `index` there.
+    ///
+    /// ```no_run
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
+    /// tx.schema().alter("posts", |table| {
+    ///     table.index(["user_id", "created_at"]).descending("created_at");
+    /// }).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn descending(&mut self, column: impl Into<String>) -> &mut Self {
+        self.descending.push(column.into());
+        self
+    }
+
+    /// Whether the index gives any column a length or an order.
+    pub(crate) const fn has_column_options(&self) -> bool {
+        !self.lengths.is_empty() || !self.descending.is_empty()
     }
 }
 

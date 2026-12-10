@@ -260,6 +260,12 @@ let team_id: Option<i64> = Some(2);
 db::table("users").filter(col("team_id").is_distinct_from(team_id));
 ```
 
+To use another value where a column is `NULL`, call `if_null`, which compiles to `ifnull` on MySQL, MariaDB, and SQLite and to `coalesce` on PostgreSQL:
+
+```rust
+db::table("users").select((col("nickname").if_null(col("name")).alias("shown_name"),));
+```
+
 For database-specific or custom operators that don't have a dedicated method, such as PostgreSQL's regex operator (`~*`), pass a [`db::raw!`](#raw-expressions) condition to `filter`:
 
 ```rust

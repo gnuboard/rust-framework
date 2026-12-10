@@ -1,4 +1,4 @@
-use laravel::config::database::{ConnectionConfig, Database};
+use laravel::config::database::{ConnectionConfig, Database, SchemaOptions, TimestampType};
 use laravel::db::schema::{Blueprint, Change, Lock, ReferentialAction, TypeKind};
 use laravel::db::{self, Connection, DatabaseManager, Driver, col, values};
 
@@ -139,6 +139,528 @@ fn mysql_options_apply_to_created_tables() {
 
     assert_eq!(change(mysql()), expected("(_utf8mb4 X'6e6f6e65')"));
     assert_eq!(change(mariadb()), expected("'none'"));
+}
+
+/// A connection to `url` whose schema builder follows `options`.
+#[cfg(any(feature = "database-mysql", feature = "database-postgres"))]
+fn with_schema(url: &str, options: SchemaOptions) -> Connection {
+    DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new(url).schema(options))
+        .unwrap()
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn the_connections_string_length_applies_to_strings_and_chars_without_one() {
+    let tags = |table: &mut Blueprint| {
+        table.string("name");
+        table.char("code");
+        table.string("slug").length(255);
+        table.remember_token();
+        table.morphs("taggable");
+    };
+
+    assert_eq!(
+        sql(
+            &with_schema("mysql://localhost/laravel", SchemaOptions::new().string_length(191))
+                .schema()
+                .create("tags", tags)
+        )[0],
+        "create table `tags` (`name` varchar(191) not null, `code` char(191) not null, `slug` varchar(255) not null, `remember_token` varchar(100) null, `taggable_type` varchar(191) not null, `taggable_id` bigint unsigned not null)"
+    );
+    assert_eq!(
+        sql(
+            &with_schema("postgres://localhost/laravel", SchemaOptions::new().string_length(100))
+                .schema()
+                .alter("tags", |table| {
+                    table.string("label");
+                })
+        ),
+        [r#"alter table "tags" add column "label" varchar(100) not null"#]
+    );
+    assert!(
+        sql(&mysql().schema().create("tags", tags))[0]
+            .starts_with("create table `tags` (`name` varchar(255) not null, `code` char(255)"),
+        "the default length stays 255"
+    );
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn the_connections_table_options_apply_to_created_mysql_tables() {
+    let options = SchemaOptions::new()
+        .charset("utf8mb4")
+        .collation("utf8mb4_unicode_ci")
+        .engine("InnoDB");
+    let flights = |table: &mut Blueprint| {
+        table.id();
+    };
+    let expected = "create table `flights` (`id` bigint unsigned not null auto_increment primary key) default character set utf8mb4 collate utf8mb4_unicode_ci engine = InnoDB";
+
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .create("flights", flights)),
+        [expected]
+    );
+    assert_eq!(
+        sql(&with_schema("mariadb://localhost/laravel", options.clone())
+            .schema()
+            .create("flights", flights)),
+        [expected]
+    );
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .create("flights", |table| {
+                table.id();
+                table.charset("latin1");
+                table.collation("latin1_swedish_ci");
+            })),
+        [
+            "create table `flights` (`id` bigint unsigned not null auto_increment primary key) default character set latin1 collate latin1_swedish_ci engine = InnoDB"
+        ],
+        "a table's own options come first"
+    );
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .alter("flights", |table| {
+                table.string("name");
+            })),
+        ["alter table `flights` add `name` varchar(255) not null"],
+        "only `create` takes them"
+    );
+    assert_eq!(
+        sql(&with_schema("postgres://localhost/laravel", options)
+            .schema()
+            .create("flights", flights)),
+        [r#"create table "flights" ("id" bigserial not null primary key)"#],
+        "other databases ignore them"
+    );
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn the_connections_timestamp_type_makes_mysql_timestamp_columns() {
+    let options = SchemaOptions::new().timestamp_type(TimestampType::Timestamp);
+    let events = |table: &mut Blueprint| {
+        table.timestamp("starts_at").precision(0).use_current();
+        table.date_time("local_at");
+        table.timestamps().precision(0);
+        table.soft_deletes();
+    };
+    let expected = "create table `events` (`starts_at` timestamp not null default current_timestamp, `local_at` datetime(6) not null, `created_at` timestamp null, `updated_at` timestamp null, `deleted_at` timestamp(6) null)";
+
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .create("events", events)),
+        [expected]
+    );
+    assert_eq!(
+        sql(&with_schema("mariadb://localhost/laravel", options.clone())
+            .schema()
+            .create("events", events)),
+        [expected]
+    );
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .alter("events", |table| {
+                table.timestamp("ends_at").nullable().precision(3).change();
+            })),
+        ["alter table `events` modify `ends_at` timestamp(3) null"]
+    );
+    assert!(
+        sql(&mysql().schema().create("events", events))[0].contains("`created_at` datetime null"),
+        "the default stays datetime"
+    );
+    assert!(
+        sql(&with_schema("postgres://localhost/laravel", options)
+            .schema()
+            .create("events", events))[0]
+            .contains(r#""created_at" timestamp(0) without time zone null"#),
+        "other databases ignore it"
+    );
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn timestamp_columns_store_and_read_times_on_mysql() -> laravel::Result<()> {
+    use laravel::time::Timestamp;
+
+    let url = crate::support::mysql_or_mariadb_url().await?;
+    let db = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new(url).schema(SchemaOptions::new().timestamp_type(TimestampType::Timestamp)))?;
+    db.schema().drop_if_exists("sb_timestamps").await?;
+    db.schema()
+        .create("sb_timestamps", |table| {
+            table.id();
+            table.timestamp("seen_at").nullable();
+            table.timestamps();
+        })
+        .await?;
+
+    let columns = db.schema().columns("sb_timestamps").await?;
+    assert_eq!(columns[1].type_name, "timestamp(6)");
+    let seen: Timestamp = "2026-12-10T05:06:07.123456Z".parse().expect("a valid time");
+    db.query("insert into sb_timestamps (seen_at) values (?)")
+        .bind(seen)
+        .statement()
+        .await?;
+    let read: Option<Timestamp> = db.query("select seen_at from sb_timestamps").scalar().await?;
+    assert_eq!(read, Some(seen));
+
+    db.schema().drop("sb_timestamps").await
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn generated_columns_compute_if_null_per_driver() {
+    let extensions = |table: &mut Blueprint| {
+        table.string("target").nullable();
+        table.string("target_key").virtual_as(col("target").if_null(""));
+    };
+
+    assert_eq!(
+        sql(&mysql().schema().create("extensions", extensions)),
+        [
+            "create table `extensions` (`target` varchar(255) null, `target_key` varchar(255) generated always as (ifnull(`target`, _utf8mb4 X'')) virtual)"
+        ]
+    );
+    assert_eq!(
+        sql(&mariadb().schema().create("extensions", extensions)),
+        [
+            "create table `extensions` (`target` varchar(255) null, `target_key` varchar(255) generated always as (ifnull(`target`, '')) virtual)"
+        ]
+    );
+    assert_eq!(
+        sql(&postgres().schema().create("extensions", extensions)),
+        [
+            r#"create table "extensions" ("target" varchar(255) null, "target_key" varchar(255) generated always as (coalesce("target", E'')) virtual)"#
+        ]
+    );
+    assert_eq!(
+        sql(&sqlite().schema().create("extensions", extensions)),
+        [
+            "create table `extensions` (`target` varchar null, `target_key` varchar generated always as (ifnull(`target`, '')) virtual)"
+        ]
+    );
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn if_null_generated_columns_run_on_mysql() -> laravel::Result<()> {
+    let db = connect(&crate::support::mysql_or_mariadb_url().await?);
+    db.schema().drop_if_exists("sb_if_null").await?;
+    db.schema()
+        .create("sb_if_null", |table| {
+            table.string("target").nullable();
+            table.string("target_key").virtual_as(col("target").if_null(""));
+            table.unique("target_key");
+        })
+        .await?;
+
+    db.table("sb_if_null")
+        .insert(values! { target: None::<String> })
+        .await?;
+    let duplicate = db.table("sb_if_null").insert(values! { target: "" }).await;
+    assert!(duplicate.is_err(), "NULL and '' share a key");
+    let keys: Vec<String> = db.table("sb_if_null").pluck("target_key").await?;
+    assert_eq!(keys, [""]);
+
+    db.schema().drop("sb_if_null").await
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn index_columns_take_lengths_and_orders_per_driver() {
+    let fragments = |table: &mut Blueprint| {
+        table
+            .unique(["template_id", "source", "fragment"])
+            .name("uk_fragment")
+            .length("source", 128)
+            .length("fragment", 191);
+        table.index(["template_id", "created_at"]).descending("created_at");
+    };
+
+    assert_eq!(
+        sql(&mysql().schema().alter("fragments", fragments)),
+        [
+            "alter table `fragments` add unique `uk_fragment`(`template_id`, `source`(128), `fragment`(191))",
+            "alter table `fragments` add index `fragments_template_id_created_at_index`(`template_id`, `created_at` desc)",
+        ]
+    );
+    assert_eq!(
+        sql(&sqlite().schema().alter("fragments", fragments)),
+        [
+            "create unique index `uk_fragment` on `fragments` (`template_id`, `source`, `fragment`)",
+            "create index `fragments_template_id_created_at_index` on `fragments` (`template_id`, `created_at` desc)",
+        ]
+    );
+    assert_eq!(
+        sql(&postgres().schema().alter("fragments", |table| {
+            table.unique(["template_id", "source"]).length("source", 128);
+            table.index(["template_id", "created_at"]).descending("created_at");
+        })),
+        [
+            r#"alter table "fragments" add constraint "fragments_template_id_source_unique" unique ("template_id", "source")"#,
+            r#"create index "fragments_template_id_created_at_index" on "fragments" ("template_id", "created_at" desc)"#,
+        ]
+    );
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn index_column_options_fail_where_they_dont_apply() {
+    assert_eq!(
+        error(&mysql().schema().alter("posts", |table| {
+            table.index("title").length("body", 10);
+        })),
+        "`length` and `descending` name columns of their index, and `posts_title_index` has no column `body`"
+    );
+    assert_eq!(
+        error(&mysql().schema().alter("posts", |table| {
+            table.full_text("body").length("body", 10);
+        })),
+        "`length` and `descending` apply to `index` and `unique`, not to `posts_body_fulltext`"
+    );
+    assert_eq!(
+        error(&mysql().schema().create("posts", |table| {
+            table.string("slug");
+            table.primary("slug").length("slug", 10);
+        })),
+        "`length` and `descending` apply to `index` and `unique`, not to a primary key"
+    );
+    assert_eq!(
+        error(&postgres().schema().alter("posts", |table| {
+            table.unique("slug").descending("slug");
+        })),
+        "PostgreSQL unique constraints can't order their columns, as `descending` asks of `posts_slug_unique`; use `index`"
+    );
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn index_column_lengths_and_orders_run_on_mysql() -> laravel::Result<()> {
+    let db = connect(&crate::support::mysql_or_mariadb_url().await?);
+    db.schema().drop_if_exists("sb_fragments").await?;
+    db.schema()
+        .create("sb_fragments", |table| {
+            table.id();
+            table.big_integer("template_id");
+            table.string("source").length(255);
+            table.string("fragment").length(255).nullable();
+            table.string("target").length(255);
+            table.timestamp("created_at");
+            // Without lengths, four `varchar(255)` columns of `utf8mb4` exceed InnoDB's 3072-byte key...
+            table
+                .unique(["template_id", "source", "fragment", "target"])
+                .name("uk_fragment")
+                .length("source", 128)
+                .length("fragment", 191)
+                .length("target", 128);
+            table.index(["template_id", "created_at"]).descending("created_at");
+        })
+        .await?;
+
+    let indexes = db.schema().indexes("sb_fragments").await?;
+    let unique = indexes
+        .iter()
+        .find(|index| index.name == "uk_fragment")
+        .expect("the unique index");
+    assert_eq!(unique.columns, ["template_id", "source", "fragment", "target"]);
+    assert!(unique.unique);
+    let lengths: Vec<(String, Option<i64>)> = db
+        .query(
+            "select column_name, sub_part from information_schema.statistics where table_schema = database() \
+             and table_name = ? and index_name = ? order by seq_in_index",
+        )
+        .bind("sb_fragments")
+        .bind("uk_fragment")
+        .select_as()
+        .await?;
+    assert_eq!(
+        lengths,
+        [
+            ("template_id".to_owned(), None),
+            ("source".to_owned(), Some(128)),
+            ("fragment".to_owned(), Some(191)),
+            ("target".to_owned(), Some(128)),
+        ]
+    );
+    let order: Vec<(String, String)> = db
+        .query(
+            "select column_name, collation from information_schema.statistics where table_schema = database() \
+             and table_name = ? and index_name = ? order by seq_in_index",
+        )
+        .bind("sb_fragments")
+        .bind("sb_fragments_template_id_created_at_index")
+        .select_as()
+        .await?;
+    assert_eq!(
+        order,
+        [
+            ("template_id".to_owned(), "A".to_owned()),
+            ("created_at".to_owned(), "D".to_owned())
+        ]
+    );
+
+    db.schema().drop("sb_fragments").await
+}
+
+#[tokio::test]
+async fn sqlite_reports_no_index_type() -> laravel::Result<()> {
+    let db = sqlite();
+    db.schema()
+        .create("tags", |table| {
+            table.id();
+            table.string("name").unique();
+        })
+        .await?;
+
+    let indexes = db.schema().indexes("tags").await?;
+    assert_eq!(indexes.len(), 2);
+    assert!(indexes.iter().all(|index| index.type_name.is_none()));
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn index_types_and_starting_values_on_mysql() -> laravel::Result<()> {
+    let db = connect(&crate::support::mysql_or_mariadb_url().await?);
+    db.schema().drop_if_exists("sb_articles").await?;
+    db.schema()
+        .create("sb_articles", |table| {
+            table.id().starting_value(1000);
+            table.string("title");
+            table.text("body");
+            table.index("title");
+            table.full_text(["title", "body"]);
+        })
+        .await?;
+
+    let types: Vec<(String, Option<String>)> = db
+        .schema()
+        .indexes("sb_articles")
+        .await?
+        .into_iter()
+        .map(|index| (index.name, index.type_name))
+        .collect();
+    assert_eq!(
+        types,
+        [
+            ("PRIMARY".to_owned(), Some("btree".to_owned())),
+            (
+                "sb_articles_title_body_fulltext".to_owned(),
+                Some("fulltext".to_owned())
+            ),
+            ("sb_articles_title_index".to_owned(), Some("btree".to_owned())),
+        ]
+    );
+
+    let id = db
+        .table("sb_articles")
+        .insert_get_id(values! { title: "First", body: "Text" }, "id")
+        .await?;
+    assert_eq!(id, 1000, "the first key is the starting value");
+
+    db.schema().drop("sb_articles").await
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn foreign_keys_after_create_follow_the_blueprints_order() {
+    let options = SchemaOptions::new().foreign_keys_after_create(true);
+    let members = |table: &mut Blueprint| {
+        table.id();
+        table.foreign_id("team_id").references("teams").cascade_on_delete();
+        table.foreign_id("role_id");
+        table.index(["role_id", "joined_at"]);
+        table.foreign(["role_id"]).references("roles", ["id"]);
+    };
+
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .create("members", members)),
+        [
+            "create table `members` (`id` bigint unsigned not null auto_increment primary key, `team_id` bigint unsigned not null, `role_id` bigint unsigned not null)",
+            "alter table `members` add constraint `members_team_id_foreign` foreign key (`team_id`) references `teams` (`id`) on delete cascade",
+            "alter table `members` add index `members_role_id_joined_at_index`(`role_id`, `joined_at`)",
+            "alter table `members` add constraint `members_role_id_foreign` foreign key (`role_id`) references `roles` (`id`)",
+        ]
+    );
+    assert_eq!(
+        sql(&with_schema("postgres://localhost/laravel", options.clone())
+            .schema()
+            .create("members", members))[1],
+        r#"alter table "members" add constraint "members_team_id_foreign" foreign key ("team_id") references "teams" ("id") on delete cascade"#
+    );
+    let sqlite = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new("sqlite::memory:").schema(options))
+        .unwrap();
+    assert!(
+        sql(&sqlite.schema().create("members", members))[0]
+            .contains("constraint `members_role_id_foreign` foreign key"),
+        "SQLite keeps them in `create table`"
+    );
+    assert!(
+        sql(&mysql().schema().create("members", members))[0]
+            .contains("constraint `members_team_id_foreign` foreign key"),
+        "by default they stay in `create table`"
+    );
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn foreign_keys_after_create_use_earlier_indexes_on_mysql() -> laravel::Result<()> {
+    let url = crate::support::mysql_or_mariadb_url().await?;
+    let db = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new(url).schema(SchemaOptions::new().foreign_keys_after_create(true)))?;
+    let names = async |table: &str| -> laravel::Result<Vec<String>> {
+        Ok(db
+            .schema()
+            .indexes(table)
+            .await?
+            .into_iter()
+            .map(|index| index.name)
+            .collect())
+    };
+    for table in ["sb_members", "sb_roles"] {
+        db.schema().drop_if_exists(table).await?;
+    }
+    db.schema()
+        .create("sb_roles", |table| {
+            table.id();
+        })
+        .await?;
+
+    // The index comes first, so the foreign key uses it and makes no index of its own...
+    db.schema()
+        .create("sb_members", |table| {
+            table.id();
+            table.foreign_id("role_id");
+            table.timestamp("joined_at");
+            table.index(["role_id", "joined_at"]);
+            table.foreign(["role_id"]).references("sb_roles", ["id"]);
+        })
+        .await?;
+    assert_eq!(
+        names("sb_members").await?,
+        ["PRIMARY", "sb_members_role_id_joined_at_index"]
+    );
+
+    for table in ["sb_members", "sb_roles"] {
+        db.schema().drop(table).await?;
+    }
+    Ok(())
 }
 
 fn types(table: &mut Blueprint) {
@@ -709,19 +1231,70 @@ fn misused_blueprints_fail_with_the_fix() {
 
 #[cfg(feature = "database-mysql")]
 #[test]
-fn mysql_comments_and_mariadb_expressions_reject_backslashes() {
+fn backslashes_in_mysql_comments_and_mariadb_expressions_need_the_session_mode() {
     assert_eq!(
         error(&mysql().schema().create("files", |table| {
             table.string("path").comment(r"C:\files");
         })),
-        r"MySQL and MariaDB comments and enumeration values can't contain `\` or NUL, as in `C:\files`"
+        r"MySQL and MariaDB read a `\` in comments and enumeration values by the session's `NO_BACKSLASH_ESCAPES` mode, which `to_sql` can't read, as in `C:\files`; await the change instead, which reads the mode"
     );
     assert_eq!(
         error(&mariadb().schema().create("files", |table| {
             table.text("path").default(r"C:\files");
         })),
-        r"MariaDB stores checks, generated columns, and the defaults of text and JSON columns as expressions, which can't contain text with `\` or NUL, as in `C:\files`"
+        r"MySQL and MariaDB read a `\` in checks, generated columns, and the defaults of text and JSON columns, which MariaDB stores as expressions, by the session's `NO_BACKSLASH_ESCAPES` mode, which `to_sql` can't read, as in `C:\files`; await the change instead, which reads the mode"
     );
+    assert_eq!(
+        error(&mysql().schema().create("files", |table| {
+            table.string("path").comment("a\0b");
+        })),
+        r"MySQL and MariaDB comments and enumeration values can't contain NUL, as in `a\u{0}b`"
+    );
+    assert_eq!(
+        sql(&mysql().schema().create("files", |table| {
+            table.string("path").comment("Owner's path");
+        })),
+        ["create table `files` (`path` varchar(255) not null comment 'Owner''s path')"]
+    );
+}
+
+/// Comments and enumeration values with backslashes, which a session reads by its SQL mode.
+#[cfg(feature = "database-mysql")]
+async fn backslashes_contract(db: Connection) -> laravel::Result<()> {
+    db.schema().drop_if_exists("sb_backslashes").await?;
+    db.schema()
+        .create("sb_backslashes", |table| {
+            table.string("model").comment(r"For example, App\Models\Post");
+            table.enumeration("separator", [r"\", "/"]).comment(r"Ends with \");
+            table.comment(r"Paths such as C:\files and 'quoted' \n text");
+        })
+        .await?;
+
+    let columns = db.schema().columns("sb_backslashes").await?;
+    assert_eq!(columns[0].comment.as_deref(), Some(r"For example, App\Models\Post"));
+    assert_eq!(columns[1].comment.as_deref(), Some(r"Ends with \"));
+    assert_eq!(columns[1].type_name, r"enum('\\','/')");
+    let table: Option<String> = db
+        .query("select table_comment from information_schema.tables where table_schema = database() and table_name = ?")
+        .bind("sb_backslashes")
+        .scalar()
+        .await?;
+    assert_eq!(table.as_deref(), Some(r"Paths such as C:\files and 'quoted' \n text"));
+
+    db.schema().drop("sb_backslashes").await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn backslashes_follow_the_session_mode_on_mysql() -> laravel::Result<()> {
+    let url = crate::support::mysql_or_mariadb_url().await?;
+    backslashes_contract(connect(&url)).await?;
+    let literal = DatabaseManager::new(&Database::default(), "/tmp").connect(
+        ConnectionConfig::new(url)
+            .initialize("SET SESSION sql_mode = CONCAT(@@session.sql_mode, ',NO_BACKSLASH_ESCAPES')"),
+    )?;
+    backslashes_contract(literal).await
 }
 
 /// Create, change, inspect, and drop tables on a real database. The tables start with `sb_`, and
