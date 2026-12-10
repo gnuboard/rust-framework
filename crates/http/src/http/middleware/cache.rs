@@ -158,6 +158,140 @@ impl CacheHeaders {
     }
 }
 
+/// Gives every response the `Cache-Control` header that a Laravel response has, as Symfony's
+/// response headers write it.
+///
+/// A response without the header gets `no-cache, private`, or `private, must-revalidate` when it
+/// has a `Last-Modified` or `Expires` header. A response with the header gets its directives in
+/// order of name, with a duplicate directive's last value, and gets `private` added unless it has
+/// `public`, `private`, or `s-maxage`. So `no-store, max-age=0` becomes
+/// `max-age=0, no-store, private`.
+///
+/// Add it to the global middleware, so it sees every response, error responses included:
+///
+/// ```
+/// use laravel::Application;
+/// use laravel::http::middleware::NormalizeCacheControl;
+///
+/// Application::configure().with_middleware(|middleware, _| {
+///     middleware.append(NormalizeCacheControl);
+/// });
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NormalizeCacheControl;
+
+impl Middleware for NormalizeCacheControl {
+    async fn handle(&self, request: Request, next: Next) -> Result<Response> {
+        let mut response = next.run(request).await;
+        let headers = response.headers();
+        let validators = headers.contains_key(header::LAST_MODIFIED) || headers.contains_key(header::EXPIRES);
+        let directives: Vec<&str> = headers
+            .get_all(header::CACHE_CONTROL)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        let value = normalized_cache_control(&directives.join(", "), validators);
+        if let Ok(value) = HeaderValue::try_from(value) {
+            response.headers_mut().insert(header::CACHE_CONTROL, value);
+        }
+
+        Ok(response)
+    }
+}
+
+/// A `Cache-Control` value as Symfony's response headers write it.
+pub(crate) fn normalized_cache_control(header: &str, validators: bool) -> String {
+    let mut directives = std::collections::BTreeMap::new();
+    for part in split_outside_quotes(header, ',') {
+        let mut pair = split_outside_quotes(&part, '=').into_iter();
+        let Some(name) = pair
+            .next()
+            .map(|name| name.to_ascii_lowercase())
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        directives.insert(name, pair.next().map(|value| unquote(&value)));
+    }
+    if directives.is_empty() {
+        return if validators {
+            "private, must-revalidate"
+        } else {
+            "no-cache, private"
+        }
+        .to_owned();
+    }
+
+    let mut parts: Vec<String> = directives
+        .iter()
+        .map(|(name, value)| match value {
+            Some(value) => format!("{name}={}", quote(value)),
+            None => name.clone(),
+        })
+        .collect();
+    if !["public", "private", "s-maxage"]
+        .iter()
+        .any(|name| directives.contains_key(*name))
+    {
+        parts.push("private".to_owned());
+    }
+
+    parts.join(", ")
+}
+
+/// The trimmed parts of `text` between separators that aren't inside double quotes.
+fn split_outside_quotes(text: &str, separator: char) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let (mut quoted, mut escaped) = (false, false);
+    for character in text.chars() {
+        let part = parts.last_mut().expect("there's always a part");
+        if escaped {
+            escaped = false;
+        } else if character == '\\' && quoted {
+            escaped = true;
+        } else if character == '"' {
+            quoted = !quoted;
+        } else if character == separator && !quoted {
+            parts.push(String::new());
+            continue;
+        }
+        part.push(character);
+    }
+
+    parts.into_iter().map(|part| part.trim().to_owned()).collect()
+}
+
+fn unquote(value: &str) -> String {
+    let Some(inner) = value.strip_prefix('"').and_then(|value| value.strip_suffix('"')) else {
+        return value.to_owned();
+    };
+    let mut unquoted = String::with_capacity(inner.len());
+    let mut escaped = false;
+    for character in inner.chars() {
+        if character == '\\' && !escaped {
+            escaped = true;
+            continue;
+        }
+        escaped = false;
+        unquoted.push(character);
+    }
+
+    unquoted
+}
+
+/// A directive's value, quoted unless it's a token, as Symfony's `HeaderUtils::quote` does.
+fn quote(value: &str) -> String {
+    let token = !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "!#$%&'*.^_`|~-".contains(character));
+    if token {
+        return value.to_owned();
+    }
+
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 const ETAG_LIMIT: u64 = 1024 * 1024;
 
 impl Middleware for CacheHeaders {

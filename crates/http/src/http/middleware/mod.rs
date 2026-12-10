@@ -12,7 +12,7 @@ mod security;
 mod spoofing;
 mod throttle;
 
-pub use self::cache::CacheHeaders;
+pub use self::cache::{CacheHeaders, NormalizeCacheControl};
 pub use self::cors::HandleCors;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};

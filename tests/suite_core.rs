@@ -30,6 +30,7 @@ mod context;
 mod context_values;
 mod defaults;
 mod errors;
+mod errors_fallbacks;
 mod feature;
 #[cfg(feature = "database-sqlite")]
 mod feature_database;

@@ -337,6 +337,12 @@ laravel::abort!(404, "That post doesn't exist.");
 
 For example, returning `BookingConflict` (`409`) produces `"This time slot is already booked"`, even if you attached internal context. A missing model produces `ModelNotFound`'s message naming the model and key, while server failures return `"Server Error"` unless debug mode is enabled or you used `abort_with`.
 
+A request that no route matches gets `"Not Found"`, and a method that the path's routes don't take gets `"Method Not Allowed"`, with an `Allow` header that lists the methods the path takes. To send Laravel's detailed messages instead, such as `"The route posts/42 could not be found."` and `"The DELETE method is not supported for route posts. Supported methods: GET, HEAD, POST."`, call `detailed_routing_messages` in [`with_errors`](#customizing-the-error-handler):
+
+```rust
+errors.detailed_routing_messages();
+```
+
 HTML error pages display the status code and reason phrase (`"404 Not Found"` or `"503 Service Unavailable"`), whether debug mode is on or off. A `403` page displays the error's message instead so a [policy's denial](authorization.md#denying-with-a-message) can explain why access was refused. When debug mode is on, server failures render the debug page instead.
 
 To customize your error pages, create a [view](views.md) named after the status code, like `resources/views/errors/404.html`. You may also create fallback views at `errors/4xx.html` and `errors/5xx.html` for any status without a dedicated view. Each view receives `status` and `message`:
@@ -445,6 +451,19 @@ errors.render(|error: &PaymentError, request, status| {
 });
 ```
 
+To render every error that no renderer for its type answers, such as to give your API one response body, register a fallback with `render_fallback`. Its closure receives any `laravel::Error`, the request, and the error's status, including a status you gave the error's type with `status` or `#[status(..)]`. Returning `None` falls back to Laravel's default rendering:
+
+```rust
+errors.render_fallback(|error, request, status| {
+    if !request.expects_json() {
+        return None;
+    }
+    let body = json!({ "success": false, "message": error.to_string() });
+
+    Some((status, Json(body)).into_response())
+});
+```
+
 If your application uses Inertia, you may also use `render` with `TokenMismatch` to redirect users back to their form with a message when a CSRF token expires. To learn more, check out the Inertia guide's section on [expired pages](inertia.md#expired-pages).
 
 <a name="adjusting-every-error-response"></a>
@@ -484,6 +503,7 @@ Inside reporters, responders, and tests, you may inspect a `laravel::Error` with
 | `downcast_ref::<PaymentError>()` | The underlying `PaymentError`, if it is one. |
 | `chain()` | Its context messages, followed by the error and its causes. |
 | `location()` | Where it was created (for example, `src/http/handlers/orders.rs:42:31`). |
+| `stack_frames()` | The call stack where it was created, as the debug page reads it. Laravel records it only in [debug mode](#debug-mode). |
 
 The errors that Laravel creates have types of their own, so you may tell them apart the same way:
 
@@ -491,7 +511,7 @@ The errors that Laravel creates have types of their own, so you may tell them ap
 | --- | --- |
 | `laravel::errors::HttpError` | An error from `abort!`, `abort`, `abort_with`, `abort_if`, `abort_unless`, or `or_abort`. Its `message()` is the message you gave, or the status's reason. |
 | `laravel::routing::RouteNotFound` | The `404` of a request that no route matches. Its `path()` is the request's path. A `404` that a handler returns, such as a missing model or `abort!(404)`, isn't one. |
-| `laravel::routing::MethodNotAllowed` | The `405` of a request whose path has routes, but none for its method. Its `method()` and `path()` are the request's, and its `allowed()` lists the methods the path takes. |
+| `laravel::routing::MethodNotAllowed` | The `405` of a request whose path has routes, but none for its method. Its `method()` and `path()` are the request's, and its `allowed()` lists the methods the path takes, in Laravel's order (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`). The error carries the `Allow` header. |
 | `laravel::auth::Unauthenticated` | The `401` of a guest where a logged-in user is needed. |
 | `laravel::model::ModelNotFound` | The `404` of `find_or_fail`, `first_or_fail`, and [route model binding](models.md#route-model-binding). |
 | `laravel::validation::InvalidInput` | The `422` of [invalid input](#invalid-input). |

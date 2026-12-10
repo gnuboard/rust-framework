@@ -9,7 +9,7 @@ use tower::ServiceExt;
 
 use super::domain::Domain;
 use super::table::{RouteIdentity, attach_current_route};
-use crate::error::routing::method_not_allowed;
+use crate::error::routing::{method_not_allowed, sort_methods};
 use crate::http::middleware::limits::Limits;
 
 pub(super) struct HostRoutes {
@@ -119,13 +119,11 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
         {
             return Ok(response);
         }
-        let allow = allow(allowed.clone());
-        let mut response = if options {
-            StatusCode::OK.into_response()
-        } else {
-            method_not_allowed(method, &path, allowed).into_response()
-        };
-        response.headers_mut().insert(header::ALLOW, allow);
+        if !options {
+            return Ok(method_not_allowed(method, &path, allowed).into_response());
+        }
+        let mut response = StatusCode::OK.into_response();
+        response.headers_mut().insert(header::ALLOW, allow(allowed));
         return Ok(response);
     }
 
@@ -156,10 +154,10 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
     selected.fallback.clone().oneshot(request).await
 }
 
+/// The `Allow` header of an `OPTIONS` response, which Laravel's router joins without spaces.
 fn allow(mut allowed: Vec<Method>) -> HeaderValue {
-    allowed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-    allowed.dedup();
-    let allowed = allowed.iter().map(Method::as_str).collect::<Vec<_>>().join(", ");
+    sort_methods(&mut allowed);
+    let allowed = allowed.iter().map(Method::as_str).collect::<Vec<_>>().join(",");
 
     allowed.parse().expect("HTTP methods form a valid header")
 }

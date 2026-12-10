@@ -441,6 +441,16 @@ route
 > [!WARNING]
 > The `web` group sets cookies (including the session cookie) on its responses, and shared caches shouldn't keep a response that sets cookies. Use `public` only on routes outside the `web` group, like your API's.
 
+A Laravel response always has a `Cache-Control` header, which Symfony's response headers write. To give your responses the same header, add `NormalizeCacheControl` to the global middleware. A response without the header gets `no-cache, private`, or `private, must-revalidate` when it has a `Last-Modified` or `Expires` header. A response with the header gets its directives in order of name, plus `private` unless it has `public`, `private`, or `s-maxage`:
+
+```rust
+use laravel::http::middleware::NormalizeCacheControl;
+
+Application::configure().with_middleware(|middleware, _| {
+    middleware.append(NormalizeCacheControl);
+})
+```
+
 <a name="tower-layers"></a>
 ## Tower layers
 

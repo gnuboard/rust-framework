@@ -113,6 +113,8 @@ type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::h
 pub struct Errors {
     statuses: Vec<(Find, StatusCode)>,
     renderers: Vec<Renderer>,
+    fallbacks: Vec<Renderer>,
+    detailed_routing_messages: bool,
     reporters: Vec<Report>,
     ignored: Vec<Matches>,
     responders: Vec<Responder>,
@@ -125,6 +127,8 @@ impl Errors {
         let mut errors = Self {
             statuses: Vec::new(),
             renderers: Vec::new(),
+            fallbacks: Vec::new(),
+            detailed_routing_messages: false,
             reporters: Vec::new(),
             ignored: Vec::new(),
             responders: Vec::new(),
@@ -231,6 +235,60 @@ impl Errors {
         self
     }
 
+    /// Render the errors that no renderer for their type answered, with a function that receives
+    /// any error. It receives the error, the request, and the error's status, including a status
+    /// that [`status`](Self::status) or `#[status(..)]` gave the error's type. It returns a
+    /// response, or `None` to fall back to the default rendering.
+    ///
+    /// Use it for one rendering of every error, such as an API's own response body, while the
+    /// renderers for particular types still answer first. The error handler tries the fallbacks
+    /// registered later first.
+    ///
+    /// ```
+    /// # use laravel::errors::Errors;
+    /// # use laravel::http::{IntoResponse, Json};
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.render_fallback(|error, request, status| {
+    ///         if !request.expects_json() {
+    ///             return None;
+    ///         }
+    ///         let body = serde_json::json!({ "success": false, "message": error.to_string() });
+    ///
+    ///         Some((status, Json(body)).into_response())
+    ///     });
+    /// }
+    /// ```
+    pub fn render_fallback<R>(
+        &mut self,
+        render: impl Fn(&Error, &Request, StatusCode) -> Option<R> + Send + Sync + 'static,
+    ) -> &mut Self
+    where
+        R: crate::http::IntoResponse,
+    {
+        self.fallbacks.push(Arc::new(move |error, request, status| {
+            render(error, request, status).map(|response| response.into_response().into_http())
+        }));
+        self
+    }
+
+    /// Give the `404` of a request that no route matches, and the `405` of a method that the
+    /// path's routes don't take, Laravel's detailed messages in JSON responses, such as
+    /// `The route posts/42 could not be found.` and
+    /// `The DELETE method is not supported for route posts. Supported methods: GET, HEAD, POST.`
+    /// Without it, their messages are the statuses' reasons, `Not Found` and
+    /// `Method Not Allowed`. HTML error pages show the reasons either way.
+    ///
+    /// ```
+    /// # use laravel::errors::Errors;
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.detailed_routing_messages();
+    /// }
+    /// ```
+    pub fn detailed_routing_messages(&mut self) -> &mut Self {
+        self.detailed_routing_messages = true;
+        self
+    }
+
     /// Report errors of a type with the given function, such as to an error tracker, in addition to
     /// logging them. The function receives only failures, which are errors with a `5xx` status.
     /// Errors with a client status, such as a `404`, are expected outcomes, so Laravel doesn't
@@ -315,6 +373,8 @@ impl fmt::Debug for Errors {
         f.debug_struct("Errors")
             .field("statuses", &self.statuses.len())
             .field("renderers", &self.renderers.len())
+            .field("fallbacks", &self.fallbacks.len())
+            .field("detailed_routing_messages", &self.detailed_routing_messages)
             .field("reporters", &self.reporters.len())
             .field("ignored", &self.ignored.len())
             .field("responders", &self.responders.len())
@@ -364,6 +424,7 @@ impl ErrorHandler {
             .renderers
             .iter()
             .rev()
+            .chain(self.errors.fallbacks.iter().rev())
             .find_map(|render| render(&error, request, status));
         let mut response = match rendered {
             Some(mut rendered) => match rendered.extensions_mut().remove::<PendingError>() {
@@ -436,6 +497,14 @@ impl ErrorHandler {
             (false, Some(cause)) => cause.to_string(),
             (false, None) => error.without_context().to_string(),
         };
+        let message = if !is_failure
+            && self.errors.detailed_routing_messages
+            && let Some(detailed) = routing_message(error)
+        {
+            detailed
+        } else {
+            message
+        };
 
         if request.expects_json() {
             let mut body = json!({ "message": message });
@@ -476,6 +545,19 @@ impl ErrorHandler {
             |page| crate::http::IntoResponse::into_response((status, page)).into_http(),
         )
     }
+}
+
+/// The detailed message of a routing error, as Laravel's router words it.
+fn routing_message(error: &Error) -> Option<String> {
+    if let Some(missing) = error.downcast_ref::<crate::error::RouteNotFound>() {
+        return Some(missing.detailed_message());
+    }
+
+    Some(
+        error
+            .downcast_ref::<crate::error::MethodNotAllowed>()?
+            .detailed_message(),
+    )
 }
 
 /// Give the request's head the error page's metadata, whichever renderer draws the page.

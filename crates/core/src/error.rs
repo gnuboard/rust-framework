@@ -301,6 +301,40 @@ impl Error {
         self.0.location
     }
 
+    /// Returns the call stack where the error was created, innermost frame first, as the debug
+    /// page reads it. Laravel's debug JSON shows the same steps as its `trace`.
+    ///
+    /// An application records the stack only while debug mode is on, so the list is empty
+    /// otherwise, and for an error created outside an application. Resolving the frames reads the
+    /// binary's debug information, so call it only to show an error, such as in a debug response.
+    ///
+    /// ```
+    /// let error = laravel::Error::msg("the disk is full");
+    ///
+    /// assert!(error.stack_frames().is_empty(), "no application records it here");
+    /// ```
+    #[must_use]
+    pub fn stack_frames(&self) -> Vec<StackFrame> {
+        let Some(trace) = &self.0.trace else {
+            return Vec::new();
+        };
+        let mut trace = trace.as_ref().clone();
+        trace.resolve();
+
+        trace
+            .frames()
+            .iter()
+            .flat_map(backtrace::BacktraceFrame::symbols)
+            .map(|symbol| StackFrame {
+                function: symbol.name().map(|name| format!("{name:#}")),
+                file: symbol
+                    .filename()
+                    .map(|file| source_path(&file.to_string_lossy()).to_owned()),
+                line: symbol.lineno(),
+            })
+            .collect()
+    }
+
     /// Returns the backtrace captured where the wrapped error was created.
     ///
     /// It returns `None` unless the `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` environment variable
@@ -311,6 +345,19 @@ impl Error {
 
         (backtrace.status() == BacktraceStatus::Captured).then_some(backtrace)
     }
+}
+
+/// A step of the call stack where an [`Error`] was created, from [`Error::stack_frames`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StackFrame {
+    /// The function, such as `app::http::orders::store`, when the binary names it.
+    pub function: Option<String>,
+    /// The source file, when the binary's debug information names it. A dependency's file starts
+    /// at its crate's directory.
+    pub file: Option<String>,
+    /// The line in the source file.
+    pub line: Option<u32>,
 }
 
 /// What Laravel's own crates read from and configure on an [`Error`].
@@ -648,6 +695,23 @@ impl RouteNotFound {
     pub fn path(&self) -> &str {
         &self.path
     }
+
+    /// The message that Laravel's router gives this error, such as
+    /// `The route posts/42 could not be found.`, which names the path without its leading `/`.
+    /// The error handler sends it in JSON responses when `Errors::detailed_routing_messages` is
+    /// on.
+    #[must_use]
+    pub fn detailed_message(&self) -> String {
+        format!("The route {} could not be found.", request_path(&self.path))
+    }
+}
+
+/// A path as Laravel's `Request::path()` writes it: without its leading `/`, except for the root.
+fn request_path(path: &str) -> &str {
+    match path.trim_matches('/') {
+        "" => "/",
+        trimmed => trimmed,
+    }
 }
 
 /// The `405` error of a request whose path has routes, but none for its method. Match it with
@@ -675,11 +739,28 @@ impl MethodNotAllowed {
         &self.path
     }
 
-    /// The methods that the routes of the request's path take, sorted by name and without
-    /// duplicates. `HEAD` is one of them when `GET` is.
+    /// The methods that the routes of the request's path take, without duplicates, in Laravel's
+    /// order: `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, then any other method by
+    /// name. `HEAD` is one of them when `GET` is.
     #[must_use]
     pub fn allowed(&self) -> &[http::Method] {
         &self.allowed
+    }
+
+    /// The message that Laravel's router gives this error, such as
+    /// `The DELETE method is not supported for route posts. Supported methods: GET, HEAD, POST.`
+    #[must_use]
+    pub fn detailed_message(&self) -> String {
+        format!(
+            "The {} method is not supported for route {}. Supported methods: {}.",
+            self.method,
+            request_path(&self.path),
+            self.allowed
+                .iter()
+                .map(http::Method::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     }
 }
 
@@ -695,10 +776,11 @@ pub mod routing {
     }
 
     /// The error of a `method` request for `path`, which only has routes for the `allowed` methods.
+    /// It carries the `Allow` header that lists them.
     #[track_caller]
     pub fn method_not_allowed(method: http::Method, path: &str, mut allowed: Vec<http::Method>) -> Error {
-        allowed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-        allowed.dedup();
+        sort_methods(&mut allowed);
+        let allow = allowed.iter().map(http::Method::as_str).collect::<Vec<_>>().join(", ");
         Error::new(
             405,
             MethodNotAllowed {
@@ -707,6 +789,28 @@ pub mod routing {
                 allowed,
             },
         )
+        .with_header(http::header::ALLOW, allow)
+    }
+
+    /// Sorts methods in Laravel's order, `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, and
+    /// `OPTIONS`, followed by any other method by name, and removes duplicates.
+    pub fn sort_methods(methods: &mut Vec<http::Method>) {
+        const ORDER: [http::Method; 7] = [
+            http::Method::GET,
+            http::Method::HEAD,
+            http::Method::POST,
+            http::Method::PUT,
+            http::Method::PATCH,
+            http::Method::DELETE,
+            http::Method::OPTIONS,
+        ];
+        methods.sort_by(|left, right| {
+            let rank = |method: &http::Method| ORDER.iter().position(|known| known == method).unwrap_or(ORDER.len());
+            rank(left)
+                .cmp(&rank(right))
+                .then_with(|| left.as_str().cmp(right.as_str()))
+        });
+        methods.dedup();
     }
 }
 
