@@ -1,4 +1,4 @@
-use laravel::config::database::{ConnectionConfig, Database, SchemaOptions};
+use laravel::config::database::{ConnectionConfig, Database, SchemaOptions, TimestampType};
 use laravel::db::schema::{Blueprint, Change, Lock, ReferentialAction, TypeKind};
 use laravel::db::{self, Connection, DatabaseManager, Driver, col, values};
 
@@ -238,6 +238,82 @@ fn the_connections_table_options_apply_to_created_mysql_tables() {
         [r#"create table "flights" ("id" bigserial not null primary key)"#],
         "other databases ignore them"
     );
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn the_connections_timestamp_type_makes_mysql_timestamp_columns() {
+    let options = SchemaOptions::new().timestamp_type(TimestampType::Timestamp);
+    let events = |table: &mut Blueprint| {
+        table.timestamp("starts_at").precision(0).use_current();
+        table.date_time("local_at");
+        table.timestamps().precision(0);
+        table.soft_deletes();
+    };
+    let expected = "create table `events` (`starts_at` timestamp not null default current_timestamp, `local_at` datetime(6) not null, `created_at` timestamp null, `updated_at` timestamp null, `deleted_at` timestamp(6) null)";
+
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .create("events", events)),
+        [expected]
+    );
+    assert_eq!(
+        sql(&with_schema("mariadb://localhost/laravel", options.clone())
+            .schema()
+            .create("events", events)),
+        [expected]
+    );
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .alter("events", |table| {
+                table.timestamp("ends_at").nullable().precision(3).change();
+            })),
+        ["alter table `events` modify `ends_at` timestamp(3) null"]
+    );
+    assert!(
+        sql(&mysql().schema().create("events", events))[0].contains("`created_at` datetime null"),
+        "the default stays datetime"
+    );
+    assert!(
+        sql(&with_schema("postgres://localhost/laravel", options)
+            .schema()
+            .create("events", events))[0]
+            .contains(r#""created_at" timestamp(0) without time zone null"#),
+        "other databases ignore it"
+    );
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn timestamp_columns_store_and_read_times_on_mysql() -> laravel::Result<()> {
+    use laravel::time::Timestamp;
+
+    let url = crate::support::mysql_or_mariadb_url().await?;
+    let db = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new(url).schema(SchemaOptions::new().timestamp_type(TimestampType::Timestamp)))?;
+    db.schema().drop_if_exists("sb_timestamps").await?;
+    db.schema()
+        .create("sb_timestamps", |table| {
+            table.id();
+            table.timestamp("seen_at").nullable();
+            table.timestamps();
+        })
+        .await?;
+
+    let columns = db.schema().columns("sb_timestamps").await?;
+    assert_eq!(columns[1].type_name, "timestamp(6)");
+    let seen: Timestamp = "2026-12-10T05:06:07.123456Z".parse().expect("a valid time");
+    db.query("insert into sb_timestamps (seen_at) values (?)")
+        .bind(seen)
+        .statement()
+        .await?;
+    let read: Option<Timestamp> = db.query("select seen_at from sb_timestamps").scalar().await?;
+    assert_eq!(read, Some(seen));
+
+    db.schema().drop("sb_timestamps").await
 }
 
 fn types(table: &mut Blueprint) {

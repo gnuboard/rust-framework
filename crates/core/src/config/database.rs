@@ -520,6 +520,24 @@ pub struct SchemaOptions {
     /// sets its own. Defaults to `None`, which keeps the database's default. Other databases ignore
     /// it.
     pub engine: Option<String>,
+    /// The MySQL and MariaDB column type of `timestamp` columns, including those of `timestamps`
+    /// and `soft_deletes`. Defaults to [`TimestampType::DateTime`].
+    pub timestamp_type: TimestampType,
+}
+
+/// The MySQL and MariaDB column type of the schema builder's `timestamp` columns. Other databases
+/// ignore it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TimestampType {
+    /// `datetime`, which holds the years 1000 to 9999 and keeps values as written. Laravel writes
+    /// times in UTC, so the column holds UTC times.
+    #[default]
+    DateTime,
+    /// `timestamp`, as Laravel's PHP schema builder makes it, for tables that must match a schema
+    /// it made. It holds 1970 to 2038, and the database converts values between the session's time
+    /// zone and UTC.
+    Timestamp,
 }
 
 impl Default for SchemaOptions {
@@ -538,6 +556,7 @@ impl SchemaOptions {
             charset: None,
             collation: None,
             engine: None,
+            timestamp_type: TimestampType::DateTime,
         }
     }
 
@@ -567,6 +586,21 @@ impl SchemaOptions {
     #[must_use]
     pub fn engine(mut self, engine: impl Into<String>) -> Self {
         self.engine = Some(engine.into());
+        self
+    }
+
+    /// Sets the MySQL and MariaDB column type of `timestamp` columns.
+    ///
+    /// ```
+    /// use laravel::config::database::{SchemaOptions, TimestampType};
+    ///
+    /// let options = SchemaOptions::new().timestamp_type(TimestampType::Timestamp);
+    ///
+    /// assert_eq!(options.timestamp_type, TimestampType::Timestamp);
+    /// ```
+    #[must_use]
+    pub const fn timestamp_type(mut self, timestamp_type: TimestampType) -> Self {
+        self.timestamp_type = timestamp_type;
         self
     }
 }

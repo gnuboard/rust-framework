@@ -15,7 +15,7 @@ use super::blueprint::{
 use super::blueprint::{IndexKind, IntegerSize, Lock, Position, TextSize, Type, index_name};
 use super::sqlite::{Rebuild, Task};
 use crate::Result;
-use crate::config::database::{ConnectionConfig, SchemaOptions};
+use crate::config::database::{ConnectionConfig, SchemaOptions, TimestampType};
 use crate::db::builder::{Fragment, Parameters, render, search_language, sql_name};
 use crate::db::identifier::{TableName, quote};
 use crate::db::literal::escape;
@@ -923,7 +923,11 @@ impl Ddl {
                 Type::Set(values) => format!("set({})", self.list(values)?),
                 Type::Json | Type::Jsonb => "json".into(),
                 Type::Date => "date".into(),
-                Type::DateTime { precision } | Type::Timestamp { precision } => with_precision("datetime", *precision),
+                Type::DateTime { precision } => with_precision("datetime", *precision),
+                Type::Timestamp { precision } => match self.schema.timestamp_type {
+                    TimestampType::Timestamp => with_precision("timestamp", *precision),
+                    _ => with_precision("datetime", *precision),
+                },
                 Type::Time { precision, .. } => with_precision("time", *precision),
                 Type::Year => "year".into(),
                 Type::Binary {

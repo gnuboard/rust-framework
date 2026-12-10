@@ -300,7 +300,10 @@ impl Blueprint {
     ///
     /// It is `timestamp without time zone` on PostgreSQL, and `datetime` on MySQL and MariaDB, whose
     /// `timestamp` type ends in 2038 and converts values through the session's time zone, and on
-    /// SQLite. Laravel writes times to them in UTC and reads them back in UTC.
+    /// SQLite. Laravel writes times to them in UTC and reads them back in UTC. A connection whose
+    /// [`timestamp_type`](crate::config::database::SchemaOptions::timestamp_type) is
+    /// [`Timestamp`](crate::config::database::TimestampType::Timestamp) makes MySQL and MariaDB
+    /// `timestamp` columns instead.
     pub fn timestamp(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
         self.column(
             name,

@@ -138,6 +138,8 @@ database.add_connection(
 );
 ```
 
+Laravel's PHP schema builder makes `timestamp` columns MySQL and MariaDB `timestamp` columns, which hold the years 1970 to 2038 and convert values through the session's time zone. To make the same columns, such as for tables that must match a schema a PHP application made, set `.timestamp_type(TimestampType::Timestamp)` on `SchemaOptions`. `date_time` columns stay `datetime`.
+
 <a name="columns"></a>
 ## Columns
 
@@ -161,7 +163,7 @@ The schema builder provides methods for adding every common column type to your 
 | `json`, `jsonb` | A JSON document. Only PostgreSQL distinguishes `jsonb` |
 | `date`, `time`, `time_tz` | A calendar date or a time of day. Only PostgreSQL stores the time zone of `time_tz` |
 | `date_time` | A wall-clock date and time without a time zone, such as an appointment at 9:00 wherever it takes place |
-| `timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite |
+| `timestamp` | A moment in time, which Laravel writes in UTC: `timestamp` on PostgreSQL, and `datetime` on MySQL, MariaDB, and SQLite, unless the connection's [`timestamp_type`](#table-options) asks for MySQL and MariaDB `timestamp` columns |
 | `timestamps()` | Nullable `created_at` and `updated_at` timestamps |
 | `soft_deletes()` | A nullable `deleted_at` timestamp |
 | `year` | A year |
