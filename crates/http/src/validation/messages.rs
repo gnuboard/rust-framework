@@ -1,6 +1,7 @@
 use std::borrow::Cow;
-use std::sync::OnceLock;
+use std::sync::Arc;
 
+use crate::context::Internals as _;
 use crate::http::input::InputValue;
 use crate::str::Str;
 
@@ -11,8 +12,16 @@ use crate::str::Str;
 /// default. A message set with [`Rule::message`](super::Rule::message) and a field's `label` or
 /// `invalid` still win over this wording.
 ///
+/// Register the wording as a service under the `dyn Wording` contract, with `instance_as`: the
+/// messages are written without waiting, so a wording that a factory builds is used only once
+/// something else has resolved it. Each application has its own, and a test may replace it with
+/// [`swap_as`](https://github.com/laravel/rust-framework/blob/0.x/docs/testing.md#swapping-services).
+///
 /// ```
-/// use laravel::validation::{Wording, set_wording};
+/// use std::sync::Arc;
+///
+/// use laravel::Application;
+/// use laravel::validation::Wording;
 ///
 /// struct Korean;
 ///
@@ -26,7 +35,9 @@ use crate::str::Str;
 ///     }
 /// }
 ///
-/// set_wording(Korean);
+/// let app = Application::configure().with_services(|app| {
+///     app.instance_as::<dyn Wording>(Arc::new(Korean));
+/// });
 /// ```
 pub trait Wording: Send + Sync + 'static {
     /// The template for a built-in rule, named as in the rule list, such as `required` or
@@ -44,17 +55,14 @@ pub trait Wording: Send + Sync + 'static {
     }
 }
 
-static WORDING: OnceLock<Box<dyn Wording>> = OnceLock::new();
-
-/// Sets the application's [`Wording`]. Call it once while the application starts. Returns `false`
-/// and keeps the first wording when one is already set.
-pub fn set_wording(wording: impl Wording) -> bool {
-    WORDING.set(Box::new(wording)).is_ok()
+/// The [`Wording`] that the current application registered, if it registered one. Outside an
+/// application, such as in a unit test of a rule, there is none.
+fn wording() -> Option<Arc<dyn Wording>> {
+    crate::context::Context::current()?.services().built::<dyn Wording>()
 }
 
 fn worded(rule: &str) -> Cow<'static, str> {
-    WORDING
-        .get()
+    wording()
         .and_then(|wording| wording.rule(rule))
         .map_or_else(|| Cow::Borrowed(default(rule)), Cow::Owned)
 }
@@ -206,7 +214,7 @@ fn render(template: &str, path: &str, presentation: &Presentation, replacements:
 }
 
 pub(super) fn display_name(path: &str) -> String {
-    if let Some(name) = WORDING.get().and_then(|wording| wording.attribute(path)) {
+    if let Some(name) = wording().and_then(|wording| wording.attribute(path)) {
         return name;
     }
     if path.split('.').any(|segment| segment.parse::<usize>().is_ok()) {

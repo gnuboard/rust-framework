@@ -22,3 +22,4 @@ mod validation_rules;
 mod validation_shapes;
 mod validation_time;
 mod validation_transforms;
+mod validation_wording;

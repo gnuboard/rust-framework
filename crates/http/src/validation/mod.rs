@@ -48,7 +48,7 @@ mod text;
 #[doc(hidden)]
 pub mod typed;
 use messages::Presentation;
-pub use messages::{Message, MessageInternals, Wording, set_wording};
+pub use messages::{Message, MessageInternals, Wording};
 /// The [regex](https://docs.rs/regex) crate that [`Rule::regex`] uses. Use it to compile a pattern
 /// yourself and pass it to `Rule::from`, or to name the error type that `Rule::regex` returns.
 pub use regex;

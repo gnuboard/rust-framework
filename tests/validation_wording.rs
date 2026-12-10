@@ -1,12 +1,14 @@
-//! The application's wording for built-in validation messages. The wording is set once for the
-//! process, so these tests have a binary to themselves.
+//! The application's wording for built-in validation messages, which each application registers
+//! as a service.
+
+use std::sync::Arc;
 
 use laravel::Application;
 use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Valid, Validate, Wording, set_wording};
+use laravel::validation::{Valid, Validate, Wording};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -49,8 +51,24 @@ struct Input {
     address: Option<String>,
 }
 
+/// Words only the `required` rule, in upper case.
+struct Shouting;
+
+impl Wording for Shouting {
+    fn rule(&self, rule: &str) -> Option<String> {
+        (rule == "required").then(|| "THE :ATTRIBUTE FIELD IS REQUIRED.".to_owned())
+    }
+}
+
 fn app() -> Application {
-    assert!(set_wording(Korean) || !set_wording(Korean));
+    configure()
+        .with_services(|app| {
+            app.instance_as::<dyn Wording>(Arc::new(Korean));
+        })
+        .create()
+}
+
+fn configure() -> laravel::foundation::ApplicationBuilder {
     Application::configure()
         .replace_env(Env::default())
         .with_routing(|routing, _| {
@@ -58,7 +76,6 @@ fn app() -> Application {
                 route.post("/wording", |Valid(input): Valid<Input>| async { Json(input) });
             });
         })
-        .create()
 }
 
 #[tokio::test]
@@ -88,8 +105,46 @@ async fn a_missing_field_uses_the_application_wording() {
     assert_eq!(response.json()["errors"], json!({"name": ["이름 항목은 필수입니다."]}));
 }
 
-#[test]
-fn only_the_first_wording_is_kept() {
-    set_wording(Korean);
-    assert!(!set_wording(Korean));
+#[tokio::test]
+async fn an_application_without_a_wording_keeps_the_defaults() {
+    let response = configure()
+        .create()
+        .post("/api/wording")
+        .json(json!({"nick": "a"}))
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({"name": ["The name field is required."]})
+    );
+}
+
+#[tokio::test]
+async fn each_application_has_its_own_wording() {
+    let korean = app();
+    let shouting = configure()
+        .with_services(|app| {
+            app.instance_as::<dyn Wording>(Arc::new(Shouting));
+        })
+        .create();
+
+    let response = shouting.post("/api/wording").json(json!({"nick": "a"})).await;
+    assert_eq!(
+        response.json()["errors"],
+        json!({"name": ["THE NAME FIELD IS REQUIRED."]})
+    );
+    let response = korean.post("/api/wording").json(json!({"nick": "a"})).await;
+    assert_eq!(response.json()["errors"], json!({"name": ["이름 항목은 필수입니다."]}));
+}
+
+#[tokio::test]
+async fn a_test_swaps_the_wording() {
+    let app = app();
+    app.swap_as(Arc::new(Shouting) as Arc<dyn Wording>);
+
+    let response = app.post("/api/wording").json(json!({"nick": "a"})).await;
+    assert_eq!(
+        response.json()["errors"],
+        json!({"name": ["THE NAME FIELD IS REQUIRED."]})
+    );
 }

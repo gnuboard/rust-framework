@@ -1732,10 +1732,12 @@ The `invalid` message only replaces the message for a value that doesn't fit the
 
 ### Wording for every field
 
-To word the built-in messages for the whole application, in another language for example, implement `Wording` and set it once while the application starts. The framework asks it while writing each message, inside the request that failed, so it may answer in that request's language:
+To word the built-in messages for the whole application, in another language for example, implement `Wording` and register it in `src/app.rs` as a service under the `dyn Wording` [contract](container.md#trait-contracts). The framework asks it while writing each message, inside the request that failed, so it may answer in that request's language:
 
 ```rust
-use laravel::validation::{Wording, set_wording};
+use std::sync::Arc;
+
+use laravel::validation::Wording;
 
 struct Korean;
 
@@ -1749,10 +1751,12 @@ impl Wording for Korean {
     }
 }
 
-set_wording(Korean);
+Application::configure().with_services(|app| {
+    app.instance_as::<dyn Wording>(Arc::new(Korean));
+})
 ```
 
-`rule` receives the rule's name from the list of [available rules](#available-rules), and `attribute` receives the field's path, such as `user.email`. Returning `None` keeps the English default. A message chained onto a rule and a field's `label` or `invalid` still win over the application's wording.
+`rule` receives the rule's name from the list of [available rules](#available-rules), and `attribute` receives the field's path, such as `user.email`. Returning `None` keeps the English default. A message chained onto a rule and a field's `label` or `invalid` still win over the application's wording. Register the wording with `instance_as` rather than a factory, because the framework reads it without waiting for a service to be built. The wording belongs to the application that registered it, so a test may [swap](testing.md#swapping-services) in another with `swap_as`.
 
 <a name="custom-rules"></a>
 ## Custom rules
