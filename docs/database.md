@@ -165,7 +165,7 @@ database.add_connection(
 );
 ```
 
-With the prefix `blog_`, `db::table("posts")` and a `Post` model read the `blog_posts` table, the [schema builder](schema.md) creates it, and [migrations](migrations.md) are recorded in `blog_migrations`. The names that the schema builder gives indexes and foreign keys start with the prefixed table name, such as `blog_posts_user_id_foreign`, so they stay unique across the applications. Your code keeps naming tables and qualifying columns without the prefix, as in `col("posts.id")`. A prefix may contain letters, digits, and `_`.
+With the prefix `blog_`, `db::table("posts")` and a `Post` model read the `blog_posts` table, the [schema builder](schema.md) creates it, and [migrations](migrations.md) are recorded in `blog_migrations`. The names that the schema builder gives indexes and foreign keys start with the prefixed table name, such as `blog_posts_user_id_foreign`, so they stay unique across the applications. Your code keeps naming tables and qualifying columns without the prefix, as in `col("posts.id")`. A prefix may contain letters, digits, and `_`. A `DB_PREFIX` with other characters stops the application at startup, with the other invalid variables, and a prefix set in code with them fails the connection's first query.
 
 [Raw SQL](#raw-queries) is sent as you write it, so name its tables as the database does. `Connection::table_prefix` returns the connection's prefix:
 

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use jiff::ZonedDateTimeArithmetic;
 
-use super::Env;
+use super::{Env, EnvInternals as _};
 use crate::db::{SqlSafeStr, SqlStr};
 use crate::time::ExactDuration;
 
@@ -79,7 +79,7 @@ impl Database {
     /// | Variable | Setting |
     /// | --- | --- |
     /// | `DATABASE_URL` | The URL, in `source` |
-    /// | `DB_PREFIX` | `prefix` |
+    /// | `DB_PREFIX` | `prefix`. A value with other characters than letters, digits, and `_` stops the application at startup |
     /// | `DB_MAX_CONNECTIONS` | `max_connections` |
     /// | `DB_TIME_PRECISION` | `time_precision` |
     /// | `DB_READ_HOSTS` | `read`, as a comma-separated list of hosts such as `replica-1:5432,replica-2:5432`. An entry that contains `://`, such as `postgres://reader:secret@replica-3/app`, is a URL used as written. Other entries keep `DATABASE_URL`'s credentials, database, and options |
@@ -124,7 +124,16 @@ impl Database {
             }
         }
         // Read every variable first, so an invalid value is reported even without a default connection...
-        let prefix = env.get::<String>("DB_PREFIX");
+        let prefix = env.get::<String>("DB_PREFIX").filter(|prefix| {
+            let valid = prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !valid {
+                env.record_problem(
+                    "DB_PREFIX",
+                    format!("`DB_PREFIX` is set to `{prefix}`, which is invalid: a prefix may contain only letters, digits, and `_`"),
+                );
+            }
+            valid
+        });
         let max_connections = env.get("DB_MAX_CONNECTIONS");
         let time_precision = env.get("DB_TIME_PRECISION");
         let read = env.get("DB_READ_HOSTS");
