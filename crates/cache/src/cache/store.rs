@@ -62,8 +62,8 @@ use crate::error::{Error, Result};
 /// [rate limiting](crate::rate_limit) needs it.
 ///
 /// [Locks](super::Lock) are optional. A store supports them by implementing the five lock methods,
-/// from [`acquire_lock`](Self::acquire_lock) to [`lock_owner`](Self::lock_owner), which fail by
-/// default. Lock names arrive with the cache prefix already applied. An owner is a random token
+/// from [`acquire_lock`](Self::acquire_lock) to [`lock_owner`](Self::lock_owner), which fail with
+/// [`LocksUnsupported`] by default. Lock names arrive with the cache prefix already applied. An owner is a random token
 /// that identifies one [`Lock`](super::Lock).
 pub trait Store: Send + Sync + 'static {
     /// The value of a key that hasn't expired.
@@ -408,8 +408,38 @@ impl Store for DiscardStore {
 }
 
 fn locks_unsupported() -> Error {
-    crate::error::fail("this cache store doesn't support locks")
+    Error::new(500, LocksUnsupported)
 }
+
+/// The error of a lock on a [`Store`] that doesn't implement the lock methods. Match it with
+/// `error.is::<LocksUnsupported>()`, to tell a store that can't lock from a store that failed.
+///
+/// ```no_run
+/// use laravel::cache::{self, LocksUnsupported};
+/// use laravel::time::ToSpan;
+///
+/// # async fn example() -> laravel::Result<()> {
+/// match cache::lock("reports", 10.seconds())?.acquire().await {
+///     Ok(acquired) => {
+///         // The store locks, and `acquired` says whether the lock was free...
+///     }
+///     Err(error) if error.is::<LocksUnsupported>() => {
+///         // The store has no locks...
+///     }
+///     Err(error) => return Err(error),
+/// }
+/// # Ok(()) }
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LocksUnsupported;
+
+impl fmt::Display for LocksUnsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("this cache store doesn't support locks")
+    }
+}
+
+impl std::error::Error for LocksUnsupported {}
 
 /// Parse `value` as an `i64` and add `by`.
 ///

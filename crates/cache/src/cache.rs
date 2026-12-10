@@ -33,7 +33,7 @@ pub use self::drivers::{Drivers, DriversInternals, StoreDefinition};
 pub use self::lock::{Block, Lock, LockTimeout, owner_token};
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
-pub use self::store::{DiscardStore, ErasedStore, Store, add_to_integer};
+pub use self::store::{DiscardStore, ErasedStore, LocksUnsupported, Store, add_to_integer};
 
 /// The application's cache stores, looked up by name.
 ///

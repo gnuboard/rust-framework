@@ -430,6 +430,22 @@ match lock.block(5.seconds()).await {
 }
 ```
 
+A [custom store](#custom-drivers) doesn't have to implement locks. Taking, releasing, or reading a lock on a store without them fails with a `LocksUnsupported` error, which you may tell apart from a store that failed with `is::<LocksUnsupported>()`:
+
+```rust
+use laravel::cache::{self, LocksUnsupported};
+
+match cache::lock("reports", 10.seconds())?.acquire().await {
+    Ok(acquired) => {
+        // The store has locks...
+    }
+    Err(error) if error.is::<LocksUnsupported>() => {
+        // The store has no locks...
+    }
+    Err(error) => return Err(error),
+}
+```
+
 When protecting a [database transaction](database.md#transactions) with a lock, acquire the lock before starting the transaction so the lock is released only after the transaction commits.
 
 > [!WARNING]

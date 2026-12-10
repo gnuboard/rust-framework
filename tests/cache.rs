@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
-use laravel::cache::{self, CacheManager, LockTimeout, MemoryStore, Repository, Store};
+use laravel::cache::{self, CacheManager, LockTimeout, LocksUnsupported, MemoryStore, Repository, Store};
 use laravel::config::Env;
 use laravel::config::cache::StoreConfig;
 use laravel::container::Inject;
@@ -860,6 +860,17 @@ async fn lock_names_carry_the_prefix_and_stores_without_locks_fail() -> laravel:
         assert_eq!(plain.increment_or_add("count", 2, MINUTE).await?, 4);
         let unsupported = plain.lock("reports", MINUTE).acquire().await.unwrap_err();
         assert!(unsupported.to_string().contains("doesn't support locks"));
+        assert!(unsupported.is::<LocksUnsupported>());
+        for error in [
+            plain.lock("reports", MINUTE).release().await.unwrap_err(),
+            plain.lock("reports", MINUTE).force_release().await.unwrap_err(),
+            plain.lock("reports", MINUTE).refresh().await.unwrap_err(),
+            plain.lock("reports", MINUTE).is_owned().await.unwrap_err(),
+            plain.lock("reports", MINUTE).is_locked().await.unwrap_err(),
+        ] {
+            assert!(error.is::<LocksUnsupported>(), "{error}");
+        }
+        assert!(cache::store("shared")?.lock("free", MINUTE).acquire().await?);
         Ok(())
     })
     .await
