@@ -57,7 +57,10 @@ pub async fn database() -> laravel::Result<()> {
 #[seeder]
 pub async fn reads_outside_its_transaction() -> laravel::Result<()> {
     db::transaction(async |_| {
-        insert("inside@laravel.com").await?;
+        // MySQL's `users` fixture has no auto-incrementing key...
+        db::query!("INSERT INTO users (id, email) VALUES (1, 'inside@laravel.com')")
+            .insert()
+            .await?;
         let outside = db::default_connection()?
             .outside_transaction()
             .query("SELECT COUNT(*) FROM users")

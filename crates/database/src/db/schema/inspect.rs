@@ -486,7 +486,7 @@ impl<'a> Schema<'a> {
                 }
                 Driver::MySql | Driver::MariaDb => {
                     "select table_name as `name`, table_schema as `schema`, nullif(table_comment, '') as `comment`, \
-                     `engine`, table_collation as `collation`, \
+                     `engine` as `engine`, table_collation as `collation`, \
                      (coalesce(create_options, '') like '%partitioned%') as `partitioned` from information_schema.tables \
                      where table_schema = database() and table_type in ('BASE TABLE', 'SYSTEM VERSIONED') \
                      order by table_name"
