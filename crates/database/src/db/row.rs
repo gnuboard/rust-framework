@@ -58,6 +58,41 @@ impl<T: Decode> FromRow for T {
     }
 }
 
+/// Reads every column into a JSON object keyed by the column's name, as PHP Laravel's query
+/// builder returns a row as an object, so code can read a row whose columns it doesn't know.
+///
+/// Each column becomes the JSON value of its database type: integers, floats, and decimals become
+/// numbers, booleans become booleans, text becomes a string, dates and times become ISO 8601 text,
+/// bytes become an array of numbers, and NULL becomes `null`. A JSON column becomes its text on
+/// MySQL and MariaDB, which report it as text. When two columns share a name, the last one wins.
+///
+/// ```no_run
+/// use laravel::db;
+/// use serde_json::{Map, Value};
+///
+/// # async fn example() -> laravel::Result<()> {
+/// let users: Vec<Map<String, Value>> = db::table("users").select(["id", "name"]).get().await?;
+/// # Ok(()) }
+/// ```
+impl FromRow for serde_json::Map<String, serde_json::Value> {
+    fn from_row(row: &Row) -> Result<Self> {
+        row.column_names()
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let value = row
+                    .value(&ColumnIndex::Position(index))
+                    .and_then(|value| value.to_json_value())
+                    .map_err(|cause| DatabaseError::ColumnDecode {
+                        index: name.to_owned(),
+                        source: cause.into(),
+                    })?;
+                Ok((name.to_owned(), value))
+            })
+            .collect()
+    }
+}
+
 macro_rules! tuple_from_row {
     ($(($($item:ident $index:literal),+)),+) => { $(
         impl<$($item: Decode),+> FromRow for ($($item,)+) {

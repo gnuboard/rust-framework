@@ -88,7 +88,7 @@ let users: Vec<User> = active.order_by("id").limit(20).get().await?;
 | `pluck::<T>(column)` | One column of every row, as `Vec<T>` |
 | `exists()` | Whether any row matches |
 
-Specify the row type with a type annotation or turbofish (`first::<User>()`):
+Specify the row type with a type annotation or turbofish (`first::<User>()`). To read rows whose columns you don't know ahead of time, as PHP Laravel's query builder returns objects, use `serde_json::Map<String, Value>`, which holds each column as a JSON value under its name:
 
 ```rust
 let user: Option<User> = db::table("users").find(42).await?;
