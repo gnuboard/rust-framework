@@ -12,10 +12,12 @@ mod store;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axum::extract::FromRequestParts;
 use cookie::{Cookie, CookieBuilder};
 use http::request::Parts;
+use jiff::ZonedDateTimeArithmetic;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -100,6 +102,8 @@ struct Store {
     replaced: Option<String>,
     /// The ID of the user whose other sessions to destroy once this one is saved.
     destroy_others: Option<Value>,
+    /// The lifetime this request gave the session, in place of the configured one.
+    lifetime: Option<Duration>,
 }
 
 impl Session {
@@ -110,6 +114,7 @@ impl Session {
             origin,
             replaced: None,
             destroy_others: None,
+            lifetime: None,
         };
 
         if store.get("_token").is_none_or(Value::is_null) {
@@ -326,6 +331,39 @@ impl Session {
         self.get("_previous.url")
     }
 
+    /// Keeps the session for `lifetime`, such as `30.minutes()`, from this request on, in place of
+    /// the configured [`lifetime`](crate::config::session::Session::lifetime), as setting
+    /// `session.lifetime` while a PHP Laravel request runs does.
+    ///
+    /// The new lifetime applies when the session is saved at the end of the request: to the
+    /// session cookie's and the `XSRF-TOKEN` cookie's `Max-Age`, to the `cookie` driver's expiry,
+    /// to the lifetime a store receives, and to the expired sessions a store cleans up. It doesn't
+    /// change the configuration, so later requests start with the configured lifetime again. A
+    /// session that expires when the browser closes still has no `Max-Age`.
+    ///
+    /// ```no_run
+    /// use laravel::session::Session;
+    /// use laravel::time::ToSpan;
+    ///
+    /// async fn refresh(session: Session) -> &'static str {
+    ///     session.set_lifetime(30.minutes());
+    ///
+    ///     "Refreshed"
+    /// }
+    /// ```
+    ///
+    /// Calendar units count from [`laravel::now()`](crate::now) in UTC.
+    pub fn set_lifetime(&self, lifetime: impl Into<ZonedDateTimeArithmetic>) {
+        self.store().lifetime = Some(crate::clock::exact_duration(lifetime));
+    }
+
+    /// The lifetime that [`set_lifetime`](Self::set_lifetime) gave the session during this
+    /// request, or `None` when the session keeps the configured lifetime.
+    #[must_use]
+    pub fn lifetime(&self) -> Option<Duration> {
+        self.store().lifetime
+    }
+
     pub(crate) fn set_previous_url(&self, url: &str) {
         self.store().put("_previous.url", Value::String(url.to_owned()));
     }
@@ -347,6 +385,7 @@ impl Session {
             write: if destroy.is_some() { Write::New } else { store.origin },
             destroy,
             destroy_others: store.destroy_others.take(),
+            lifetime: store.lifetime,
         }
     }
 }
@@ -361,6 +400,8 @@ pub(crate) struct Saved {
     pub(crate) destroy: Option<String>,
     /// The user whose other sessions to destroy.
     pub(crate) destroy_others: Option<Value>,
+    /// The lifetime the request gave the session, in place of the configured one.
+    pub(crate) lifetime: Option<Duration>,
 }
 
 impl Store {
@@ -413,7 +454,7 @@ impl fmt::Debug for Session {
     }
 }
 
-pub(crate) fn session_cookie(app: &Config, name: &str, value: String) -> CookieBuilder<'static> {
+pub(crate) fn session_cookie(app: &Config, name: &str, value: String, lifetime: Duration) -> CookieBuilder<'static> {
     let config = &app.session;
     let mut cookie = Cookie::build((name.to_owned(), value))
         .path(config.path.clone())
@@ -422,7 +463,7 @@ pub(crate) fn session_cookie(app: &Config, name: &str, value: String) -> CookieB
         .same_site(config.same_site.into());
 
     if !config.expire_on_close {
-        cookie = cookie.max_age((*config.lifetime).try_into().unwrap_or(cookie::time::Duration::MAX));
+        cookie = cookie.max_age(lifetime.try_into().unwrap_or(cookie::time::Duration::MAX));
     }
 
     if let Some(domain) = &config.domain {
@@ -713,11 +754,14 @@ mod tests {
     #[test]
     fn session_cookies_last_the_lifetime_unless_they_expire_on_close() {
         let mut config = Config::default();
-        let lasting = session_cookie(&config, "s", String::new()).build();
+        let lifetime = *config.session.lifetime;
+        let lasting = session_cookie(&config, "s", String::new(), lifetime).build();
+        let shorter = session_cookie(&config, "s", String::new(), Duration::from_secs(60)).build();
         config.session.expire_on_close = true;
-        let closing = session_cookie(&config, "s", String::new()).build();
+        let closing = session_cookie(&config, "s", String::new(), lifetime).build();
 
         assert_eq!(lasting.max_age(), Some(cookie::time::Duration::minutes(120)));
+        assert_eq!(shorter.max_age(), Some(cookie::time::Duration::minutes(1)));
         assert_eq!(closing.max_age(), None);
     }
 
@@ -807,7 +851,9 @@ mod tests {
             config.app.url = url.to_owned();
             config.session.secure = secure;
 
-            session_cookie(&config, "s", String::new()).build().secure()
+            session_cookie(&config, "s", String::new(), *config.session.lifetime)
+                .build()
+                .secure()
         };
 
         assert_eq!(secure("https://example.com", None), Some(true));

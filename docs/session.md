@@ -260,6 +260,21 @@ session.forget("coupon");
 session.flush();
 ```
 
+<a name="changing-the-lifetime-for-a-request"></a>
+### Changing the lifetime for a request
+
+To give the current session a different lifetime from `SESSION_LIFETIME`, such as one that follows an access token's expiry, call `set_lifetime` while the request runs. When the session is saved at the end of the request, the session and `XSRF-TOKEN` cookies get the new `Max-Age`, the `cookie` driver's session expires after it, and a store cleans up the sessions that have been idle longer than it. Later requests start with the configured lifetime again:
+
+```rust
+use laravel::prelude::*;
+
+pub async fn refresh(session: Session) -> &'static str {
+    session.set_lifetime(30.minutes());
+
+    "Refreshed"
+}
+```
+
 <a name="regenerating-the-session-id"></a>
 ### Regenerating the session ID
 

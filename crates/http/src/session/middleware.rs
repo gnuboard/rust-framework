@@ -1,4 +1,4 @@
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use http::{Method, header};
 use serde::{Deserialize, Serialize};
@@ -96,15 +96,17 @@ impl Middleware for StartSession {
             }
         }
 
+        let saved = session.save();
+        let lifetime = saved.lifetime.unwrap_or(*config.lifetime);
         let (value, encrypted) = backend
-            .save(session.save(), identity, &shared, encrypter.as_ref())
+            .save(saved, lifetime, identity, &shared, encrypter.as_ref())
             .await?;
         response.extensions_mut().insert(session);
         if let Some(encrypted) = encrypted {
             response.extensions_mut().insert(encrypted);
         }
 
-        let cookie = session_cookie(&shared, &config.cookie, value).build();
+        let cookie = session_cookie(&shared, &config.cookie, value, lifetime).build();
         if let Some(value) = crate::cookie::to_header(&cookie) {
             response.headers_mut().append(header::SET_COOKIE, value);
         } else {
@@ -161,12 +163,11 @@ impl Backend {
     async fn save(
         &self,
         saved: Saved,
+        lifetime: Duration,
         mut identity: Identity,
         config: &Config,
         encrypter: Option<&Encrypter>,
     ) -> Result<(String, Option<crate::cookie::Encrypted>)> {
-        let lifetime = *config.session.lifetime;
-
         match self {
             Self::Store(store) => {
                 if let Some(old) = &saved.destroy {

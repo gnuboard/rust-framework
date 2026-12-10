@@ -170,7 +170,8 @@ impl Middleware for PreventRequestForgery {
 
         // JavaScript reads this non-HttpOnly cookie and sends its token back in X-XSRF-TOKEN...
         if !self.origin_only {
-            let cookie = session_cookie(&config, XSRF_COOKIE, session.token())
+            let lifetime = session.lifetime().unwrap_or(*config.session.lifetime);
+            let cookie = session_cookie(&config, XSRF_COOKIE, session.token(), lifetime)
                 .http_only(false)
                 .build();
 
