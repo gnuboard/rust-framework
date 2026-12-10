@@ -171,6 +171,32 @@ pub struct RouteInfo {
     pub handler: String,
     /// The type names of the route's middleware, outermost first.
     pub middleware: Vec<String>,
+    /// The route's middleware themselves, outermost first.
+    #[serde(skip)]
+    stack: MiddlewareGroup,
+}
+
+impl RouteInfo {
+    /// The route's middleware of type `M`, outermost first, including the middleware of its
+    /// group, so code such as a test can read the arguments each was given, as PHP Laravel's route
+    /// list shows a middleware's parameters.
+    ///
+    /// ```no_run
+    /// # use laravel::http::{Middleware, Next, Request, Response};
+    /// # struct RequirePermission(&'static str);
+    /// # impl Middleware for RequirePermission {
+    /// #     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> { Ok(next.run(request).await) }
+    /// # }
+    /// # fn example(app: &laravel::Application) {
+    /// for route in app.routes().iter() {
+    ///     let permissions: Vec<_> = route.middleware_of::<RequirePermission>().map(|required| required.0).collect();
+    ///     println!("{} {} requires {permissions:?}", route.methods.join("|"), route.uri);
+    /// }
+    /// # }
+    /// ```
+    pub fn middleware_of<M: Send + Sync + 'static>(&self) -> impl Iterator<Item = &M> {
+        self.stack.instances::<M>()
+    }
 }
 
 /// The application's routes, including fallbacks, from
@@ -230,6 +256,7 @@ impl RouteTable {
                 .chain(route.middleware.names())
                 .map(str::to_owned)
                 .collect(),
+            stack: group_middleware.clone().with(route.middleware.clone()),
         };
 
         if let Some(handler) = route.target.handler() {

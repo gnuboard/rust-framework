@@ -189,6 +189,14 @@ laravel route:list
 
 You may also add a few options to the command. `-v` shows each route's middleware, and `--json` prints the list as JSON for scripts and other tools. To see only some of your routes, filter the list by URI with `--path=admin`, or by handler with `--handler=users`.
 
+In code, such as a test that checks every admin route requires a permission, `app.routes()` returns the same list. Each route has its `methods`, `uri`, `domain`, `handler`, and `middleware` names, and `middleware_of` returns the route's middleware of one type, including its group's, so you can read the arguments each was given:
+
+```rust
+for route in app.routes().iter().filter(|route| route.uri.starts_with("/admin")) {
+    assert!(route.middleware_of::<RequirePermission>().next().is_some(), "{} has no permission", route.uri);
+}
+```
+
 <a name="route-parameters"></a>
 ## Route parameters
 

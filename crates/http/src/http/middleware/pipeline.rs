@@ -240,6 +240,20 @@ enum BuiltinSync {
     ConvertEmptyStringsToNull(Arc<ConvertEmptyStringsToNull>),
 }
 
+impl BuiltinSync {
+    /// The middleware itself.
+    fn instance(&self) -> Arc<dyn Any + Send + Sync> {
+        match self {
+            Self::SecurityHeaders(m) => Arc::clone(m) as _,
+            Self::TrustHosts(m) => Arc::clone(m) as _,
+            Self::HandleCors(m) => Arc::clone(m) as _,
+            Self::SpoofMethods(m) => Arc::clone(m) as _,
+            Self::TrimStrings(m) => Arc::clone(m) as _,
+            Self::ConvertEmptyStringsToNull(m) => Arc::clone(m) as _,
+        }
+    }
+}
+
 impl Chained for BuiltinSync {
     fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response> {
         match self {
@@ -591,6 +605,8 @@ type ApplyToRoute = dyn Fn(MethodRouter) -> MethodRouter + Send + Sync;
 struct Entry {
     ids: [TypeId; 2],
     name: &'static str,
+    /// The middleware or layer itself, for reading the arguments it was given.
+    instance: Option<Arc<dyn Any + Send + Sync>>,
     limits: Limits,
     route: Arc<ApplyToRoute>,
     router: ApplyToRouter,
@@ -685,6 +701,32 @@ impl MiddlewareGroup {
     /// in the order they run.
     pub fn names(&self) -> impl ExactSizeIterator<Item = &'static str> {
         self.entries.iter().map(|entry| entry.name)
+    }
+
+    /// The group's middleware of type `M`, in the order they run, so code such as a test can read
+    /// the arguments they were given. The type is a [`Middleware`], or a tower layer named by its
+    /// own type.
+    ///
+    /// ```
+    /// use laravel::http::{Middleware, MiddlewareGroup, Next, Request, Response};
+    ///
+    /// struct RequirePermission(&'static str);
+    ///
+    /// impl Middleware for RequirePermission {
+    ///     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+    ///         Ok(next.run(request).await)
+    ///     }
+    /// }
+    ///
+    /// let group = MiddlewareGroup::new().with(RequirePermission("users.read"));
+    /// let permissions: Vec<_> = group.instances::<RequirePermission>().map(|required| required.0).collect();
+    ///
+    /// assert_eq!(permissions, ["users.read"]);
+    /// ```
+    pub fn instances<M: Send + Sync + 'static>(&self) -> impl Iterator<Item = &M> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.instance.as_deref()?.downcast_ref::<M>())
     }
 
     /// Whether the group is empty.
@@ -831,6 +873,7 @@ impl MiddlewareGroup {
             entries: vec![Entry {
                 ids: [TypeId::of::<M>(); 2],
                 name: type_name::<M>(),
+                instance: None,
                 limits,
                 route: Arc::new(|route| route),
                 router: ApplyToRouter::Layer(Arc::new(|router| router)),
@@ -839,10 +882,17 @@ impl MiddlewareGroup {
     }
 
     pub(crate) fn of<M: Middleware>(middleware: M, ids: [TypeId; 2], name: &'static str) -> Self {
-        let middleware: Arc<dyn Chained> = match try_downcast_builtin(middleware) {
-            Ok(builtin) => Arc::new(builtin),
-            Err(middleware) => Arc::new(Erased(Arc::new(middleware))),
-        };
+        let (middleware, instance): (Arc<dyn Chained>, Arc<dyn Any + Send + Sync>) =
+            match try_downcast_builtin(middleware) {
+                Ok(builtin) => {
+                    let instance = builtin.instance();
+                    (Arc::new(builtin), instance)
+                }
+                Err(middleware) => {
+                    let middleware = Arc::new(middleware);
+                    (Arc::new(Erased(Arc::clone(&middleware))), middleware)
+                }
+            };
 
         let for_route: Arc<[Arc<dyn Chained>]> = Arc::new([Arc::clone(&middleware)]);
 
@@ -850,6 +900,7 @@ impl MiddlewareGroup {
             entries: vec![Entry {
                 ids,
                 name,
+                instance: Some(instance),
                 limits: Limits::default(),
                 route: Arc::new(move |route| {
                     route.route_layer(ChainLayer {
@@ -943,12 +994,14 @@ where
 {
     fn into_group(self) -> MiddlewareGroup {
         let for_route = self.0.clone();
+        let instance = Arc::new(self.0.clone());
         let for_router = self.0;
 
         MiddlewareGroup {
             entries: vec![Entry {
                 ids: [TypeId::of::<L>(), TypeId::of::<Self>()],
                 name: type_name::<L>(),
+                instance: Some(instance),
                 limits: Limits::default(),
                 route: Arc::new(move |route| route.route_layer(for_route.clone())),
                 router: ApplyToRouter::Layer(Arc::new(move |router| router.layer(for_router.clone()))),
