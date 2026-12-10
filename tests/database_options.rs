@@ -351,20 +351,20 @@ async fn mysql_sessions_take_the_collation_sql_mode_and_time_zone_they_ask_for()
     use laravel::config::database::{MySqlOptions, SqlMode};
 
     let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
-    let session = async |config: ConnectionConfig| -> laravel::Result<(String, String, i64)> {
+    let session = async |config: ConnectionConfig| -> laravel::Result<(String, String, String)> {
         let connection = manager().connect(config)?;
-        let mut rows: Vec<(String, String, i64)> = connection
-            .query("SELECT @@session.collation_connection, @@session.sql_mode, @@session.time_zone = '+00:00'")
-            .select_as()
-            .await?;
-        let row = rows.remove(0);
+        let settings = connection.session_settings().await?;
         connection.close().await;
-        Ok(row)
+        Ok((
+            settings.collation.expect("a collation"),
+            settings.sql_mode.expect("an SQL mode"),
+            settings.time_zone.expect("a time zone"),
+        ))
     };
 
-    let (collation, _, utc) = session(ConnectionConfig::new(url.clone())).await?;
+    let (collation, _, zone) = session(ConnectionConfig::new(url.clone())).await?;
     assert_ne!(collation, "utf8mb4_unicode_ci");
-    assert_eq!(utc, 1, "sessions run in UTC by default");
+    assert_eq!(zone, "+00:00", "sessions run in UTC by default");
 
     let separator = if url.contains('?') { '&' } else { '?' };
     let (collation, mode, _) = session(ConnectionConfig::new(format!(
@@ -437,7 +437,7 @@ async fn mysql_sessions_may_keep_the_servers_time_zone() -> laravel::Result<()> 
         assert_eq!(same, 1);
     }
     let connection = manager().connect(ConnectionConfig::new(format!("{url}{separator}time_zone=%2B09:00")))?;
-    let zone: Option<String> = connection.query("SELECT @@session.time_zone").scalar().await?;
+    let zone = connection.session_settings().await?.time_zone;
     assert_eq!(zone.as_deref(), Some("+09:00"));
     Ok(())
 }
@@ -501,4 +501,16 @@ async fn mysql_readers_may_use_their_own_database_and_credentials() -> laravel::
         Ok::<_, laravel::Error>(())
     })
     .await
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn sqlite_has_no_session_settings() -> laravel::Result<()> {
+    let connection = manager().connect(ConnectionConfig::new("sqlite::memory:"))?;
+
+    assert_eq!(
+        connection.session_settings().await?,
+        laravel::db::SessionSettings::default()
+    );
+    Ok(())
 }

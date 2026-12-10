@@ -59,7 +59,7 @@ pub(crate) use self::builder::{ColumnName, ExprKind, On, Requalify, SourceKind, 
 pub(crate) use self::builder::{Creates, Entries, InlineColumn, Loader, Timestamps};
 pub(crate) use self::builder::{SoftDeleteScope, Trashed};
 pub use self::callbacks::{AfterCommitError, after_commit};
-pub use self::connection::Connection;
+pub use self::connection::{Connection, SessionSettings};
 pub use self::diagnostics::{
     Binding, QueryError, QueryInfo, is_check_violation, is_foreign_key_violation, is_lost_connection,
     is_unique_violation,

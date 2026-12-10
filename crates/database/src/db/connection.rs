@@ -73,6 +73,44 @@ impl Connection {
         self.entry.driver
     }
 
+    /// Read the settings that the server applied to a session of this connection, as they are,
+    /// rather than as the configuration asks for them, such as to check that the configuration
+    /// reached the server.
+    ///
+    /// MySQL and MariaDB report the session's time zone, collation, and SQL mode, and PostgreSQL
+    /// its time zone. SQLite has no session settings, so every setting is `None` and no query runs.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// let settings = laravel::db::default_connection()?.session_settings().await?;
+    ///
+    /// assert_eq!(settings.time_zone.as_deref(), Some("+00:00"));
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the query fails.
+    pub async fn session_settings(&self) -> Result<SessionSettings> {
+        let (sql, columns): (&'static str, usize) = match self.driver() {
+            Driver::MySql | Driver::MariaDb => (
+                "SELECT @@session.time_zone, @@session.collation_connection, @@session.sql_mode",
+                3,
+            ),
+            Driver::Postgres => ("SELECT current_setting('TimeZone')", 1),
+            Driver::Sqlite => return Ok(SessionSettings::default()),
+        };
+        let Some(row) = self.query(sql).select_one().await? else {
+            return Ok(SessionSettings::default());
+        };
+
+        Ok(SessionSettings {
+            time_zone: row.try_get(0_usize)?,
+            collation: if columns > 1 { row.try_get(1_usize)? } else { None },
+            sql_mode: if columns > 2 { row.try_get(2_usize)? } else { None },
+        })
+    }
+
     /// Return the configuration this handle was created with. A later
     /// [`add_connection`](super::DatabaseManager::add_connection) under the same name doesn't change it.
     /// The configuration may hold credentials, so don't log or serialize it.
@@ -362,4 +400,20 @@ impl fmt::Debug for Connection {
             .field("driver", &self.entry.driver)
             .finish()
     }
+}
+
+/// The settings that a database server applied to a session, from
+/// [`Connection::session_settings`]. A setting that the database doesn't have is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SessionSettings {
+    /// The session's time zone, such as `+00:00` or `SYSTEM` on MySQL and MariaDB, or `UTC` on
+    /// PostgreSQL.
+    pub time_zone: Option<String>,
+    /// The collation of the connection's character set on MySQL and MariaDB, such as
+    /// `utf8mb4_unicode_ci`.
+    pub collation: Option<String>,
+    /// The SQL mode on MySQL and MariaDB, as a comma-separated list such as
+    /// `STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION`.
+    pub sql_mode: Option<String>,
 }
