@@ -513,6 +513,66 @@ async fn index_column_lengths_and_orders_run_on_mysql() -> laravel::Result<()> {
     db.schema().drop("sb_fragments").await
 }
 
+#[tokio::test]
+async fn sqlite_reports_no_index_type() -> laravel::Result<()> {
+    let db = sqlite();
+    db.schema()
+        .create("tags", |table| {
+            table.id();
+            table.string("name").unique();
+        })
+        .await?;
+
+    let indexes = db.schema().indexes("tags").await?;
+    assert_eq!(indexes.len(), 2);
+    assert!(indexes.iter().all(|index| index.type_name.is_none()));
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn index_types_and_starting_values_on_mysql() -> laravel::Result<()> {
+    let db = connect(&crate::support::mysql_or_mariadb_url().await?);
+    db.schema().drop_if_exists("sb_articles").await?;
+    db.schema()
+        .create("sb_articles", |table| {
+            table.id().starting_value(1000);
+            table.string("title");
+            table.text("body");
+            table.index("title");
+            table.full_text(["title", "body"]);
+        })
+        .await?;
+
+    let types: Vec<(String, Option<String>)> = db
+        .schema()
+        .indexes("sb_articles")
+        .await?
+        .into_iter()
+        .map(|index| (index.name, index.type_name))
+        .collect();
+    assert_eq!(
+        types,
+        [
+            ("PRIMARY".to_owned(), Some("btree".to_owned())),
+            (
+                "sb_articles_title_body_fulltext".to_owned(),
+                Some("fulltext".to_owned())
+            ),
+            ("sb_articles_title_index".to_owned(), Some("btree".to_owned())),
+        ]
+    );
+
+    let id = db
+        .table("sb_articles")
+        .insert_get_id(values! { title: "First", body: "Text" }, "id")
+        .await?;
+    assert_eq!(id, 1000, "the first key is the starting value");
+
+    db.schema().drop("sb_articles").await
+}
+
 fn types(table: &mut Blueprint) {
     table.increments("a");
     table.tiny_integer("b");

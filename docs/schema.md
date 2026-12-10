@@ -559,4 +559,15 @@ if tx.schema().has_column("users", "email").await? {
 | `tables()`, `views()`, `types()` | The database's tables, views, and PostgreSQL types |
 | `columns(table)`, `indexes(table)`, `foreign_keys(table)` | The table's columns, indexes, and foreign keys |
 
-Column type names and default expressions are returned in each database engine's native format, so they vary across PostgreSQL, MySQL, MariaDB, and SQLite.
+Column type names and default expressions are returned in each database engine's native format, so they vary across PostgreSQL, MySQL, MariaDB, and SQLite. Each index that `indexes(table)` returns also has a `type_name`, the index's type in lowercase as the database reports it, such as `btree` or `fulltext` on MySQL and MariaDB and `btree` or `gin` on PostgreSQL. SQLite reports none, so the list of a table's full-text indexes needs no database-specific query:
+
+```rust
+let full_text: Vec<String> = tx
+    .schema()
+    .indexes("posts")
+    .await?
+    .into_iter()
+    .filter(|index| index.type_name.as_deref() == Some("fulltext"))
+    .map(|index| index.name)
+    .collect();
+```

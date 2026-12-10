@@ -56,6 +56,10 @@ pub struct Index {
     pub unique: bool,
     /// Whether the index is the table's primary key.
     pub primary: bool,
+    /// The index's type as the database reports it, in lowercase, such as `btree`, `hash`,
+    /// `fulltext`, or `spatial` on MySQL and MariaDB, and `btree`, `gin`, `gist`, or `hnsw` on
+    /// PostgreSQL. SQLite has only B-tree indexes and reports none.
+    pub type_name: Option<String>,
 }
 
 impl Index {
@@ -551,6 +555,7 @@ impl<'a> Schema<'a> {
                         columns: primary,
                         unique: true,
                         primary: true,
+                        type_name: None,
                     });
                     indexes.sort_by(|a, b| a.name.cmp(&b.name));
                 }
@@ -573,8 +578,8 @@ async fn indexes(
                 "select ic.relname as name, (select string_agg(a.attname, ',' order by k.position) \
                  from unnest(i.indkey::int2[]) with ordinality as k(attnum, position) \
                  join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum) as columns, \
-                 i.indisunique::int as is_unique, i.indisprimary::int as is_primary \
-                 from pg_index i join pg_class ic on ic.oid = i.indexrelid \
+                 i.indisunique::int as is_unique, i.indisprimary::int as is_primary, am.amname::text as type_name \
+                 from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_am am on am.oid = ic.relam \
                  where i.indrelid = to_regclass($1) order by ic.relname"
                     .into(),
             )
@@ -582,7 +587,8 @@ async fn indexes(
         Driver::MySql | Driver::MariaDb => {
             on.query(
                 "select index_name as `name`, group_concat(column_name order by seq_in_index separator ',') as `columns`, \
-                 (min(non_unique) = 0) as `is_unique`, (index_name = 'PRIMARY') as `is_primary` \
+                 (min(non_unique) = 0) as `is_unique`, (index_name = 'PRIMARY') as `is_primary`, \
+                 lower(min(index_type)) as `type_name` \
                  from information_schema.statistics where table_schema = coalesce(?, database()) and table_name = ? \
                  group by index_name order by index_name"
                     .into(),
@@ -594,7 +600,7 @@ async fn indexes(
             on.query(
                 "select l.name as name, (select group_concat(name, ',') from \
                  (select name from pragma_index_info(l.name, ?2) order by seqno)) as columns, \
-                 l.\"unique\" as is_unique, (l.origin = 'pk') as is_primary \
+                 l.\"unique\" as is_unique, (l.origin = 'pk') as is_primary, null as type_name \
                  from pragma_index_list(?1, ?2) l order by l.name"
                     .into(),
             )
@@ -613,6 +619,7 @@ async fn indexes(
                     .unwrap_or_default(),
                 unique: row.try_get::<i64>("is_unique")? != 0,
                 primary: row.try_get::<i64>("is_primary")? != 0,
+                type_name: row.try_get("type_name")?,
             })
         })
         .collect::<Result<_>>()
