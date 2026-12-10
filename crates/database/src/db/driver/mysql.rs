@@ -378,10 +378,8 @@ fn session_settings(options: &MySqlOptions, version: (u16, u16, u16)) -> Result<
             statements.push(format!("SET NAMES {} COLLATE {collation}", options.charset));
         }
         // The handshake asks for `utf8mb4`, so only another character set needs `SET NAMES`...
-        None if !options.charset.eq_ignore_ascii_case("utf8mb4") && !options.charset.is_empty() => {
-            if name("character set", &options.charset).is_ok() {
-                statements.push(format!("SET NAMES {}", options.charset));
-            }
+        None if !options.charset.eq_ignore_ascii_case("utf8mb4") && name("character set", &options.charset).is_ok() => {
+            statements.push(format!("SET NAMES {}", options.charset));
         }
         None => {}
     }

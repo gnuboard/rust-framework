@@ -279,6 +279,8 @@ pub(crate) fn parse_postgres_url(raw: &str) -> Result<PostgresOptions> {
             "sslkey" => options.ssl_client_key = Some(value.into_owned().into()),
             "application_name" => options.application_name = Some(value.into_owned()),
             "options" => options.options = Some(value.into_owned()),
+            // An empty value keeps the server's time zone...
+            "time_zone" | "time-zone" => options.time_zone = Some(value.into_owned()).filter(|zone| !zone.is_empty()),
             "statement_cache_capacity" | "statement-cache-capacity" => {
                 options.statement_cache_capacity = value
                     .parse()
@@ -321,6 +323,8 @@ pub(crate) fn parse_mysql_url(raw: &str) -> Result<MySqlOptions> {
                 };
                 options = options.strict(strict);
             }
+            // An empty value keeps the server's time zone...
+            "time_zone" | "time-zone" => options.time_zone = Some(value.into_owned()).filter(|zone| !zone.is_empty()),
             "sql_mode" | "sql-mode" => {
                 options = options.modes(value.split(',').map(str::trim).filter(|mode| !mode.is_empty()));
             }

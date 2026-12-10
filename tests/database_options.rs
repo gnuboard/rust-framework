@@ -406,7 +406,7 @@ async fn mysql_sessions_take_the_collation_sql_mode_and_time_zone_they_ask_for()
 async fn mysql_sessions_may_keep_the_servers_time_zone() -> laravel::Result<()> {
     use laravel::config::database::MySqlOptions;
 
-    // A connection built from typed options keeps the server's time zone when asked...
+    // Typed options and an empty URL parameter keep the server's time zone...
     let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
     let parsed = url::Url::parse(&url).expect("a URL");
     let decode = |text: &str| {
@@ -423,13 +423,22 @@ async fn mysql_sessions_may_keep_the_servers_time_zone() -> laravel::Result<()> 
     if let Some(password) = parsed.password() {
         options = options.password(decode(password));
     }
-    let connection = manager().connect(ConnectionConfig::mysql(options))?;
-    let same: i64 = connection
-        .query("SELECT @@session.time_zone = @@global.time_zone")
-        .scalar()
-        .await?
-        .expect("a value");
-    assert_eq!(same, 1);
+    let separator = if url.contains('?') { '&' } else { '?' };
+    for config in [
+        ConnectionConfig::mysql(options),
+        ConnectionConfig::new(format!("{url}{separator}time_zone=")),
+    ] {
+        let connection = manager().connect(config)?;
+        let same: i64 = connection
+            .query("SELECT @@session.time_zone = @@global.time_zone")
+            .scalar()
+            .await?
+            .expect("a value");
+        assert_eq!(same, 1);
+    }
+    let connection = manager().connect(ConnectionConfig::new(format!("{url}{separator}time_zone=%2B09:00")))?;
+    let zone: Option<String> = connection.query("SELECT @@session.time_zone").scalar().await?;
+    assert_eq!(zone.as_deref(), Some("+09:00"));
     Ok(())
 }
 

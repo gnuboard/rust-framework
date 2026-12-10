@@ -206,7 +206,7 @@ fn database(env: &Env) -> Database {
 
 When replacing the default connection in code, set fields such as `max_connections` or `time_precision` on the `ConnectionConfig` if you need values other than the defaults.
 
-Each MySQL and MariaDB session runs in UTC, and each PostgreSQL session in `UTC`, unless you choose otherwise. `MySqlOptions` also sets each session's collation and SQL mode, as Laravel's `collation`, `strict`, and `modes` connection settings do. The URL parameters `collation`, `strict`, and `sql_mode` set the same:
+Each MySQL and MariaDB session runs in UTC, and each PostgreSQL session in `UTC`, unless you choose otherwise. `MySqlOptions` also sets each session's collation and SQL mode, as Laravel's `collation`, `strict`, and `modes` connection settings do. The URL parameters `collation`, `strict`, `sql_mode`, and `time_zone` set the same, and an empty `time_zone=` keeps the server's time zone:
 
 ```rust
 use laravel::config::database::{ConnectionConfig, MySqlOptions};
