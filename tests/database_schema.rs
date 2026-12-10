@@ -1,4 +1,4 @@
-use laravel::config::database::{ConnectionConfig, Database};
+use laravel::config::database::{ConnectionConfig, Database, SchemaOptions};
 use laravel::db::schema::{Blueprint, Change, Lock, ReferentialAction, TypeKind};
 use laravel::db::{self, Connection, DatabaseManager, Driver, col, values};
 
@@ -139,6 +139,105 @@ fn mysql_options_apply_to_created_tables() {
 
     assert_eq!(change(mysql()), expected("(_utf8mb4 X'6e6f6e65')"));
     assert_eq!(change(mariadb()), expected("'none'"));
+}
+
+/// A connection to `url` whose schema builder follows `options`.
+#[cfg(any(feature = "database-mysql", feature = "database-postgres"))]
+fn with_schema(url: &str, options: SchemaOptions) -> Connection {
+    DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(ConnectionConfig::new(url).schema(options))
+        .unwrap()
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn the_connections_string_length_applies_to_strings_and_chars_without_one() {
+    let tags = |table: &mut Blueprint| {
+        table.string("name");
+        table.char("code");
+        table.string("slug").length(255);
+        table.remember_token();
+        table.morphs("taggable");
+    };
+
+    assert_eq!(
+        sql(
+            &with_schema("mysql://localhost/laravel", SchemaOptions::new().string_length(191))
+                .schema()
+                .create("tags", tags)
+        )[0],
+        "create table `tags` (`name` varchar(191) not null, `code` char(191) not null, `slug` varchar(255) not null, `remember_token` varchar(100) null, `taggable_type` varchar(191) not null, `taggable_id` bigint unsigned not null)"
+    );
+    assert_eq!(
+        sql(
+            &with_schema("postgres://localhost/laravel", SchemaOptions::new().string_length(100))
+                .schema()
+                .alter("tags", |table| {
+                    table.string("label");
+                })
+        ),
+        [r#"alter table "tags" add column "label" varchar(100) not null"#]
+    );
+    assert!(
+        sql(&mysql().schema().create("tags", tags))[0]
+            .starts_with("create table `tags` (`name` varchar(255) not null, `code` char(255)"),
+        "the default length stays 255"
+    );
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
+fn the_connections_table_options_apply_to_created_mysql_tables() {
+    let options = SchemaOptions::new()
+        .charset("utf8mb4")
+        .collation("utf8mb4_unicode_ci")
+        .engine("InnoDB");
+    let flights = |table: &mut Blueprint| {
+        table.id();
+    };
+    let expected = "create table `flights` (`id` bigint unsigned not null auto_increment primary key) default character set utf8mb4 collate utf8mb4_unicode_ci engine = InnoDB";
+
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .create("flights", flights)),
+        [expected]
+    );
+    assert_eq!(
+        sql(&with_schema("mariadb://localhost/laravel", options.clone())
+            .schema()
+            .create("flights", flights)),
+        [expected]
+    );
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .create("flights", |table| {
+                table.id();
+                table.charset("latin1");
+                table.collation("latin1_swedish_ci");
+            })),
+        [
+            "create table `flights` (`id` bigint unsigned not null auto_increment primary key) default character set latin1 collate latin1_swedish_ci engine = InnoDB"
+        ],
+        "a table's own options come first"
+    );
+    assert_eq!(
+        sql(&with_schema("mysql://localhost/laravel", options.clone())
+            .schema()
+            .alter("flights", |table| {
+                table.string("name");
+            })),
+        ["alter table `flights` add `name` varchar(255) not null"],
+        "only `create` takes them"
+    );
+    assert_eq!(
+        sql(&with_schema("postgres://localhost/laravel", options)
+            .schema()
+            .create("flights", flights)),
+        [r#"create table "flights" ("id" bigserial not null primary key)"#],
+        "other databases ignore them"
+    );
 }
 
 fn types(table: &mut Blueprint) {

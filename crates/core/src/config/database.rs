@@ -230,6 +230,9 @@ pub struct ConnectionConfig {
     /// read that runs concurrently with a write may still use a reader, so await the write first.
     /// Defaults to `true`.
     pub sticky: bool,
+    /// How the [schema builder](crate::db::schema) writes this connection's tables, such as the
+    /// length of a `string` column that doesn't set one. Set it with [`schema`](Self::schema).
+    pub schema: SchemaOptions,
 }
 
 impl ConnectionConfig {
@@ -323,6 +326,7 @@ impl ConnectionConfig {
             write: None,
             read: None,
             sticky: true,
+            schema: SchemaOptions::new(),
         }
     }
 
@@ -470,6 +474,101 @@ impl ConnectionConfig {
 
         self
     }
+
+    /// Sets how the schema builder writes this connection's tables.
+    ///
+    /// ```
+    /// use laravel::config::database::{ConnectionConfig, SchemaOptions};
+    ///
+    /// let connection = ConnectionConfig::new("mysql://app@10.0.0.5/legacy").schema(
+    ///     SchemaOptions::new()
+    ///         .string_length(191)
+    ///         .charset("utf8mb4")
+    ///         .collation("utf8mb4_unicode_ci"),
+    /// );
+    ///
+    /// assert_eq!(connection.schema.string_length, 191);
+    /// ```
+    #[must_use]
+    pub fn schema(mut self, schema: SchemaOptions) -> Self {
+        self.schema = schema;
+
+        self
+    }
+}
+
+/// How the schema builder writes a connection's tables. Set it with
+/// [`ConnectionConfig::schema`].
+///
+/// The defaults keep the builder's own lengths and each database's own defaults, so set only the
+/// options that an existing schema, such as one that a Laravel PHP application made, needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SchemaOptions {
+    /// The length of `string` and `char` columns that don't set one, as Laravel's
+    /// `Schema::defaultStringLength` sets it. Defaults to 255.
+    pub string_length: u32,
+    /// The default character set of the tables that `create` makes on MySQL and MariaDB, unless
+    /// a table sets its own. Defaults to `None`, which keeps the database's default. Other
+    /// databases ignore it.
+    pub charset: Option<String>,
+    /// The default collation of the tables that `create` makes on MySQL and MariaDB, unless a
+    /// table sets its own. Defaults to `None`, which keeps the database's default. Other databases
+    /// ignore it.
+    pub collation: Option<String>,
+    /// The storage engine of the tables that `create` makes on MySQL and MariaDB, unless a table
+    /// sets its own. Defaults to `None`, which keeps the database's default. Other databases ignore
+    /// it.
+    pub engine: Option<String>,
+}
+
+impl Default for SchemaOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SchemaOptions {
+    /// Returns the default options: 255 characters for `string` and `char` columns, and the
+    /// database's own character set, collation, and engine.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            string_length: 255,
+            charset: None,
+            collation: None,
+            engine: None,
+        }
+    }
+
+    /// Sets the length of `string` and `char` columns that don't set one, such as 191 for indexed
+    /// `utf8mb4` columns on old MySQL servers.
+    #[must_use]
+    pub const fn string_length(mut self, length: u32) -> Self {
+        self.string_length = length;
+        self
+    }
+
+    /// Sets the default character set of new MySQL and MariaDB tables, such as `utf8mb4`.
+    #[must_use]
+    pub fn charset(mut self, charset: impl Into<String>) -> Self {
+        self.charset = Some(charset.into());
+        self
+    }
+
+    /// Sets the default collation of new MySQL and MariaDB tables, such as `utf8mb4_unicode_ci`.
+    #[must_use]
+    pub fn collation(mut self, collation: impl Into<String>) -> Self {
+        self.collation = Some(collation.into());
+        self
+    }
+
+    /// Sets the storage engine of new MySQL and MariaDB tables, such as `InnoDB`.
+    #[must_use]
+    pub fn engine(mut self, engine: impl Into<String>) -> Self {
+        self.engine = Some(engine.into());
+        self
+    }
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -486,6 +585,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("write", &self.write)
             .field("read", &self.read)
             .field("sticky", &self.sticky)
+            .field("schema", &self.schema)
             .finish()
     }
 }

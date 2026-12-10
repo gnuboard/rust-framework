@@ -34,6 +34,7 @@ use futures_util::future::BoxFuture;
 
 use self::compile::{Backslashes, Step};
 use crate::Result;
+use crate::config::database::ConnectionConfig;
 use crate::db::identifier::TableName;
 use crate::db::{AssertSqlSafe, Connection, Driver, Query, Transaction};
 use crate::error::ErrorInternals as _;
@@ -134,7 +135,7 @@ impl<'a> Schema<'a> {
     /// ```
     #[track_caller]
     pub fn create(self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Change<'a> {
-        let mut blueprint = Blueprint::new(self.on.table(&table.into()), self.on.time_precision());
+        let mut blueprint = Blueprint::new(self.on.table(&table.into()), self.on.config());
         define(&mut blueprint);
         self.change(Operation::Create(blueprint.with_column_constraints()))
     }
@@ -168,7 +169,7 @@ impl<'a> Schema<'a> {
     /// ```
     #[track_caller]
     pub fn alter(self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Change<'a> {
-        let mut blueprint = Blueprint::new(self.on.table(&table.into()), self.on.time_precision());
+        let mut blueprint = Blueprint::new(self.on.table(&table.into()), self.on.config());
         define(&mut blueprint);
         self.change(Operation::Alter(blueprint.with_column_constraints()))
     }
@@ -362,7 +363,7 @@ impl Change<'_> {
     pub fn to_sql(&self) -> Result<Vec<String>> {
         let steps = compile::plan(
             self.on.driver(),
-            self.on.prefix(),
+            self.on.config(),
             &self.operation,
             Backslashes::Unknown,
         )
@@ -392,7 +393,7 @@ impl<'a> IntoFuture for Change<'a> {
         } = self;
         Box::pin(async move {
             let mut on = on;
-            let backslashes = if compile::quotes_backslash(on.driver(), on.prefix(), &operation) {
+            let backslashes = if compile::quotes_backslash(on.driver(), on.config(), &operation) {
                 let mode = on
                     .query("select @@session.sql_mode".into())
                     .at(location)
@@ -403,7 +404,7 @@ impl<'a> IntoFuture for Change<'a> {
                 Backslashes::Unknown
             };
             let steps =
-                compile::plan(on.driver(), on.prefix(), &operation, backslashes).map_err(|error| error.at(location))?;
+                compile::plan(on.driver(), on.config(), &operation, backslashes).map_err(|error| error.at(location))?;
             match on {
                 On::Connection(connection) if connection.driver() == Driver::Sqlite => {
                     transaction(connection, async |tx| sqlite_steps(tx, location, steps).await)
@@ -561,19 +562,17 @@ impl On<'_> {
         }
     }
 
-    fn time_precision(&self) -> u8 {
+    /// The connection's configuration, whose prefix and schema options the change follows.
+    fn config(&self) -> &ConnectionConfig {
         match self {
-            Self::Connection(connection) => connection.configuration().time_precision,
-            Self::Transaction(tx) => tx.time_precision(),
+            Self::Connection(connection) => connection.configuration(),
+            Self::Transaction(tx) => tx.config(),
         }
     }
 
     /// The connection's table prefix.
     fn prefix(&self) -> &str {
-        match self {
-            Self::Connection(connection) => connection.table_prefix(),
-            Self::Transaction(tx) => tx.prefix(),
-        }
+        &self.config().prefix
     }
 
     /// The table that the application names `table`, as the database names it: with the
@@ -594,8 +593,7 @@ impl On<'_> {
 /// A transaction, erased so [`Schema`] needs one lifetime.
 trait Statements {
     fn driver(&self) -> Driver;
-    fn time_precision(&self) -> u8;
-    fn prefix(&self) -> &str;
+    fn config(&self) -> &ConnectionConfig;
     fn query(&mut self, sql: String) -> Query<'_>;
 }
 
@@ -604,12 +602,8 @@ impl Statements for Transaction<'_> {
         Self::driver(self)
     }
 
-    fn time_precision(&self) -> u8 {
-        Self::time_precision(self)
-    }
-
-    fn prefix(&self) -> &str {
-        self.table_prefix()
+    fn config(&self) -> &ConnectionConfig {
+        Self::config(self)
     }
 
     fn query(&mut self, sql: String) -> Query<'_> {

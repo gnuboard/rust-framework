@@ -122,6 +122,22 @@ You may configure these table options inside `create`. MySQL and MariaDB honor a
 | `table.collation("utf8mb4_unicode_ci")` | Sets the MySQL and MariaDB default collation |
 | `table.comment("Blog posts")` | Adds a comment on PostgreSQL, MySQL, and MariaDB. It works in `alter` too |
 
+To give every table that a connection creates the same character set, collation, or engine, set them once on the connection with `SchemaOptions` in `src/config/database.rs`, as Laravel's `charset`, `collation`, and `engine` connection settings do. A table's own `charset`, `collation`, or `engine` still comes first. `SchemaOptions::string_length` sets the length of `string` and `char` columns that don't set one, as Laravel's `Schema::defaultStringLength` does:
+
+```rust
+use laravel::config::database::{ConnectionConfig, SchemaOptions};
+
+database.add_connection(
+    "legacy",
+    ConnectionConfig::new("mysql://app@10.0.0.5/legacy").schema(
+        SchemaOptions::new()
+            .string_length(191)
+            .charset("utf8mb4")
+            .collation("utf8mb4_unicode_ci"),
+    ),
+);
+```
+
 <a name="columns"></a>
 ## Columns
 
@@ -138,7 +154,7 @@ The schema builder provides methods for adding every common column type to your 
 | `float`, `double` | A floating-point number |
 | `decimal(name, total, places)` | An exact decimal with `total` digits, `places` of them after the decimal point |
 | `boolean` | A boolean |
-| `char`, `string` | Text of up to 255 characters. Set another length with `.length(n)` |
+| `char`, `string` | Text of up to 255 characters, or the connection's [`string_length`](#table-options). Set another length with `.length(n)` |
 | `tiny_text`, `text`, `medium_text`, `long_text` | Longer text. Only MySQL and MariaDB distinguish the sizes |
 | `enumeration(name, ["draft", "published"])` | Text restricted to the listed allowed values |
 | `set(name, values)` | A MySQL and MariaDB `set` |

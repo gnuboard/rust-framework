@@ -1,6 +1,7 @@
 //! The definition of a new table, or the changes to an existing one, which the closure that
 //! [`Schema::create`] and [`Schema::alter`] take builds on a [`Blueprint`].
 
+use crate::config::database::ConnectionConfig;
 use crate::db::identifier::TableName;
 #[cfg(doc)]
 use crate::db::schema::Schema;
@@ -37,6 +38,8 @@ pub struct Blueprint {
     pub(crate) options: TableOptions,
     /// The connection's time precision, which time columns keep unless they set their own.
     time_precision: u8,
+    /// The connection's length of `string` and `char` columns that don't set one.
+    string_length: u32,
 }
 
 /// Options that apply to the table itself.
@@ -65,13 +68,14 @@ pub(crate) enum Command {
 }
 
 impl Blueprint {
-    pub(crate) fn new(table: TableName, time_precision: u8) -> Self {
+    pub(crate) fn new(table: TableName, config: &ConnectionConfig) -> Self {
         Self {
             table,
             columns: Vec::new(),
             commands: Vec::new(),
             options: TableOptions::default(),
-            time_precision,
+            time_precision: config.time_precision,
+            string_length: config.schema.string_length,
         }
     }
 
@@ -186,16 +190,18 @@ impl Blueprint {
         self.column(name, Type::Boolean)
     }
 
-    /// Add a fixed-length text column of 255 characters. Set another length with
-    /// [`ColumnDefinition::length`].
+    /// Add a fixed-length text column of 255 characters, or of the connection's
+    /// [`string_length`](crate::config::database::SchemaOptions::string_length). Set another length
+    /// with [`ColumnDefinition::length`].
     pub fn char(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
-        self.column(name, Type::Char(255))
+        self.column(name, Type::Char(self.string_length))
     }
 
-    /// Add a text column of up to 255 characters, as `varchar(255)`. Set another length with
-    /// [`ColumnDefinition::length`].
+    /// Add a text column of up to 255 characters, as `varchar(255)`, or of the connection's
+    /// [`string_length`](crate::config::database::SchemaOptions::string_length). Set another length
+    /// with [`ColumnDefinition::length`].
     pub fn string(&mut self, name: impl Into<String>) -> &mut ColumnDefinition {
-        self.column(name, Type::String(255))
+        self.column(name, Type::String(self.string_length))
     }
 
     /// Add a text column that holds up to 255 bytes on MySQL and MariaDB, and that is `text` on

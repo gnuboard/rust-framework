@@ -15,6 +15,7 @@ use super::blueprint::{
 use super::blueprint::{IndexKind, IntegerSize, Lock, Position, TextSize, Type, index_name};
 use super::sqlite::{Rebuild, Task};
 use crate::Result;
+use crate::config::database::{ConnectionConfig, SchemaOptions};
 use crate::db::builder::{Fragment, Parameters, render, search_language, sql_name};
 use crate::db::identifier::{TableName, quote};
 use crate::db::literal::escape;
@@ -54,25 +55,31 @@ impl Backslashes {
     }
 }
 
-/// Plan `operation`, whose tables already have the connection's `prefix`. The tables that its
-/// foreign keys reference get the prefix here.
-pub(crate) fn plan(driver: Driver, prefix: &str, operation: &Operation, backslashes: Backslashes) -> Result<Vec<Step>> {
-    Ddl::new(driver, prefix, backslashes).run(operation)
+/// Plan `operation` with the options of the connection whose `config` is given. Its tables already
+/// have the connection's prefix, and the tables that its foreign keys reference get it here.
+pub(crate) fn plan(
+    driver: Driver,
+    config: &ConnectionConfig,
+    operation: &Operation,
+    backslashes: Backslashes,
+) -> Result<Vec<Step>> {
+    Ddl::new(driver, config, backslashes).run(operation)
 }
 
 /// Whether the plan of `operation` quotes text that has a backslash, which MySQL and MariaDB read by
 /// the session's mode.
-pub(crate) fn quotes_backslash(driver: Driver, prefix: &str, operation: &Operation) -> bool {
-    let ddl = Ddl::new(driver, prefix, Backslashes::Escape);
+pub(crate) fn quotes_backslash(driver: Driver, config: &ConnectionConfig, operation: &Operation) -> bool {
+    let ddl = Ddl::new(driver, config, Backslashes::Escape);
     let quoted = ddl.quoted_backslash.clone();
     ddl.run(operation).is_ok() && quoted.get()
 }
 
 impl Ddl {
-    fn new(driver: Driver, prefix: &str, backslashes: Backslashes) -> Self {
+    fn new(driver: Driver, config: &ConnectionConfig, backslashes: Backslashes) -> Self {
         Self {
             driver,
-            prefix: prefix.to_owned(),
+            prefix: config.prefix.clone(),
+            schema: config.schema.clone(),
             backslashes,
             quoted_backslash: Rc::default(),
             steps: Vec::new(),
@@ -127,6 +134,8 @@ struct Ddl {
     driver: Driver,
     /// The connection's table prefix.
     prefix: String,
+    /// The connection's options for the tables it creates.
+    schema: SchemaOptions,
     /// How the session reads a backslash in a quoted string.
     backslashes: Backslashes,
     /// Whether the plan quoted text that has a backslash.
@@ -178,13 +187,14 @@ impl Ddl {
             definitions.join(", ")
         );
         if self.is_mysql() {
-            if let Some(charset) = &options.charset {
+            // A table's own options come before the connection's defaults...
+            if let Some(charset) = options.charset.as_ref().or(self.schema.charset.as_ref()) {
                 let _ = write!(sql, " default character set {}", sql_name(charset)?);
             }
-            if let Some(collation) = &options.collation {
+            if let Some(collation) = options.collation.as_ref().or(self.schema.collation.as_ref()) {
                 let _ = write!(sql, " collate {}", sql_name(collation)?);
             }
-            if let Some(engine) = &options.engine {
+            if let Some(engine) = options.engine.as_ref().or(self.schema.engine.as_ref()) {
                 let _ = write!(sql, " engine = {}", sql_name(engine)?);
             }
             if let Some(comment) = &options.comment {
