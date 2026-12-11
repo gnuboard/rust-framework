@@ -14,8 +14,10 @@ use crate::error::Result;
 use crate::errors::panic::catch_quietly;
 
 mod arguments;
+mod call;
 #[doc(hidden)]
 pub mod color;
+pub mod events;
 #[doc(hidden)]
 pub mod markup;
 mod output;
@@ -29,6 +31,7 @@ mod verbosity;
 
 #[doc(hidden)]
 pub use arguments::is_global_option;
+pub use call::{CalledCommand, call};
 use color::Colors;
 pub use markup::escape_markup;
 #[doc(hidden)]
@@ -527,6 +530,19 @@ impl Commands {
     }
 }
 
+/// The arguments after the command's name in `input`, which starts with the program.
+fn arguments_after(input: &[OsString], name: &str) -> Vec<String> {
+    let input: Vec<String> = input
+        .iter()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    match input.iter().position(|argument| argument == name) {
+        Some(at) => input[at + 1..].to_vec(),
+        None => input,
+    }
+}
+
 /// A command's first namespace, such as `cache` for `cache:clear`, or nothing for a bare command.
 fn namespace(name: &str) -> &str {
     name.split_once(':').map_or("", |(namespace, _)| namespace)
@@ -653,10 +669,29 @@ impl CommandsInternals for Commands {
             let _ = running.span.set(span);
         }
 
-        signals::SignalScope::new(console)
+        let arguments: Vec<String> = arguments_after(&input, &name);
+        events::dispatch(
+            &context,
+            events::CommandStarting {
+                command: name.clone(),
+                arguments,
+            },
+        )
+        .await;
+        let code = signals::SignalScope::new(console)
             .run((registered.run)(matches, console))
             .instrument(command_span(&context))
-            .await?
+            .await??;
+        events::dispatch(
+            &context,
+            events::CommandFinished {
+                command: name,
+                exit_code: code,
+            },
+        )
+        .await;
+
+        Ok(code)
     }
 }
 

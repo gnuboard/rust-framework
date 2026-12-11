@@ -587,6 +587,10 @@ pub trait Internals: Sized {
     /// Panics when the application wasn't built with a `T`, which is a bug in the framework.
     fn part<T: Send + Sync + 'static>(&self) -> &T;
 
+    /// What the framework built for the application under the type `T`, or `None` when the
+    /// application was built without one, such as a test's bare context.
+    fn try_part<T: Send + Sync + 'static>(&self) -> Option<&T>;
+
     /// Reports `error` to the application's reporter, and records it for the request's test response.
     fn report(&self, error: crate::Error);
 
@@ -713,6 +717,10 @@ impl Internals for Context {
 
     fn part<T: Send + Sync + 'static>(&self) -> &T {
         self.state.app.part()
+    }
+
+    fn try_part<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.state.app.parts.get()
     }
 
     fn report(&self, error: crate::Error) {

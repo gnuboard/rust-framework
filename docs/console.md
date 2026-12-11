@@ -234,6 +234,19 @@ A command's description is its doc comment. To show other descriptions, such as 
 
 To run console commands on a recurring schedule, configure them in the [task scheduler](scheduling.md).
 
+<a name="calling-commands"></a>
+### Calling commands from your code
+
+To run one of your application's commands from a handler, a job, or another command, as PHP Laravel's `Artisan::call` does, call `laravel::console::call` with the command's name and arguments. It returns the command's exit status and what it wrote:
+
+```rust
+let called = laravel::console::call(["cache:forget", "settings"]).await?;
+assert_eq!(called.exit_code, 0);
+println!("{}", called.output);
+```
+
+The command runs in this process, without prompts. Before a command runs, once its arguments parse, the console dispatches a `laravel::console::events::CommandStarting` [event](events.md) with the command's name and arguments, and after it returns, a `CommandFinished` event with its exit status, as PHP Laravel does. Listen for them to log or measure every command.
+
 <a name="writing-output"></a>
 ## Writing output
 

@@ -1588,3 +1588,81 @@ async fn listings_and_help_describe_commands_when_they_run() {
         .assert_output_contains("key:generate")
         .assert_output_missing("[ko] Generate");
 }
+
+/// Greet someone, and exit with the length of their name.
+#[derive(clap::Parser)]
+#[command(name = "greet")]
+struct Greet {
+    name: String,
+}
+
+#[laravel::console::command]
+impl Greet {
+    async fn handle(self, console: &mut Console) -> u8 {
+        console.line(format!("Hello, {}!", self.name));
+        console.error("to stderr");
+        u8::try_from(self.name.len()).unwrap_or(u8::MAX)
+    }
+}
+
+#[tokio::test]
+async fn commands_can_be_called_from_anywhere_and_dispatch_events() {
+    use laravel::console::events::{CommandFinished, CommandStarting};
+    use laravel::event::Event;
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<Greet>();
+        })
+        .with_events({
+            let seen = Arc::clone(&seen);
+            move |events, _| {
+                let starting = Arc::clone(&seen);
+                events.listen(move |event: Event<CommandStarting>| {
+                    let seen = Arc::clone(&starting);
+                    async move {
+                        seen.lock()
+                            .unwrap()
+                            .push(format!("starting {} {:?}", event.command, event.arguments));
+                    }
+                });
+                let finished = Arc::clone(&seen);
+                events.listen(move |event: Event<CommandFinished>| {
+                    let seen = Arc::clone(&finished);
+                    async move {
+                        seen.lock()
+                            .unwrap()
+                            .push(format!("finished {} {}", event.command, event.exit_code));
+                    }
+                });
+            }
+        })
+        .create();
+
+    let called = app
+        .scope(async || laravel::console::call(["greet", "Taylor"]).await)
+        .await
+        .unwrap();
+    assert_eq!(called.exit_code, 6);
+    assert_eq!(called.output, "Hello, Taylor!\n");
+    assert!(called.error_output.contains("to stderr"), "{}", called.error_output);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [r#"starting greet ["Taylor"]"#, "finished greet 6"]
+    );
+
+    app.command("greet Abigail").await.assert_exit_code(7);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        4,
+        "a command the console runs dispatches them too"
+    );
+
+    let missing = app
+        .scope(async || laravel::console::call(["missing:command"]).await)
+        .await
+        .unwrap();
+    assert_eq!(missing.exit_code, 2, "an unknown command is a usage error");
+}
