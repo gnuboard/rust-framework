@@ -111,6 +111,60 @@ impl Queue {
 
         self
     }
+
+    /// Sets the columns that every `database` connection, the failed jobs table, and the batches
+    /// tables use, such as to share the tables that a Laravel application's migrations created.
+    ///
+    /// ```
+    /// use laravel::config::queue::{ConnectionConfig, Queue, TableFormat};
+    ///
+    /// let mut queue = Queue::default();
+    /// queue.table_format(TableFormat::Laravel);
+    ///
+    /// let ConnectionConfig::Database(database) = &queue.connections["database"] else {
+    ///     unreachable!()
+    /// };
+    /// assert_eq!(database.format, TableFormat::Laravel);
+    /// assert_eq!(queue.batches.format, TableFormat::Laravel);
+    /// ```
+    ///
+    /// A connection added afterwards keeps its own format.
+    pub fn table_format(&mut self, format: TableFormat) -> &mut Self {
+        for connection in self.connections.values_mut() {
+            if let ConnectionConfig::Database(database) = connection {
+                database.format = format;
+            }
+        }
+        if let FailedJobs::Database(failed) = &mut self.failed {
+            failed.format = format;
+        }
+        self.batches.format = format;
+
+        self
+    }
+}
+
+/// The columns of the tables that the `database` queue driver, failed jobs, and batches use.
+///
+/// | | [`Framework`](Self::Framework) | [`Laravel`](Self::Laravel) |
+/// | --- | --- | --- |
+/// | Times in `jobs` and `job_batches` | Timestamp columns | Integer columns of Unix seconds |
+/// | A failed job's ID and error | `job_id` and `error` | `uuid` and `exception` |
+/// | The jobs of a batch | A row each in `job_batch_jobs` | The IDs of the failed ones in `job_batches.failed_job_ids` |
+///
+/// [`Laravel`](Self::Laravel) reads and writes the tables that Laravel's `jobs`, `failed_jobs`,
+/// and `job_batches` migrations create. A batch's counts, and when its callbacks run, follow the
+/// framework's rules in both formats. Without a row for each job, a batch in Laravel's format
+/// can't tell a job that succeeds twice, such as after its reservation lapsed, from two jobs, so
+/// it counts both, as Laravel does. The payloads are the framework's in both formats, so a
+/// Laravel worker can't run the framework's jobs, nor the other way around.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TableFormat {
+    /// The tables that the framework's `queue::table!` migration creates.
+    #[default]
+    Framework,
+    /// The tables that Laravel's migrations create.
+    Laravel,
 }
 
 /// Where a named connection keeps its jobs.
@@ -286,22 +340,33 @@ pub struct DatabaseQueue {
     pub table: String,
     /// The queue that jobs join when they don't name one.
     pub queue: String,
+    /// The columns of the table. The default is [`TableFormat::Framework`].
+    pub format: TableFormat,
+    /// How long a reservation lasts before another worker may take the job. The default is 60
+    /// seconds.
+    pub retry_after: ExactDuration,
 }
 
+/// How long a `database` connection's reservation lasts when the connection doesn't set one.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl DatabaseQueue {
-    /// Returns a connection that uses the default database connection, the `jobs` table, and the
-    /// `default` queue.
+    /// Returns a connection that uses the default database connection, the `jobs` table in the
+    /// framework's format, and the `default` queue, with 60-second reservations.
     #[must_use]
     pub fn new() -> Self {
         Self {
             connection: None,
             table: "jobs".into(),
             queue: "default".into(),
+            format: TableFormat::Framework,
+            retry_after: RETRY_AFTER.into(),
         }
     }
 
-    /// Returns a connection that reads `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, and `DB_QUEUE`. A
-    /// variable that isn't set keeps the default from [`DatabaseQueue::new`].
+    /// Returns a connection that reads `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, `DB_QUEUE`, and
+    /// `DB_QUEUE_RETRY_AFTER`, in seconds. A variable that isn't set keeps the default from
+    /// [`DatabaseQueue::new`].
     pub fn from_env(env: &Env) -> Self {
         let queue = Self::new();
 
@@ -309,7 +374,40 @@ impl DatabaseQueue {
             connection: env.get("DB_QUEUE_CONNECTION").or(queue.connection),
             table: env.get("DB_QUEUE_TABLE").unwrap_or(queue.table),
             queue: env.get("DB_QUEUE").unwrap_or(queue.queue),
+            format: queue.format,
+            retry_after: env
+                .get::<u64>("DB_QUEUE_RETRY_AFTER")
+                .map_or(queue.retry_after, |seconds| {
+                    std::time::Duration::from_secs(seconds).into()
+                }),
         }
+    }
+
+    /// Sets the columns of the table, such as [`TableFormat::Laravel`] for the table that
+    /// Laravel's `jobs` migration creates.
+    #[must_use]
+    pub const fn format(mut self, format: TableFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// Sets how long a reservation lasts before another worker may take the job, as Laravel's
+    /// `retry_after` does.
+    ///
+    /// ```
+    /// use laravel::config::queue::DatabaseQueue;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let long_jobs = DatabaseQueue::new().queue("long").retry_after(65.minutes());
+    /// ```
+    ///
+    /// A worker renews the reservation of the job it's running every 15 seconds, so a job that
+    /// runs longer than `retry_after` keeps its reservation, and a longer `retry_after` only
+    /// delays retrying the jobs of a worker that stopped. Keep it above 15 seconds.
+    #[must_use]
+    pub fn retry_after(mut self, retry_after: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.retry_after = crate::clock::exact_duration(retry_after).into();
+        self
     }
 
     /// Sets the named database connection to use instead of the default connection.
@@ -792,15 +890,19 @@ pub struct DatabaseFailedJobs {
     pub connection: Option<String>,
     /// The table, optionally qualified by its schema, such as `queue.failed_jobs`.
     pub table: String,
+    /// The columns of the table. The default is [`TableFormat::Framework`].
+    pub format: TableFormat,
 }
 
 impl DatabaseFailedJobs {
-    /// Returns failed jobs kept in the `failed_jobs` table of the default database connection.
+    /// Returns failed jobs kept in the `failed_jobs` table of the default database connection, in
+    /// the framework's format.
     #[must_use]
     pub fn new() -> Self {
         Self {
             connection: None,
             table: "failed_jobs".into(),
+            format: TableFormat::Framework,
         }
     }
 
@@ -812,7 +914,16 @@ impl DatabaseFailedJobs {
         Self {
             connection: env.get("DB_QUEUE_FAILED_CONNECTION").or(failed.connection),
             table: env.get("DB_QUEUE_FAILED_TABLE").unwrap_or(failed.table),
+            format: failed.format,
         }
+    }
+
+    /// Sets the columns of the table, such as [`TableFormat::Laravel`] for the `uuid` and
+    /// `exception` columns of the table that Laravel's `failed_jobs` migration creates.
+    #[must_use]
+    pub const fn format(mut self, format: TableFormat) -> Self {
+        self.format = format;
+        self
     }
 
     /// Sets the named database connection to use instead of the default connection.
@@ -853,20 +964,32 @@ pub struct DatabaseBatches {
     pub connection: Option<String>,
     /// The table of batches, optionally qualified by its schema.
     pub table: String,
-    /// The table of the batches' jobs, optionally qualified by its schema.
+    /// The table of the batches' jobs, optionally qualified by its schema. Batches in
+    /// [`TableFormat::Laravel`] don't use it.
     pub jobs_table: String,
+    /// The columns of the tables. The default is [`TableFormat::Framework`].
+    pub format: TableFormat,
 }
 
 impl DatabaseBatches {
     /// Returns batches kept in the `job_batches` and `job_batch_jobs` tables of the default
-    /// database connection.
+    /// database connection, in the framework's format.
     #[must_use]
     pub fn new() -> Self {
         Self {
             connection: None,
             table: "job_batches".into(),
             jobs_table: "job_batch_jobs".into(),
+            format: TableFormat::Framework,
         }
+    }
+
+    /// Sets the columns of the tables, such as [`TableFormat::Laravel`] for the table that
+    /// Laravel's `job_batches` migration creates, which needs no table for the batches' jobs.
+    #[must_use]
+    pub const fn format(mut self, format: TableFormat) -> Self {
+        self.format = format;
+        self
     }
 
     /// Sets the named database connection to use instead of the default connection.
@@ -908,6 +1031,7 @@ mod tests {
             ("DB_QUEUE_CONNECTION", "jobs"),
             ("DB_QUEUE_TABLE", "queued_jobs"),
             ("DB_QUEUE", "emails"),
+            ("DB_QUEUE_RETRY_AFTER", "90"),
             ("DB_QUEUE_FAILED_CONNECTION", "audit"),
             ("DB_QUEUE_FAILED_TABLE", "dead_jobs"),
             ("REDIS_QUEUE_CONNECTION", "queues"),
@@ -922,6 +1046,8 @@ mod tests {
                 connection: Some("jobs".into()),
                 table: "queued_jobs".into(),
                 queue: "emails".into(),
+                format: TableFormat::Framework,
+                retry_after: std::time::Duration::from_secs(90).into(),
             })
         );
         assert_eq!(
@@ -933,9 +1059,31 @@ mod tests {
             FailedJobs::Database(DatabaseFailedJobs {
                 connection: Some("audit".into()),
                 table: "dead_jobs".into(),
+                format: TableFormat::Framework,
             })
         );
         assert_eq!(Queue::from_env(&Env::default()), Queue::default());
+    }
+
+    #[test]
+    fn the_table_format_applies_to_every_database_table() {
+        let mut queue = Queue::default();
+        queue.add_connection("long", DatabaseQueue::new().queue("long"));
+        queue.table_format(TableFormat::Laravel);
+
+        for name in ["database", "long"] {
+            let ConnectionConfig::Database(database) = &queue.connections[name] else {
+                panic!("`{name}` uses the database driver");
+            };
+            assert_eq!(database.format, TableFormat::Laravel);
+            assert_eq!(*database.retry_after, std::time::Duration::from_secs(60));
+        }
+        assert_eq!(
+            queue.failed,
+            DatabaseFailedJobs::new().format(TableFormat::Laravel).into()
+        );
+        assert_eq!(queue.batches.format, TableFormat::Laravel);
+        assert_eq!(queue.connections["redis"], RedisQueue::new().into());
     }
 
     #[test]

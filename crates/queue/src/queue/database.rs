@@ -5,13 +5,13 @@ use jiff::Timestamp;
 use tokio::sync::watch;
 
 use super::driver::{ReserveUntil, is_stopped};
-use super::{Driver, JobId, LEASE, QueueSizes, Reservation, ReservedJob};
+use super::{Driver, JobId, QueueSizes, Reservation, ReservedJob};
 use crate::clock::system_timestamp;
-use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue};
+use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue, TableFormat};
 use crate::container::{Container, ContainerInternals as _};
 use crate::db::{
-    Builder, BuilderInternals as _, Condition, Connection, DatabaseManager, Driver as DatabaseDriver, Expr, Values,
-    col, values,
+    Builder, BuilderInternals as _, Condition, Connection, DatabaseManager, Driver as DatabaseDriver, Expr, Value,
+    Values, col, values,
 };
 use crate::error::Result;
 
@@ -22,6 +22,7 @@ pub(crate) struct Jobs {
     database: Arc<DatabaseManager>,
     connection: Option<String>,
     table: String,
+    times: Times,
 }
 
 impl Jobs {
@@ -30,6 +31,10 @@ impl Jobs {
             database,
             connection: config.connection.clone(),
             table: config.table.clone(),
+            times: Times {
+                format: config.format,
+                lease: *config.retry_after,
+            },
         }
     }
 
@@ -39,7 +44,7 @@ impl Jobs {
 
     async fn reserve_first(&self, queues: &[String], stop: Option<&watch::Receiver<bool>>) -> Result<Option<Reserved>> {
         let connection = connection(&self.database, self.connection.as_deref())?;
-        let table = Table(connection.table(self.table.as_str()));
+        let table = Table(connection.table(self.table.as_str()), self.times);
         for queue in queues {
             if is_stopped(stop) {
                 return Ok(None);
@@ -59,7 +64,7 @@ impl Driver for Jobs {
     async fn push(&self, queue: &str, payload: String, delay: Duration) -> Result<()> {
         let now = system_timestamp();
         self.table()?
-            .insert(job(queue, payload, later(now, delay), now))
+            .insert(self.times.job(queue, payload, later(now, delay), now))
             .await?;
 
         Ok(())
@@ -81,7 +86,7 @@ impl Driver for Jobs {
             let rows: Vec<Values> = payloads
                 .by_ref()
                 .take(BULK_ROWS)
-                .map(|payload| job(queue, payload, now, now))
+                .map(|payload| self.times.job(queue, payload, now, now))
                 .collect();
             table.insert(rows).await?;
         }
@@ -91,18 +96,27 @@ impl Driver for Jobs {
 
     async fn sizes(&self, queue: &str) -> Result<Option<QueueSizes>> {
         let now = system_timestamp();
+        let times = self.times;
         let jobs = self.table()?.filter(col("queue").eq(queue)).use_write_connection();
-        let pending = jobs.clone().filter(available(now));
+        let pending = jobs.clone().filter(times.available(now));
         let delayed = jobs
             .clone()
-            .filter(col("reserved_at").is_null() & col("available_at").gt(now));
-        let reserved = jobs.filter(col("reserved_at").gt(lease_start(now)));
+            .filter(col("reserved_at").is_null() & col("available_at").gt(times.at(now)));
+        let reserved = jobs.filter(col("reserved_at").gt(times.lease_start(now)));
+        let oldest = pending.clone().order_by("id");
+        let oldest_pending = match times.format {
+            TableFormat::Framework => oldest.value::<Timestamp>("created_at").await?,
+            TableFormat::Laravel => oldest
+                .value::<i64>("created_at")
+                .await?
+                .and_then(|seconds| Timestamp::from_second(seconds).ok()),
+        };
 
         Ok(Some(QueueSizes {
             pending: pending.count().await?,
             delayed: delayed.count().await?,
             reserved: reserved.count().await?,
-            oldest_pending: pending.order_by("id").value::<Timestamp>("created_at").await?,
+            oldest_pending,
             approximate: false,
         }))
     }
@@ -114,24 +128,43 @@ impl ReserveUntil for Jobs {
     }
 }
 
-fn job(queue: &str, payload: String, available_at: Timestamp, created_at: Timestamp) -> Values {
-    values! {
-        queue: queue,
-        payload: payload,
-        attempts: 0,
-        available_at: available_at,
-        created_at: created_at,
+/// How a connection's table keeps times, and how long its reservations last.
+#[derive(Clone, Copy)]
+struct Times {
+    format: TableFormat,
+    lease: Duration,
+}
+
+impl Times {
+    /// The column value for `time`: a timestamp, or the Unix seconds of Laravel's integer columns.
+    fn at(self, time: Timestamp) -> Value<'static> {
+        match self.format {
+            TableFormat::Framework => Value::Timestamp(Some(time)),
+            TableFormat::Laravel => Value::BigInteger(Some(time.as_second())),
+        }
     }
-}
 
-/// Whether a worker can take a job now: it's past its delay and unreserved, or its reservation lapsed.
-fn available(now: Timestamp) -> Condition {
-    (col("reserved_at").is_null() & col("available_at").le(now)) | col("reserved_at").le(lease_start(now))
-}
+    fn job(self, queue: &str, payload: String, available_at: Timestamp, created_at: Timestamp) -> Values {
+        values! {
+            queue: queue,
+            payload: payload,
+            attempts: 0,
+            available_at: self.at(available_at),
+            created_at: self.at(created_at),
+        }
+    }
 
-/// When a reservation made now would have to have started to still hold.
-fn lease_start(now: Timestamp) -> Timestamp {
-    now.checked_sub(LEASE).unwrap_or(Timestamp::MIN)
+    /// Whether a worker can take a job now: it's past its delay and unreserved, or its reservation
+    /// lapsed.
+    fn available(self, now: Timestamp) -> Condition {
+        (col("reserved_at").is_null() & col("available_at").le(self.at(now)))
+            | col("reserved_at").le(self.lease_start(now))
+    }
+
+    /// When a reservation made now would have to have started to still hold.
+    fn lease_start(self, now: Timestamp) -> Value<'static> {
+        self.at(now.checked_sub(self.lease).unwrap_or(Timestamp::MIN))
+    }
 }
 
 fn later(now: Timestamp, delay: Duration) -> Timestamp {
@@ -139,7 +172,7 @@ fn later(now: Timestamp, delay: Duration) -> Timestamp {
 }
 
 #[derive(Clone)]
-struct Table(Builder);
+struct Table(Builder, Times);
 
 impl Table {
     /// The job with `id`, while it's on its `attempts`th attempt. A worker that claims it moves it to the next
@@ -161,7 +194,7 @@ impl Table {
             .0
             .clone()
             .select(["id"])
-            .filter(col("queue").eq(queue) & available(now))
+            .filter(col("queue").eq(queue) & self.1.available(now))
             .order_by("id")
             .limit(1)
             .skip_locked();
@@ -170,7 +203,7 @@ impl Table {
             .clone()
             .select(["id", "queue", "payload", "attempts"])
             .filter(col("id").eq(next))
-            .update_returning_first(values! { attempts: col("attempts") + 1, reserved_at: now })
+            .update_returning_first(values! { attempts: col("attempts") + 1, reserved_at: self.1.at(now) })
             .await?;
 
         Ok(row.map(|(id, queue, payload, attempts)| Reserved {
@@ -189,7 +222,7 @@ impl Table {
                     .0
                     .clone()
                     .select(["id", "queue", "payload", "attempts"])
-                    .filter(col("queue").eq(queue) & available(now))
+                    .filter(col("queue").eq(queue) & self.1.available(now))
                     .order_by("id")
                     .skip_locked()
                     .first()
@@ -202,7 +235,7 @@ impl Table {
                 self.0
                     .clone()
                     .filter(col("id").eq(id))
-                    .update(values! { attempts: next_attempts, reserved_at: now })
+                    .update(values! { attempts: next_attempts, reserved_at: self.1.at(now) })
                     .await?;
 
                 Ok(Some(Reserved {
@@ -248,7 +281,7 @@ impl ReservedJob for Reserved {
         let renewed = self
             .reservation()
             .filter(!col("reserved_at").is_null())
-            .update(values! { reserved_at: system_timestamp() })
+            .update(values! { reserved_at: self.table.1.at(system_timestamp()) })
             .await?;
 
         Ok(Reservation::held_if(renewed > 0))
@@ -265,7 +298,7 @@ impl ReservedJob for Reserved {
             .reservation()
             .update(values! {
                 reserved_at: None::<Expr>,
-                available_at: later(system_timestamp(), delay),
+                available_at: self.table.1.at(later(system_timestamp(), delay)),
             })
             .await?;
 
@@ -285,33 +318,44 @@ pub(crate) struct FailedJob {
 
 type FailedRow = (String, String, String, String, String, Timestamp);
 
-pub(crate) struct Failed(Builder);
+pub(crate) struct Failed(Builder, TableFormat);
 
 impl Failed {
-    const COLUMNS: [&str; 6] = ["job_id", "connection", "queue", "payload", "error", "failed_at"];
-
     pub(crate) fn new(database: &DatabaseManager, config: &DatabaseFailedJobs) -> Result<Self> {
         let connection = connection(database, config.connection.as_deref())?;
 
-        Ok(Self(connection.table(config.table.as_str())))
+        Ok(Self(connection.table(config.table.as_str()), config.format))
+    }
+
+    /// The columns of the job's ID and its error: the framework's own, or Laravel's.
+    const fn id_and_error(&self) -> (&'static str, &'static str) {
+        match self.1 {
+            TableFormat::Framework => ("job_id", "error"),
+            TableFormat::Laravel => ("uuid", "exception"),
+        }
+    }
+
+    fn columns(&self) -> [&'static str; 6] {
+        let (id, error) = self.id_and_error();
+
+        [id, "connection", "queue", "payload", error, "failed_at"]
     }
 
     fn job(&self, id: JobId) -> Builder {
-        self.0.clone().filter(col("job_id").eq(id.to_string()))
+        self.0.clone().filter(col(self.id_and_error().0).eq(id.to_string()))
     }
 
     pub(crate) async fn record(&self, job: &FailedJob) -> Result<()> {
         self.forget(job.id).await?;
-        self.0
-            .insert(values! {
-                job_id: job.id.to_string(),
-                connection: job.connection.as_str(),
-                queue: job.queue.as_str(),
-                payload: job.payload.as_str(),
-                error: job.error.as_str(),
-                failed_at: job.failed_at,
-            })
-            .await?;
+        let (id, error) = self.id_and_error();
+        let row = Values::new()
+            .set(id, job.id.to_string())
+            .set("connection", job.connection.as_str())
+            .set("queue", job.queue.as_str())
+            .set("payload", job.payload.as_str())
+            .set(error, job.error.as_str())
+            .set("failed_at", job.failed_at);
+        self.0.insert(row).await?;
 
         Ok(())
     }
@@ -320,7 +364,7 @@ impl Failed {
         let rows: Vec<FailedRow> = self
             .0
             .clone()
-            .select(Self::COLUMNS)
+            .select(self.columns())
             .order_by(col("id").desc())
             .get()
             .await?;
@@ -331,7 +375,7 @@ impl Failed {
     pub(crate) async fn find(&self, id: JobId) -> Result<Option<FailedJob>> {
         let row: Option<FailedRow> = self
             .job(id)
-            .select(Self::COLUMNS)
+            .select(self.columns())
             .use_write_connection()
             .first()
             .await?;

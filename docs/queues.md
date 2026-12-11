@@ -85,6 +85,7 @@ By default, Laravel uses the `database` queue connection and stores queued jobs 
 | --- | --- | --- |
 | `QUEUE_CONNECTION` | The default connection | `database` |
 | `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, `DB_QUEUE` | The `database` connection's database connection, table, and default queue | The default database connection, `jobs`, and `default` |
+| `DB_QUEUE_RETRY_AFTER` | How many seconds a `database` connection's [reservation](#reservations-and-retry_after) lasts | `60` |
 | `REDIS_QUEUE_CONNECTION`, `REDIS_QUEUE` | The `redis` connection's Redis connection and default queue | `default` and `default` |
 | `DB_QUEUE_FAILED_CONNECTION`, `DB_QUEUE_FAILED_TABLE` | Where [failed jobs](#failed-jobs) are stored | The default database connection and `failed_jobs` |
 
@@ -190,6 +191,41 @@ use laravel::config::queue::FailedJobs;
 
 queue.failed = FailedJobs::Discard;
 ```
+
+<a name="reservations-and-retry_after"></a>
+#### Reservations and `retry_after`
+
+A worker reserves the job it takes, and the reservation lasts 60 seconds unless the connection sets `retry_after`. The worker renews the reservation every 15 seconds while the job runs, so a long job keeps it. When a worker stops without finishing its job, another worker takes the job once the reservation lapses. Give each `database` connection its own `retry_after`, as Laravel's `retry_after` option does:
+
+```rust
+use laravel::config::queue::DatabaseQueue;
+use laravel::time::ToSpan;
+
+queue.add_connection("long", DatabaseQueue::new().queue("long").retry_after(65.minutes()));
+```
+
+Keep `retry_after` above the 15 seconds between renewals.
+
+<a name="laravels-tables"></a>
+#### Laravel's tables
+
+To share the tables that a Laravel application's `jobs`, `failed_jobs`, and `job_batches` migrations created, set the table format to `TableFormat::Laravel`:
+
+```rust
+use laravel::config::queue::TableFormat;
+
+queue.table_format(TableFormat::Laravel);
+```
+
+`table_format` sets every `database` connection, the failed jobs table, and the batches table at once, and `DatabaseQueue::format`, `DatabaseFailedJobs::format`, and `DatabaseBatches::format` set one of them. In Laravel's format:
+
+| Table | Columns |
+| --- | --- |
+| `jobs` | `reserved_at`, `available_at`, and `created_at` hold Unix seconds |
+| `failed_jobs` | A failed job's ID is in `uuid` and its error in `exception` |
+| `job_batches` | `created_at`, `cancelled_at`, and `finished_at` hold Unix seconds, an unnamed batch's `name` is empty, and `failed_job_ids` lists the batch's failed jobs, so there's no `job_batch_jobs` table |
+
+The payloads stay the framework's own, so the framework's workers and Laravel's workers can't run each other's jobs. A batch's counts and callbacks follow the framework's rules in both formats. Without a row for each of its jobs, a batch in Laravel's format counts a job that succeeds twice, such as after its reservation lapsed, twice, as Laravel does.
 
 <a name="redis"></a>
 ### Redis

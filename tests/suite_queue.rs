@@ -16,6 +16,8 @@ mod queue_callbacks;
 mod queue_chains;
 mod queue_debounce;
 mod queue_drivers;
+#[cfg(feature = "database-sqlite")]
+mod queue_laravel_tables;
 mod queue_listeners;
 mod queue_middleware;
 #[cfg(feature = "database-sqlite")]
