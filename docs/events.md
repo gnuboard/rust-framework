@@ -178,6 +178,32 @@ Because no caller awaits the task, Laravel [reports](errors.md) any listener err
 > [!WARNING]
 > Background events are kept only in memory and are not retried, so a crash or restart can lose them. For work that must complete reliably, use a [queued listener](#queued-listeners).
 
+<a name="listing-listeners"></a>
+### Listing listeners
+
+`event::listeners::<OrderPlaced>()` returns the type names of an event's listeners in the order they run, and `event::has_listeners::<OrderPlaced>()` tells you whether it has any, as PHP Laravel's `getListeners` and `hasListeners` do. A `Dispatcher` answers the same questions while you register listeners.
+
+<a name="named-events"></a>
+### Named events
+
+PHP Laravel also dispatches events by name, such as `hooks.user.created`, and listens with patterns, such as `hooks.*`. Named events do the same. A named listener receives a `NamedEvent` with the event's `name` and its `payload` as JSON, and may be registered, or removed, while the application runs:
+
+```rust
+use laravel::event::{self, NamedEvent};
+
+let id = event::listen_named("hooks.*", |event: NamedEvent| async move {
+    tracing::info!(hook = %event.name, payload = %event.payload, "Hook ran");
+    Ok(())
+});
+
+event::dispatch_named("hooks.user.created", json!({"id": 7})).await?;
+
+event::forget_named("hooks.*");   // the listeners registered with that pattern
+event::forget_listener(id);       // or one listener
+```
+
+Dispatching runs the listeners for the name itself, then those whose pattern matches it, each in the order they were registered. `has_named_listeners` and `named_listeners` look a name up as dispatching does. To register a named listener at setup, call `listen_named` on the `Dispatcher` in `with_events`. Unlike typed events, a named event runs its listeners at once, even inside a database transaction, and event fakes don't record it.
+
 <a name="queued-listeners"></a>
 ## Queued listeners
 

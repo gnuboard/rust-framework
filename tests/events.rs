@@ -580,3 +580,72 @@ async fn testing_runs_one_listener_with_swapped_services() {
         .unwrap_err();
     assert_eq!(error.to_string(), "listener failed");
 }
+
+#[tokio::test]
+async fn listeners_can_be_counted_and_named_events_listened_for_while_the_application_runs() {
+    use laravel::event::NamedEvent;
+
+    struct Counted;
+    struct Unheard;
+    async fn first(_: Event<Counted>) {}
+    async fn second(_: Event<Counted>) {}
+
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events({
+            let seen = Arc::clone(&seen);
+            move |events, _| {
+                events.listen(first).listen(second);
+                events.listen_named("hooks.*", move |event: NamedEvent| {
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        seen.lock()
+                            .unwrap()
+                            .push(format!("wildcard {} {}", event.name, event.payload));
+                        Ok(())
+                    }
+                });
+            }
+        })
+        .create();
+
+    app.scope(async || {
+        assert_eq!(event::listeners::<Counted>().len(), 2);
+        assert!(event::listeners::<Counted>()[0].ends_with("first"));
+        assert!(event::has_listeners::<Counted>());
+        assert!(!event::has_listeners::<Unheard>());
+
+        let exact = event::listen_named("hooks.user.created", {
+            let seen = Arc::clone(&seen);
+            move |event: NamedEvent| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.lock().unwrap().push(format!("exact {}", event.payload["id"]));
+                    Ok(())
+                }
+            }
+        });
+        assert_eq!(event::named_listeners("hooks.user.created").len(), 2);
+        assert!(event::has_named_listeners("hooks.post.deleted"));
+        assert!(!event::has_named_listeners("orders.shipped"));
+
+        event::dispatch_named("hooks.user.created", serde_json::json!({"id": 7})).await?;
+        event::dispatch_named("orders.shipped", ()).await?;
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["exact 7", r#"wildcard hooks.user.created {"id":7}"#],
+            "the name's own listeners run before the patterns'"
+        );
+
+        assert!(event::forget_listener(exact));
+        assert!(!event::forget_listener(exact));
+        assert_eq!(event::forget_named("hooks.*"), 1);
+        assert!(!event::has_named_listeners("hooks.user.created"));
+        event::dispatch_named("hooks.user.created", 1).await?;
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}

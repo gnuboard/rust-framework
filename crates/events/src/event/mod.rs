@@ -2,9 +2,14 @@
 
 mod broadcast;
 mod fake;
+mod named;
 mod queued;
 
 pub use fake::{EventFake, fake};
+pub use named::{
+    ListenerId, NamedEvent, dispatch_named, forget_listener, forget_named, has_named_listeners, listen_named,
+    named_listeners,
+};
 #[doc(hidden)]
 pub use queued::__Queued;
 pub use queued::{Queued, QueuedListener};
@@ -226,6 +231,8 @@ type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>
 
 struct Registered {
     call: Call,
+    /// The listener's type name, as [`Dispatcher::listeners`] lists it.
+    name: &'static str,
     #[cfg_attr(
         not(feature = "database"),
         expect(dead_code, reason = "only transactions hold listeners until the commit")
@@ -243,6 +250,7 @@ pub struct Dispatcher {
     listeners: HashMap<TypeId, Vec<Registered>>,
     discovered: HashSet<String>,
     fakes: Arc<fake::Fakes>,
+    named: named::Named,
 }
 
 impl Dispatcher {
@@ -319,12 +327,67 @@ impl Dispatcher {
                 listener.call(Event(event)).await
             })
         });
-        self.listeners
-            .entry(TypeId::of::<E>())
-            .or_default()
-            .push(Registered { call, at_dispatch });
+        self.listeners.entry(TypeId::of::<E>()).or_default().push(Registered {
+            call,
+            name: type_name::<H>(),
+            at_dispatch,
+        });
 
         self
+    }
+
+    /// Listens for the events named `pattern`, in which `*` matches any text, as
+    /// [`listen_named`] does at any time.
+    ///
+    /// ```
+    /// use laravel::event::{Dispatcher, NamedEvent};
+    ///
+    /// Dispatcher::default().listen_named("orders.*", |event: NamedEvent| async move {
+    ///     println!("{} with {}", event.name, event.payload);
+    ///     Ok(())
+    /// });
+    /// ```
+    pub fn listen_named<H, F>(&mut self, pattern: &str, listener: H) -> &mut Self
+    where
+        H: Fn(NamedEvent) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<()>> + Send + 'static,
+    {
+        self.named.listen(pattern, listener);
+        self
+    }
+
+    /// The type names of the listeners for events of type `E`, in the order they run, as PHP
+    /// Laravel's `Event::getListeners(..)` lists them.
+    ///
+    /// ```
+    /// use laravel::event::{Dispatcher, Event};
+    ///
+    /// struct OrderPlaced;
+    ///
+    /// async fn send_receipt(_: Event<OrderPlaced>) {}
+    ///
+    /// let mut events = Dispatcher::default();
+    /// events.listen(send_receipt);
+    /// assert_eq!(events.listeners::<OrderPlaced>().len(), 1);
+    /// assert!(events.has_listeners::<OrderPlaced>());
+    /// ```
+    #[must_use]
+    pub fn listeners<E: 'static>(&self) -> Vec<&'static str> {
+        self.listeners
+            .get(&TypeId::of::<E>())
+            .into_iter()
+            .flatten()
+            .map(|listener| listener.name)
+            .collect()
+    }
+
+    /// Whether events of type `E` have listeners, as PHP Laravel's `Event::hasListeners(..)`
+    /// says.
+    #[must_use]
+    pub fn has_listeners<E: 'static>(&self) -> bool {
+        self.listeners
+            .get(&TypeId::of::<E>())
+            .is_some_and(|listeners| !listeners.is_empty())
     }
 
     /// Append the `#[listener]` functions of the crate named `crate_name`, and return `self` for
@@ -511,6 +574,32 @@ async fn hold(
             .await
     })
     .await
+}
+
+/// The type names of the application's listeners for events of type `E`, in the order they run,
+/// as [`Dispatcher::listeners`] lists them.
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](crate::Application::scope).
+#[must_use]
+#[track_caller]
+pub fn listeners<E: 'static>() -> Vec<&'static str> {
+    Dispatcher::of(Context::expect("laravel::event::listeners()").services()).listeners::<E>()
+}
+
+/// Whether the application has listeners for events of type `E`, as PHP Laravel's
+/// `Event::hasListeners(..)` says.
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](crate::Application::scope).
+#[must_use]
+#[track_caller]
+pub fn has_listeners<E: 'static>() -> bool {
+    Dispatcher::of(Context::expect("laravel::event::has_listeners()").services()).has_listeners::<E>()
 }
 
 /// Dispatch an event in a background task, without waiting for its listeners.
