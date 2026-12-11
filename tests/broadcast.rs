@@ -1279,3 +1279,41 @@ async fn broadcast_props_are_sent_under_the_inertia_key_beside_the_payload() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn broadcast_connections_can_change_while_the_application_runs() {
+    use laravel::config::broadcasting::ConnectionConfig;
+
+    let app = configure().create();
+    app.scope(async || {
+        let broadcasts = broadcast::fake();
+        let manager = broadcast::manager();
+        assert_eq!(manager.default_connection(), "discard");
+
+        manager.set_connection("audit", ConnectionConfig::Log).unwrap();
+        manager.set_default_connection("audit").unwrap();
+        Updated { id: 1 }.dispatch().await.unwrap();
+        assert_eq!(broadcasts.broadcasted::<Updated>()[0].connection, "audit");
+        assert!(matches!(
+            manager.connection_config("audit"),
+            Some(ConnectionConfig::Log)
+        ));
+
+        let error = manager
+            .set_connection("realtime", Reverb::new("", "key", "secret"))
+            .unwrap_err();
+        assert!(error.to_string().contains("application ID"), "{error}");
+        assert!(
+            manager.connection_config("realtime").is_none(),
+            "a failed change keeps the settings"
+        );
+        assert!(manager.set_default_connection("missing").is_err());
+        assert_eq!(manager.default_connection(), "audit");
+    })
+    .await;
+
+    let other = configure().create();
+    other
+        .scope(async || assert_eq!(broadcast::manager().default_connection(), "discard"))
+        .await;
+}

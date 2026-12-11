@@ -232,9 +232,9 @@ impl Job for Delivery {
     }
 
     async fn handle(self, attempt: &Attempt) -> Result<()> {
-        let config = crate::config();
-        let connection = crate::broadcast::connection(&config.broadcasting, &self.connection)
-            .map_err(|error| crate::error::fail(error))?;
+        let broadcasting = crate::broadcast::manager().settings();
+        let connection =
+            crate::broadcast::connection(&broadcasting, &self.connection).map_err(|error| crate::error::fail(error))?;
 
         delivery::settle(attempt, publish(connection, &self.message).await)
     }
@@ -356,7 +356,7 @@ fn deliver(
     Box::pin(async move {
         message.socket = options.socket;
         let context = Context::expect("broadcast dispatch");
-        let config = &context.config().broadcasting;
+        let config = &*context.part::<crate::broadcast::BroadcastManager>().settings();
         let name = options.connection.unwrap_or_else(|| config.default.clone());
         let connection = crate::broadcast::connection(config, &name).map_err(|error| crate::error::fail(error))?;
         let queue = (!now)

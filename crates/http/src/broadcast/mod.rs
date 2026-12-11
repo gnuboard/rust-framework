@@ -3,6 +3,8 @@
 
 mod channels;
 
+use std::sync::{Arc, PoisonError, RwLock};
+
 use serde_json::Value;
 
 use crate::Result;
@@ -281,6 +283,135 @@ pub fn grant(
     }
 
     response
+}
+
+/// The broadcast connections of a running application, which may change while it runs, such as
+/// after an administrator saves the broadcasting settings.
+///
+/// [`manager`] returns it. A broadcast dispatched after a change uses the new settings, and so
+/// does a queued delivery that runs after it, and so does channel authorization. A delivery
+/// already running keeps the settings it started with.
+///
+/// ```no_run
+/// use laravel::config::broadcasting::Reverb;
+///
+/// # fn example(settings: Reverb) -> laravel::Result<()> {
+/// let broadcasting = laravel::broadcast::manager();
+/// broadcasting.set_connection("reverb", settings)?;
+/// broadcasting.set_default_connection("reverb")?;
+/// # Ok(()) }
+/// ```
+#[derive(Clone)]
+pub struct BroadcastManager(Arc<RwLock<Arc<crate::config::broadcasting::Broadcasting>>>);
+
+impl BroadcastManager {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new(config: &crate::config::broadcasting::Broadcasting) -> Self {
+        Self(Arc::new(RwLock::new(Arc::new(config.clone()))))
+    }
+
+    /// The broadcasting settings that broadcasts use now: the configuration's, with the changes
+    /// made since.
+    #[must_use]
+    pub fn settings(&self) -> Arc<crate::config::broadcasting::Broadcasting> {
+        Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The default connection's name.
+    #[must_use]
+    pub fn default_connection(&self) -> String {
+        self.settings().default.clone()
+    }
+
+    /// The configuration of the connection named `name`, or `None` when no connection has it.
+    #[must_use]
+    pub fn connection_config(&self, name: &str) -> Option<crate::config::broadcasting::ConnectionConfig> {
+        self.settings().connections.get(name).cloned()
+    }
+
+    /// Makes another defined connection the default connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no connection has the name, or its Reverb settings are invalid.
+    pub fn set_default_connection(&self, name: &str) -> Result<()> {
+        self.change(|settings| {
+            connection(settings, name)?;
+            name.clone_into(&mut settings.default);
+            Ok(())
+        })
+    }
+
+    /// Replaces a connection's configuration, or adds a connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the connection's Reverb settings are invalid. The connection keeps its old
+    /// configuration then.
+    pub fn set_connection(
+        &self,
+        name: &str,
+        config: impl Into<crate::config::broadcasting::ConnectionConfig>,
+    ) -> Result<()> {
+        let config = config.into();
+        self.change(|settings| {
+            settings.connections.insert(name.to_owned(), config);
+            connection(settings, name).map(drop)
+        })
+    }
+
+    /// Sends queued deliveries to this queue connection and queue, or to the default ones for
+    /// `None`, as `BROADCAST_QUEUE_CONNECTION` and `BROADCAST_QUEUE` set them.
+    pub fn set_queue(&self, connection: Option<String>, queue: Option<String>) {
+        let _ = self.change(|settings| {
+            settings.queue_connection = connection;
+            settings.queue = queue;
+            Ok(())
+        });
+    }
+
+    /// Applies `change` to a copy of the settings, and keeps the copy when `change` succeeds.
+    fn change(
+        &self,
+        change: impl FnOnce(&mut crate::config::broadcasting::Broadcasting) -> std::result::Result<(), String>,
+    ) -> Result<()> {
+        let mut settings = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        let mut changed = crate::config::broadcasting::Broadcasting::clone(&settings);
+        change(&mut changed).map_err(crate::error::fail)?;
+        *settings = Arc::new(changed);
+
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for BroadcastManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BroadcastManager")
+            .field("default", &self.default_connection())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The application's [`BroadcastManager`].
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](crate::Application::scope).
+#[must_use]
+#[track_caller]
+pub fn manager() -> BroadcastManager {
+    use crate::context::Internals as _;
+
+    crate::context::Context::expect("laravel::broadcast::manager()")
+        .part::<BroadcastManager>()
+        .clone()
+}
+
+/// The broadcasting settings that broadcasts use now, from the application's [`BroadcastManager`].
+pub(crate) fn settings() -> Arc<crate::config::broadcasting::Broadcasting> {
+    manager().settings()
 }
 
 /// Returns the named connection, or an error when it isn't defined or its Reverb settings are

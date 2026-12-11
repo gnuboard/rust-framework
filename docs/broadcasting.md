@@ -69,6 +69,16 @@ To learn more about configuring and running the local server, check out the [Web
 
 Laravel delivers broadcasts through your [queue](queues.md). For events to reach the browser locally, your application, a [queue worker](queues.md#running-the-worker), and `laravel reverb:start` all need to be running. Because `laravel dev` starts your application, queue worker, and Vite, run `laravel reverb:start` in a separate terminal alongside `laravel dev`. You may choose a dedicated queue connection or queue name using `BROADCAST_QUEUE_CONNECTION` and `BROADCAST_QUEUE`, which default to your application's default queue connection and queue. If a broadcast needs to reach browsers without waiting for a worker, you may [publish it immediately](#delivery-and-transactions).
 
+To change the broadcasting settings while the application runs, such as after an administrator saves new Reverb credentials, call `laravel::broadcast::manager()`. `set_connection` replaces or adds a connection, `set_default_connection` changes the default, and `set_queue` changes the delivery queue. Broadcasts dispatched afterwards, queued deliveries that run afterwards, and channel authorization use the new settings:
+
+```rust
+use laravel::config::broadcasting::Reverb;
+
+let broadcasting = laravel::broadcast::manager();
+broadcasting.set_connection("reverb", Reverb::new(app_id, key, secret))?;
+broadcasting.set_default_connection("reverb")?;
+```
+
 <a name="broadcasting-events"></a>
 ## Broadcasting events
 

@@ -61,6 +61,6 @@ pub(crate) use laravel_events::broadcast::*;
 pub use laravel_events::broadcast::{__Event, __Registration, __placeholder, __serde_json, ChannelHandler};
 #[doc(inline)]
 pub use laravel_events::broadcast::{
-    Broadcast, BroadcastFake, Broadcasted, Channel, ChannelKind, Channels, Member, PendingBroadcast, PendingChannel,
-    PendingSend, event, fake, presence, private, public,
+    Broadcast, BroadcastFake, BroadcastManager, Broadcasted, Channel, ChannelKind, Channels, Member, PendingBroadcast,
+    PendingChannel, PendingSend, event, fake, manager, presence, private, public,
 };

@@ -251,14 +251,13 @@ impl Channels {
             .filter(|route| route.kind == kind)
             .find_map(|route| route.captures(logical).map(|captures| (route, captures)))
             .ok_or_else(|| crate::abort(403))?;
-        let config = crate::config();
-        let connection = self.connection.as_ref().unwrap_or(&config.broadcasting.default);
-        let settings =
-            match super::connection(&config.broadcasting, connection).map_err(|error| crate::error::fail(error))? {
-                ConnectionConfig::Reverb(settings) => settings,
-                ConnectionConfig::Log | ConnectionConfig::Discard => return Err(crate::abort(403)),
-                _ => unreachable!("every broadcast connection the configuration defines is handled above"),
-            };
+        let broadcasting = super::settings();
+        let connection = self.connection.as_ref().unwrap_or(&broadcasting.default);
+        let settings = match super::connection(&broadcasting, connection).map_err(|error| crate::error::fail(error))? {
+            ConnectionConfig::Reverb(settings) => settings,
+            ConnectionConfig::Log | ConnectionConfig::Discard => return Err(crate::abort(403)),
+            _ => unreachable!("every broadcast connection the configuration defines is handled above"),
+        };
         let socket = socket.to_owned();
         let wire = wire.to_owned();
         let mut current = request
