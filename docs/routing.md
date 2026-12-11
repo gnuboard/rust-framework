@@ -708,6 +708,15 @@ if request.route_is(users::show) {
 
 The route's [name](#named-routes) is `route.name()`, and `route.named(["admin.*"])` tells you whether the name matches one of the patterns, in which `*` matches any text, as Laravel's `routeIs` does. The patterns match as [`resembles`](strings.md#matching) does.
 
+The route also lists its middleware, from its `web` or `api` group, its route groups, and its own definition, in the order they run, as Laravel's `gatherMiddleware` does. A middleware can check whether a later one will run, or read the arguments it was given:
+
+```rust
+if let Some(route) = request.current_route() {
+    route.has_middleware::<RequireFields>(); // true when the route runs it
+    let permissions: Vec<_> = route.middleware_of::<RequirePermission>().map(|required| required.0).collect();
+}
+```
+
 Global middleware run before routing, so `current_route()` returns `None` there. Route middleware and handlers see the matched route.
 
 <a name="cors"></a>

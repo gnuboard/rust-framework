@@ -54,6 +54,8 @@ pub(super) struct RouteIdentity {
     handler_name: String,
     uri: Arc<str>,
     name: Option<String>,
+    /// The route's middleware, from its group and its own, in the order they run.
+    middleware: MiddlewareGroup,
     domain: Option<String>,
     group: Option<Group>,
     head: Option<Arc<Head>>,
@@ -111,6 +113,47 @@ impl CurrentRoute {
     pub fn named<'p>(&self, patterns: impl IntoIterator<Item = &'p str>) -> bool {
         self.name()
             .is_some_and(|name| patterns.into_iter().any(|pattern| name.resembles(pattern)))
+    }
+
+    /// The route's middleware of type `M`, in the order they run, from its `web` or `api` group,
+    /// its route groups, and its own definition, as Laravel's `$route->gatherMiddleware()` lists
+    /// them. The global middleware aren't the route's. The type is a
+    /// [`Middleware`](crate::http::Middleware), or a tower layer named by its own type.
+    ///
+    /// ```
+    /// use laravel::http::{Middleware, Next, Request, Response};
+    ///
+    /// struct RequireFields;
+    ///
+    /// impl Middleware for RequireFields {
+    ///     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+    ///         Ok(next.run(request).await)
+    ///     }
+    /// }
+    ///
+    /// async fn profile(request: Request) -> &'static str {
+    ///     match request.current_route() {
+    ///         Some(route) if route.has_middleware::<RequireFields>() => "checked",
+    ///         _ => "unchecked",
+    ///     }
+    /// }
+    /// ```
+    pub fn middleware_of<M: Send + Sync + 'static>(&self) -> impl Iterator<Item = &M> {
+        self.route.middleware.instances::<M>()
+    }
+
+    /// Whether the route has middleware of type `M`, as
+    /// [`middleware_of`](Self::middleware_of) finds them. Unlike `middleware_of`, a tower layer
+    /// may also be named as `Layer<L>`.
+    #[must_use]
+    pub fn has_middleware<M: 'static>(&self) -> bool {
+        self.route.middleware.contains::<M>()
+    }
+
+    /// The full type names of the route's middleware, in the order they run, as
+    /// [`middleware_of`](Self::middleware_of) describes.
+    pub fn middleware(&self) -> impl ExactSizeIterator<Item = &'static str> {
+        self.route.middleware.names()
     }
 
     /// The domain pattern, such as `{account}.example.com`, or `None` for a route on any host.
@@ -731,7 +774,7 @@ fn compile_host<B: BoundaryLayer>(
         let mut tree = matchit::Router::new();
         for (path, &index) in by_path {
             let (order, route) = &routes.routes[index];
-            let api = (route.group == Some(Group::Api)).then(|| identity(route));
+            let api = (route.group == Some(Group::Api)).then(|| identity(route, route_middleware(route, middleware)));
             if let Err(error) = tree.insert(path, super::dispatch::RouteMatch { order: *order, api }) {
                 let problem = format!("`{}` ({}) can't be registered: {error}", route.uri, route.target);
                 if !problems.contains(&problem) {
@@ -856,12 +899,13 @@ pub(super) async fn not_found(uri: http::Uri) -> Error {
     crate::error::routing::not_found(uri.path())
 }
 
-fn identity(route: &Route) -> Arc<RouteIdentity> {
+fn identity(route: &Route, middleware: MiddlewareGroup) -> Arc<RouteIdentity> {
     Arc::new(RouteIdentity {
         handler: route.target.handler(),
         handler_name: route.target.to_string(),
         uri: Arc::from(route.uri.as_str()),
         name: route.name.clone(),
+        middleware,
         domain: route.domain.clone(),
         group: route.group,
         head: (!route.head.is_empty()).then(|| Arc::new(route.head.clone())),
@@ -872,12 +916,11 @@ fn identity(route: &Route) -> Arc<RouteIdentity> {
 }
 
 fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig, serving: &Serving<B>) -> MethodRouter {
-    let identity = identity(route);
-
     let group_middleware = group_middleware(route, middleware);
     let limits = route.middleware.limits().or(group_middleware.limits());
     let is_fallback = matches!(route.target, Target::Fallback(_));
     let stack = route_middleware(route, middleware);
+    let identity = identity(route, stack.clone());
 
     // Without group or route middleware, as API routes usually are, one `route_layer` holds all three...
     // layers, so Axum doesn't box each into its own `Route`...

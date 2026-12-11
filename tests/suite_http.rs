@@ -22,6 +22,7 @@ mod request_bearer;
 mod requests;
 mod resources;
 mod root_views;
+mod route_current_middleware;
 mod route_middleware_arguments;
 mod route_middleware_priority;
 mod route_names;
