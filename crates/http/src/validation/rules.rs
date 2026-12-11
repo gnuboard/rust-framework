@@ -247,10 +247,10 @@ enum Kind {
     After(String),
     AfterOrEqual(String),
     /// Today in this time zone, or in UTC.
-    AfterToday(Option<TimeZone>),
-    TodayOrAfter(Option<TimeZone>),
-    BeforeToday(Option<TimeZone>),
-    TodayOrBefore(Option<TimeZone>),
+    AfterToday(super::dates::Comparing),
+    TodayOrAfter(super::dates::Comparing),
+    BeforeToday(super::dates::Comparing),
+    TodayOrBefore(super::dates::Comparing),
     Before(String),
     BeforeOrEqual(String),
     /// A date or timestamp compared with a literal one, such as `after:2026-01-01`.
@@ -258,7 +258,7 @@ enum Kind {
         rule: &'static str,
         bound: super::dates::Bound,
         expected: fn(Ordering) -> bool,
-        zone: Option<TimeZone>,
+        comparing: super::dates::Comparing,
     },
 
     MinItems(usize),
@@ -871,7 +871,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn after_today() -> Self {
-        Self::new(Kind::AfterToday(None))
+        Self::new(Kind::AfterToday(super::dates::Comparing::DATES))
     }
 
     /// Requires today's date or a later one, compared as [`Rule::after_today`] compares.
@@ -882,7 +882,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn today_or_after() -> Self {
-        Self::new(Kind::TodayOrAfter(None))
+        Self::new(Kind::TodayOrAfter(super::dates::Comparing::DATES))
     }
 
     /// Requires a date before today, compared as [`Rule::after_today`] compares.
@@ -893,7 +893,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn before_today() -> Self {
-        Self::new(Kind::BeforeToday(None))
+        Self::new(Kind::BeforeToday(super::dates::Comparing::DATES))
     }
 
     /// Requires today's date or an earlier one, compared as [`Rule::after_today`] compares.
@@ -904,7 +904,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn today_or_before() -> Self {
-        Self::new(Kind::TodayOrBefore(None))
+        Self::new(Kind::TodayOrBefore(super::dates::Comparing::DATES))
     }
 
     /// Requires a date or timestamp before another submitted field of the same kind.
@@ -987,7 +987,7 @@ impl Rule {
             rule,
             bound: super::dates::Bound::parse(date)?,
             expected,
-            zone: None,
+            comparing: super::dates::Comparing::DATES,
         }))
     }
 
@@ -1009,15 +1009,85 @@ impl Rule {
     /// ```
     #[must_use]
     pub fn in_time_zone(mut self, time_zone: TimeZone) -> Self {
-        match &mut self.kind {
-            Kind::AfterToday(zone)
-            | Kind::TodayOrAfter(zone)
-            | Kind::BeforeToday(zone)
-            | Kind::TodayOrBefore(zone)
-            | Kind::ComparedToDate { zone, .. } => *zone = Some(time_zone),
-            _ => {}
+        if let Some(comparing) = self.comparing() {
+            comparing.zone = Some(time_zone);
         }
         self
+    }
+
+    /// Compares the value and the date as instants, as PHP Laravel's `after:`, `before:`, and
+    /// the rules like them compare two times, instead of comparing dates.
+    ///
+    /// A calendar date is the start of its day, today is the start of today, and a timestamp is
+    /// itself. A date and time without an offset, such as `2026-01-01 09:30:00`, is accepted too.
+    /// The day starts, and a time without an offset is read, in the [time zone](Self::in_time_zone)
+    /// or in UTC. So `after_today` accepts a time later today, as PHP Laravel's `after:today` does.
+    /// The rule applies to [`Rule::after_today`], [`Rule::after_date`], and the rules like them,
+    /// and other rules ignore it.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let rules = Rules::new().field("starts_at", [Rule::after_date("2026-01-01")?.as_instants()]);
+    /// # Ok::<(), laravel::time::Error>(())
+    /// ```
+    #[must_use]
+    pub fn as_instants(mut self) -> Self {
+        if let Some(comparing) = self.comparing() {
+            comparing.instants = true;
+        }
+        self
+    }
+
+    /// Reads the submitted value with these formats, as PHP Laravel reads it when the field also
+    /// has a `date_format` rule, and compares it as an instant, as [`as_instants`](Self::as_instants)
+    /// describes.
+    ///
+    /// A format that leaves out the time takes the current time of day, and one that leaves out the
+    /// date takes today, as PHP's `DateTime::createFromFormat` does. A value that no format reads
+    /// fails with the `date` message. The rule applies to the same rules as `as_instants`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a format is invalid, as [`Rule::date_format`] checks it.
+    ///
+    /// ```
+    /// use laravel::validation::{Rule, Rules};
+    ///
+    /// let rules = Rules::new().field(
+    ///     "starts_at",
+    ///     [
+    ///         Rule::date_format(["%Y-%m-%d %H:%M"])?,
+    ///         Rule::after_today().with_date_format(["%Y-%m-%d %H:%M"])?,
+    ///     ],
+    /// );
+    /// # Ok::<(), laravel::time::Error>(())
+    /// ```
+    pub fn with_date_format(
+        mut self,
+        formats: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Self, jiff::Error> {
+        let formats: Vec<String> = formats.into_iter().map(Into::into).collect();
+        for format in &formats {
+            let sample = jiff::fmt::strtime::format(format, jiff::Timestamp::UNIX_EPOCH)?;
+            super::dates::formatted(format, &sample)?;
+        }
+        if let Some(comparing) = self.comparing() {
+            comparing.instants = true;
+            comparing.formats = formats;
+        }
+        Ok(self)
+    }
+
+    fn comparing(&mut self) -> Option<&mut super::dates::Comparing> {
+        match &mut self.kind {
+            Kind::AfterToday(comparing)
+            | Kind::TodayOrAfter(comparing)
+            | Kind::BeforeToday(comparing)
+            | Kind::TodayOrBefore(comparing)
+            | Kind::ComparedToDate { comparing, .. } => Some(comparing),
+            _ => None,
+        }
     }
 
     /// Requires a date or timestamp equal to another submitted field of the same kind.
@@ -2061,16 +2131,18 @@ impl Kind {
             Self::DateEquals(other) => dates::compare(field, other, "date_equals", Ordering::is_eq),
             Self::After(other) => dates::compare(field, other, "after", Ordering::is_gt),
             Self::AfterOrEqual(other) => dates::compare(field, other, "after_or_equal", Ordering::is_ge),
-            Self::AfterToday(zone) => dates::against_today(field, "after_today", Ordering::is_gt, zone.as_ref()),
-            Self::TodayOrAfter(zone) => dates::against_today(field, "today_or_after", Ordering::is_ge, zone.as_ref()),
-            Self::BeforeToday(zone) => dates::against_today(field, "before_today", Ordering::is_lt, zone.as_ref()),
-            Self::TodayOrBefore(zone) => dates::against_today(field, "today_or_before", Ordering::is_le, zone.as_ref()),
+            Self::AfterToday(comparing) => dates::against_today(field, "after_today", Ordering::is_gt, comparing),
+            Self::TodayOrAfter(comparing) => dates::against_today(field, "today_or_after", Ordering::is_ge, comparing),
+            Self::BeforeToday(comparing) => dates::against_today(field, "before_today", Ordering::is_lt, comparing),
+            Self::TodayOrBefore(comparing) => {
+                dates::against_today(field, "today_or_before", Ordering::is_le, comparing)
+            }
             Self::ComparedToDate {
                 rule,
                 bound,
                 expected,
-                zone,
-            } => dates::against_bound(field, bound, rule, *expected, zone.as_ref()),
+                comparing,
+            } => dates::against_bound(field, bound, rule, *expected, comparing),
             Self::Before(other) => dates::compare(field, other, "before", Ordering::is_lt),
             Self::BeforeOrEqual(other) => dates::compare(field, other, "before_or_equal", Ordering::is_le),
 

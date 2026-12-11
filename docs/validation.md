@@ -1073,6 +1073,19 @@ rules
     .field("issued_on", [Rule::after_date("2026-01-01")?.in_time_zone(seoul)])
 ```
 
+These rules compare dates. PHP Laravel compares two times instead: `after:2026-01-01` accepts `2026-01-01 09:00`, since midnight comes first, and `after:today` accepts a later time today. To compare that way, call `as_instants` on the rule. A date is then the start of its day, a timestamp is itself, and a date and time without an offset, such as `2026-01-01 09:00:00`, is read in the rule's time zone. When the field has a `date_format`, as PHP Laravel reads the value with it, pass the formats to `with_date_format` too:
+
+```rust
+rules
+    .field("starts_at", [Rule::after_today().in_time_zone(seoul.clone()).as_instants()])
+    .field("ends_at", [
+        Rule::date_format(["%Y-%m-%d %H:%M"])?,
+        Rule::after_date("2026-01-01")?.with_date_format(["%Y-%m-%d %H:%M"])?,
+    ])
+```
+
+A format that leaves out the time takes the current time of day, as PHP's `DateTime::createFromFormat` does.
+
 `timezone` accepts a name from the IANA time zone database, such as `America/Chicago` or `UTC`. Declare the field as a `String`, and pass it to `in_tz` when you'd like to show a time in the user's time zone. For example, `laravel::now().in_tz(&form.timezone)?` returns the current time in that zone, as a `ZonedDateTime`. To learn more, check out the dates and time guide's section on [timezones](time.md#timezones).
 
 <a name="date-times"></a>

@@ -173,6 +173,71 @@ async fn date_rules_compare_with_literal_dates_and_todays_date_in_a_time_zone() 
     .await;
 }
 
+#[tokio::test]
+async fn date_rules_compare_times_as_instants_as_php_laravel_does() {
+    let app = Application::configure().replace_env(Env::default()).create();
+    app.travel_to("2026-12-10T20:00:00Z".parse::<Timestamp>().unwrap());
+
+    app.scope(async || {
+        // PHP Laravel's `after:2026-01-01` accepts a time later on the 1st, as midnight comes first...
+        let after = Rule::after_date("2026-01-01").unwrap().as_instants();
+        assert!(passes(&after, json!("2026-01-01T09:00:00Z")).await);
+        assert!(passes(&after, json!("2026-01-01 00:00:01")).await);
+        assert!(!passes(&after, json!("2026-01-01")).await);
+        assert!(!passes(&after, json!("2025-12-31 23:59:59")).await);
+        assert_eq!(
+            message(after.clone(), json!("next week")).await.as_deref(),
+            Some("The value field must be a valid date.")
+        );
+        assert!(
+            passes(
+                &Rule::after_or_equal_date("2026-01-01").unwrap().as_instants(),
+                json!("2026-01-01")
+            )
+            .await
+        );
+        assert!(
+            !passes(
+                &Rule::before_date("2026-01-01T09:00:00Z").unwrap().as_instants(),
+                json!("2026-01-01 09:00:00")
+            )
+            .await
+        );
+
+        // `after:today` accepts any later time today, from midnight in the time zone...
+        let seoul = TimeZone::get("Asia/Seoul").unwrap();
+        assert!(passes(&Rule::after_today().as_instants(), json!("2026-12-10 00:00:01")).await);
+        assert!(!passes(&Rule::after_today(), json!("2026-12-10T00:00:01Z")).await);
+        assert!(!passes(&Rule::after_today().as_instants(), json!("2026-12-10")).await);
+        assert!(passes(&Rule::today_or_after().as_instants(), json!("2026-12-10")).await);
+        let in_seoul = Rule::after_today().in_time_zone(seoul.clone()).as_instants();
+        assert!(passes(&in_seoul, json!("2026-12-11 00:00:01")).await);
+        assert!(
+            !passes(&in_seoul, json!("2026-12-10T15:00:00Z")).await,
+            "midnight in Seoul"
+        );
+        assert!(passes(&in_seoul, json!("2026-12-10T15:00:01Z")).await);
+        assert!(passes(&Rule::before_today().as_instants(), json!("2026-12-09 23:59:59")).await);
+
+        // With the field's date format, the value reads as the format says...
+        let formatted = Rule::after_date("2026-01-01")
+            .unwrap()
+            .with_date_format(["%d/%m/%Y %H:%M"])
+            .unwrap();
+        assert!(passes(&formatted, json!("01/01/2026 08:00")).await);
+        assert!(!passes(&formatted, json!("31/12/2025 23:00")).await);
+        assert!(
+            !passes(&formatted, json!("2026-01-02")).await,
+            "the format doesn't read it"
+        );
+        // A format without a time takes the current time of day, 20:00 UTC...
+        let today_only = Rule::after_today().with_date_format(["%d/%m/%Y"]).unwrap();
+        assert!(passes(&today_only, json!("10/12/2026")).await);
+        assert!(Rule::after_today().with_date_format(["%Q"]).is_err());
+    })
+    .await;
+}
+
 #[test]
 fn input_values_convert_to_json() {
     let value = InputValue::from(json!({ "name": "Taylor", "tags": [1, 2.5, null, true] }));

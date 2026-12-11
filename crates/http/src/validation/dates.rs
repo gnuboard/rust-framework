@@ -255,13 +255,88 @@ pub(super) fn compare(
     })
 }
 
+/// How a rule compares a value with today or with a literal date.
+#[derive(Clone, Debug)]
+pub(super) struct Comparing {
+    /// The time zone of today, of a timestamp's date, and of a day's start, or `None` for UTC.
+    pub(super) zone: Option<TimeZone>,
+    /// Whether values compare as instants, as PHP Laravel compares them, rather than as dates.
+    pub(super) instants: bool,
+    /// The formats that read the submitted value as an instant, or none for the default formats.
+    pub(super) formats: Vec<String>,
+}
+
+impl Comparing {
+    /// Dates in UTC.
+    pub(super) const DATES: Self = Self {
+        zone: None,
+        instants: false,
+        formats: Vec::new(),
+    };
+
+    fn zone(&self) -> TimeZone {
+        self.zone.clone().unwrap_or(TimeZone::UTC)
+    }
+
+    /// The submitted value as an instant: read with the formats, or as a date at the start of its
+    /// day, a timestamp, or a date and time without an offset in the time zone.
+    fn instant(&self, field: &Field<'_>) -> Option<Timestamp> {
+        let zone = self.zone();
+        let text = field
+            .value
+            .and_then(|raw| raw.as_str())
+            .or_else(|| field.decoded.as_str());
+        if !self.formats.is_empty() {
+            let text = text?;
+            return self.formats.iter().find_map(|format| from_format(format, text, &zone));
+        }
+        match Temporal::parse(field.value, field.decoded) {
+            Some(Temporal::Instant(timestamp)) => Some(timestamp),
+            Some(Temporal::Calendar(date)) => date.to_zoned_datetime(zone).ok().map(|start| start.timestamp()),
+            None => text
+                .and_then(|text| text.parse::<jiff::civil::DateTime>().ok())
+                .and_then(|time| time.to_zoned_datetime(zone).ok())
+                .map(|time| time.timestamp()),
+        }
+    }
+}
+
+/// `text` read with `format`, as PHP's `DateTime::createFromFormat` reads it: the parts the format
+/// leaves out are now's, in `zone`.
+fn from_format(format: &str, text: &str, zone: &TimeZone) -> Option<Timestamp> {
+    formatted(format, text).ok()?;
+    let parsed = BrokenDownTime::parse(format, text).ok()?;
+    let now = crate::now().with_time_zone(zone.clone());
+    let has_date = parsed.year().is_some() || parsed.month().is_some() || parsed.day().is_some();
+    let date = if has_date { parsed.to_date().ok()? } else { now.date() };
+    let time = if parsed.hour().is_some() {
+        parsed.to_time().ok()?
+    } else {
+        now.time().with().subsec_nanosecond(0).build().ok()?
+    };
+    let civil = jiff::civil::DateTime::from_parts(date, time);
+    match parsed.offset() {
+        Some(offset) => offset.to_timestamp(civil).ok(),
+        None => civil.to_zoned_datetime(zone.clone()).ok().map(|time| time.timestamp()),
+    }
+}
+
 /// Compares a date, or a timestamp's date, with today's date, in `zone` or in UTC.
 pub(super) fn against_today(
     field: &Field<'_>,
     rule: &'static str,
     expected: fn(Ordering) -> bool,
-    zone: Option<&TimeZone>,
+    comparing: &Comparing,
 ) -> Option<Message> {
+    if comparing.instants {
+        let Some(value) = comparing.instant(field) else {
+            return Some(Message::rule("date").implied_by_type());
+        };
+        let today = crate::now().with_time_zone(comparing.zone()).start_of_day().ok()?;
+
+        return (!expected(value.cmp(&today.timestamp()))).then(|| Message::rule(rule));
+    }
+    let zone = comparing.zone.as_ref();
     let date = match Temporal::parse(field.value, field.decoded) {
         Some(Temporal::Calendar(date)) => date,
         Some(Temporal::Instant(timestamp)) => match zone {
@@ -285,12 +360,24 @@ pub(super) fn against_bound(
     bound: &Bound,
     rule: &'static str,
     expected: fn(Ordering) -> bool,
-    zone: Option<&TimeZone>,
+    comparing: &Comparing,
 ) -> Option<Message> {
+    let zone = comparing.zone();
+    if comparing.instants {
+        let Some(value) = comparing.instant(field) else {
+            return Some(Message::rule("date").implied_by_type());
+        };
+        let bound_instant = match bound.value {
+            Temporal::Instant(bound) => Some(bound),
+            Temporal::Calendar(bound) => bound.to_zoned_datetime(zone).ok().map(|start| start.timestamp()),
+        };
+        let order = bound_instant.map(|bound| value.cmp(&bound));
+
+        return (!order.is_some_and(expected)).then(|| Message::rule(rule).with("date", bound.text.clone()));
+    }
     let Some(value) = Temporal::parse(field.value, field.decoded) else {
         return Some(Message::rule("date").implied_by_type());
     };
-    let zone = zone.cloned().unwrap_or(TimeZone::UTC);
     let order = match (value, bound.value) {
         (Temporal::Calendar(value), Temporal::Calendar(bound)) => Some(value.cmp(&bound)),
         (Temporal::Instant(value), Temporal::Instant(bound)) => Some(value.cmp(&bound)),
