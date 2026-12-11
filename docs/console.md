@@ -220,6 +220,18 @@ Application::configure()
 
 Registering a command with the same name replaces the previous definition, allowing your application to override package or framework commands. Packages register their commands through their [service provider](packages.md#commands).
 
+A command's description is its doc comment. To show other descriptions, such as translations into your application's language, call `describe_with`. Laravel calls the function each time `list` or `--help` runs, inside the application, with each command's name and registered description, and shows the description it returns, or the registered one for `None`:
+
+```rust
+.with_commands(|commands, _config| {
+    commands.describe_with(|name, _registered| {
+        // `Translations` is one of your application's services...
+        let translations = laravel::container::resolved::<Translations>()?;
+        translations.get(&format!("commands.descriptions.{name}"))
+    });
+})
+```
+
 To run console commands on a recurring schedule, configure them in the [task scheduler](scheduling.md).
 
 <a name="writing-output"></a>

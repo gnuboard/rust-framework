@@ -314,7 +314,11 @@ pub struct Commands {
     registered: IndexMap<String, Registered>,
     discovered_crates: HashSet<String>,
     conflicts: Vec<String>,
+    describe: Option<Arc<Describe>>,
 }
+
+/// Describes a command, given its name and the description it was registered with.
+type Describe = dyn Fn(&str, &str) -> Option<String> + Send + Sync;
 
 impl std::fmt::Debug for Commands {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -403,13 +407,90 @@ impl Commands {
         self
     }
 
-    fn listing(&self, colors: Colors, heading: clap::builder::styling::Style) -> clap::builder::StyledStr {
-        let mut commands: Vec<_> = self
-            .registered
+    /// Describe commands when they're shown, instead of with the descriptions they were registered
+    /// with, such as to translate them into the application's language.
+    ///
+    /// `describe` receives a command's name and its registered description, and returns the
+    /// description to show, or `None` to show the registered one. `list`, the command listing of
+    /// `--help`, and a command's own `--help` call it each time they run, inside the application,
+    /// so it may read services and translations that aren't ready while commands register. A later
+    /// call replaces an earlier one.
+    ///
+    /// ```
+    /// use laravel::console::Commands;
+    ///
+    /// let mut commands = Commands::default();
+    /// commands.describe_with(|name, registered| match name {
+    ///     "inspire" => Some("Show an inspiring quote".to_owned()),
+    ///     _ => registered.is_empty().then(|| format!("Runs `{name}`")),
+    /// });
+    /// ```
+    pub fn describe_with(
+        &mut self,
+        describe: impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.describe = Some(Arc::new(describe));
+        self
+    }
+
+    /// The commands' definitions, each with the description that
+    /// [`describe_with`](Self::describe_with) gives it when `described`.
+    fn definitions(&self, described: bool) -> Vec<clap::Command> {
+        let describe = self.describe.as_deref().filter(|_| described);
+
+        self.registered
             .values()
-            .map(|command| &command.definition)
-            .filter(|command| !command.is_hide_set())
-            .collect();
+            .map(|command| {
+                let definition = command.definition.clone();
+                let Some(describe) = describe else {
+                    return definition;
+                };
+                let registered = definition
+                    .get_about()
+                    .or_else(|| definition.get_long_about())
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                match describe(definition.get_name(), &registered) {
+                    Some(description) => definition.about(description.clone()).long_about(description),
+                    None => definition,
+                }
+            })
+            .collect()
+    }
+
+    fn root(&self, described: bool) -> clap::Command {
+        let definitions = self.definitions(described);
+        let colors = Colors::stdout();
+        let heading = clap::builder::styling::Style::new().bold();
+        let styles = clap::builder::Styles::styled()
+            .header(heading)
+            .usage(heading)
+            .literal(Tone::Accent.clap(colors))
+            .placeholder(Tone::Muted.clap(colors))
+            .valid(Tone::Accent.clap(colors))
+            .invalid(Tone::Warning.clap(colors))
+            .error(Tone::Error.clap(colors));
+
+        clap::Command::new("app")
+            .display_name("Laravel for Rust")
+            .version(crate::VERSION)
+            .styles(styles)
+            .help_template(format!(
+                "{{name}} {{version}}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{heading:#}\n{{options}}{{after-help}}"
+            ))
+            .after_help(Self::listing(&definitions, colors, heading))
+            .disable_help_subcommand(true)
+            .subcommand_required(true)
+            .args(arguments::global_options())
+            .subcommands(definitions)
+    }
+
+    fn listing(
+        definitions: &[clap::Command],
+        colors: Colors,
+        heading: clap::builder::styling::Style,
+    ) -> clap::builder::StyledStr {
+        let mut commands: Vec<_> = definitions.iter().filter(|command| !command.is_hide_set()).collect();
         commands.sort_by_key(|command| (namespace(command.get_name()), command.get_name()));
 
         let width = commands
@@ -480,29 +561,7 @@ pub trait CommandsInternals {
 
 impl CommandsInternals for Commands {
     fn definition(&self) -> clap::Command {
-        let colors = Colors::stdout();
-        let heading = clap::builder::styling::Style::new().bold();
-        let styles = clap::builder::Styles::styled()
-            .header(heading)
-            .usage(heading)
-            .literal(Tone::Accent.clap(colors))
-            .placeholder(Tone::Muted.clap(colors))
-            .valid(Tone::Accent.clap(colors))
-            .invalid(Tone::Warning.clap(colors))
-            .error(Tone::Error.clap(colors));
-
-        clap::Command::new("app")
-            .display_name("Laravel for Rust")
-            .version(crate::VERSION)
-            .styles(styles)
-            .help_template(format!(
-                "{{name}} {{version}}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{heading:#}\n{{options}}{{after-help}}"
-            ))
-            .after_help(self.listing(colors, heading))
-            .disable_help_subcommand(true)
-            .subcommand_required(true)
-            .args(arguments::global_options())
-            .subcommands(self.registered.values().map(|command| command.definition.clone()))
+        self.root(true)
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -532,7 +591,8 @@ impl CommandsInternals for Commands {
                 .map_err(|reason| format!("command `{name}` is invalid: {reason}"))?;
         }
 
-        catch_quietly(|| self.definition().debug_assert())
+        // Validation runs before the application boots, so it doesn't describe the commands...
+        catch_quietly(|| self.root(false).debug_assert())
     }
 
     async fn run(&self, program: OsString, arguments: Vec<OsString>, console: &mut Console) -> Result<u8> {

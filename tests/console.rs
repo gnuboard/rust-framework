@@ -1558,3 +1558,33 @@ async fn awaited_command_failures_name_the_line_that_ran_the_command() {
 
     assert!(message.contains(&format!("\n\nat {}:{line}:", file!())), "{message}");
 }
+
+struct Locale(&'static str);
+
+#[tokio::test]
+async fn listings_and_help_describe_commands_when_they_run() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(|services| {
+            services.instance(Locale("ko"));
+        })
+        .with_commands(|commands, _| {
+            commands.add::<SendEmails>().describe_with(|name, registered| {
+                // A service of the running application, which isn't built while commands register...
+                let locale = laravel::container::resolved::<Locale>().expect("the application has built its services");
+                (name == "mail:send").then(|| format!("[{}] {registered}", locale.0))
+            });
+        })
+        .create();
+
+    for invocation in ["list", "--help", "mail:send --help"] {
+        app.command(invocation)
+            .await
+            .assert_successful()
+            .assert_output_contains("[ko] Send marketing emails to a user");
+    }
+    app.command("list")
+        .await
+        .assert_output_contains("key:generate")
+        .assert_output_missing("[ko] Generate");
+}
