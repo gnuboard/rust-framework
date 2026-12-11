@@ -140,7 +140,12 @@ impl Work {
         let mut error_wait = None;
         let mut signals = Signals::new(&connection, &queues).instrument(untraced()).await;
         let mut lost = None;
+        let looping = super::events::WorkerLooping {
+            connection: connection.clone(),
+            queues: queues.clone(),
+        };
         loop {
+            super::worker::emit(looping.clone()).await;
             if *stop.borrow()
                 || lost.is_some()
                 || max_jobs.is_some_and(|max| taken >= max)
@@ -220,7 +225,9 @@ impl Work {
             1 => console.info("Waiting for 1 running job to finish."),
             running => console.info(format!("Waiting for {running} running jobs to finish.")),
         }
-        lost.or(drain(&mut running, console).await).map_or(Ok(()), Err)
+        let lost = lost.or(drain(&mut running, console).await);
+        super::worker::emit(super::events::WorkerStopping { connection, queues }).await;
+        lost.map_or(Ok(()), Err)
     }
 }
 

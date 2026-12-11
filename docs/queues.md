@@ -1426,7 +1426,11 @@ laravel queue:clear redis --queue=emails
 
 Workers dispatch [events](events.md) in `laravel::queue::events` as they process jobs. Listeners run in the job's context, inheriting any [context values](context.md) it was dispatched with or added during execution.
 
-Both `JobProcessed` and `JobFailed` include an `event.job` field of type `JobInfo` describing the job: `id`, `name`, `connection`, `queue`, and the 1-based `attempt` number.
+`JobProcessing`, `JobProcessed`, and `JobFailed` include an `event.job` field of type `JobInfo` describing the job: `id`, `name`, `connection`, `queue`, the 1-based `attempt` number, the `display_name` its dispatch gave it, and its fields as JSON in `data`.
+
+`JobProcessing` fires before each attempt runs, as PHP Laravel's does. `queue:work` also dispatches `WorkerLooping` each time it looks for a job, and `WorkerStopping` once it stops taking jobs, each with the worker's `connection` and `queues`.
+
+The `sync` connection runs jobs without these events. To have it dispatch `JobProcessing`, `JobProcessed`, and `JobFailed` as PHP Laravel's `sync` queue does, set `queue.sync_events = true` in [your queue configuration](#defining-your-own-connections).
 
 `JobProcessed` fires after every attempt with `event.duration` and `event.outcome`, which is one of `Succeeded`, `Released`, `Deleted`, `Debounced`, `MissingModels`, `Retrying`, or `Failed`. A job the worker deleted because [a model's row was deleted](#models-in-jobs) reports `MissingModels`, so you may count or alert on those jobs without failing them. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
 

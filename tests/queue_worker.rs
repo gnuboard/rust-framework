@@ -7,7 +7,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::event::Event;
 use laravel::queue::Queueable;
-use laravel::queue::events::{JobFailed, JobProcessed};
+use laravel::queue::events::{JobFailed, JobProcessed, JobProcessing, WorkerLooping, WorkerStopping};
 use laravel::queue::{Attempt, JobId, QueueSizes, job};
 use laravel::rate_limit::{self, Limit};
 use laravel::testing::{MakesConsoleRequests, TestCommandResult};
@@ -206,6 +206,10 @@ impl Hold {
 #[derive(Default)]
 struct Seen(Records);
 
+/// The worker's events about its loop and the jobs it's about to run.
+#[derive(Default)]
+struct Lifecycle(Records);
+
 /// The errors the application reported, each with the `step` context value it was reported with.
 #[derive(Clone, Default)]
 struct Reported(std::sync::Arc<Records>);
@@ -245,6 +249,7 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
             move |services| {
                 services.instance(Records::default());
                 services.instance(Seen::default());
+                services.instance(Lifecycle::default());
                 services.instance(Meeting::default());
                 services.instance(Gate::default());
                 services.instance(reported);
@@ -257,6 +262,25 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
             });
         })
         .with_events(|events, _| {
+            events.listen(|event: Event<JobProcessing>, lifecycle: Inject<Lifecycle>| async move {
+                lifecycle.0.push(format!(
+                    "processing {} attempt {} as {:?} with {}",
+                    event.job.name, event.job.attempt, event.job.display_name, event.job.data
+                ));
+            });
+            events.listen(|event: Event<WorkerLooping>, lifecycle: Inject<Lifecycle>| async move {
+                let line = format!("looping {} {:?}", event.connection, event.queues);
+                if lifecycle.0.all().last() != Some(&line) {
+                    lifecycle.0.push(line);
+                }
+            });
+            events.listen(
+                |event: Event<WorkerStopping>, lifecycle: Inject<Lifecycle>| async move {
+                    lifecycle
+                        .0
+                        .push(format!("stopping {} {:?}", event.connection, event.queues));
+                },
+            );
             events.listen(|event: Event<JobProcessed>, seen: Inject<Seen>| async move {
                 seen.0.push(format!("{} {}", event.job.name, event.outcome));
             });
@@ -1039,6 +1063,31 @@ mod sqlite {
                 &["failed hook: the middleware refused"],
             ]
             .concat()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_worker_dispatches_events_about_its_loop_and_each_job_it_runs() {
+        let (_directory, url) = sqlite("queue-lifecycle-events");
+        let app = application(url).await;
+        app.scope(async || {
+            laravel::queue::dispatch(Note("hello".into()))
+                .display_name("Greeting")
+                .await
+        })
+        .await
+        .unwrap();
+
+        work(&app, "").await.assert_successful();
+        let name = <Note as laravel::queue::Job>::NAME;
+        assert_eq!(
+            app.resolve::<Lifecycle>().await.0.all(),
+            [
+                r#"looping database ["default"]"#.to_owned(),
+                format!(r#"processing {name} attempt 1 as Some("Greeting") with ["hello"]"#),
+                r#"looping database ["default"]"#.to_owned(),
+                r#"stopping database ["default"]"#.to_owned(),
+            ]
         );
     }
 

@@ -9,7 +9,7 @@ use tracing::Instrument;
 
 #[cfg(feature = "database")]
 use super::database::{self, FailedJob};
-use super::events::{JobFailed, JobInfo, JobOutcome, JobProcessed};
+use super::events::{JobFailed, JobInfo, JobOutcome, JobProcessed, JobProcessing};
 use super::job::__Registration;
 use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
@@ -112,6 +112,11 @@ impl Worker {
         crate::foundation::telemetry::continue_from(&span, &payload.trace);
 
         async {
+            payload
+                .in_context_with(None, emit(JobProcessing {
+                    job: info(&payload, run.place),
+                }))
+                .await;
             let (outcome, context) = run.attempt().await;
             let error = match &outcome {
                 Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error.clone()),
@@ -544,17 +549,19 @@ fn backoff(delays: &[crate::time::ExactDuration], attempt: u32) -> Duration {
         .map_or(Duration::ZERO, |delay| **delay)
 }
 
-fn info(payload: &Payload, place: Place<'_>) -> JobInfo {
+pub(crate) fn info(payload: &Payload, place: Place<'_>) -> JobInfo {
     JobInfo {
         id: payload.id,
         name: payload.job.clone(),
         connection: place.connection.to_owned(),
         queue: place.queue.to_owned(),
         attempt: place.number,
+        display_name: payload.display_name.clone(),
+        data: payload.data.clone(),
     }
 }
 
-async fn emit<E: Send + Sync + 'static>(event: E) {
+pub(crate) async fn emit<E: Send + Sync + 'static>(event: E) {
     if let Err(error) = panic::catch(crate::event::dispatch(event)).await {
         Context::expect("a queue event").report(error);
     }

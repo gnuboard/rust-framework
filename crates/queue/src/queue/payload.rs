@@ -235,8 +235,17 @@ impl Payload {
             number: 1,
         };
         let span = self.span(place);
+        let events =
+            Context::current().is_some_and(|context| super::QueueManager::of(context.services()).sync_events());
 
         async {
+            let started = std::time::Instant::now();
+            if events {
+                super::worker::emit(super::events::JobProcessing {
+                    job: super::worker::info(self, place),
+                })
+                .await;
+            }
             let Ran {
                 outcome,
                 chain,
@@ -244,6 +253,25 @@ impl Payload {
                 context,
             } = self.attempt(place).await;
             let finished = self.finish(&outcome, chain, batch, context.as_ref()).await;
+            if events {
+                let outcome = match &outcome {
+                    Outcome::Failed { .. } => super::events::JobOutcome::Failed,
+                    Outcome::Released(_) => super::events::JobOutcome::Released,
+                    Outcome::Deleted | Outcome::Skipped => super::events::JobOutcome::Deleted,
+                    Outcome::Debounced => super::events::JobOutcome::Debounced,
+                    Outcome::MissingModels => super::events::JobOutcome::MissingModels,
+                    Outcome::Succeeded | Outcome::Settled(_) => super::events::JobOutcome::Succeeded,
+                };
+                self.in_context_with(context.as_ref(), async {
+                    super::worker::emit(super::events::JobProcessed {
+                        job: super::worker::info(self, place),
+                        outcome,
+                        duration: started.elapsed().into(),
+                    })
+                    .await;
+                })
+                .await;
+            }
 
             match outcome {
                 Outcome::Failed { error, .. } => {
@@ -252,6 +280,16 @@ impl Payload {
                         self.report(error, context.as_ref()).await;
                     }
                     self.run_failed_hook(place, &error, context.as_ref()).await;
+                    if events {
+                        self.in_context_with(context.as_ref(), async {
+                            super::worker::emit(super::events::JobFailed {
+                                job: super::worker::info(self, place),
+                                error: error.clone(),
+                            })
+                            .await;
+                        })
+                        .await;
+                    }
                     Err(error)
                 }
                 Outcome::Settled(error) => {

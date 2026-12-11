@@ -1,8 +1,9 @@
 //! Events that the queue worker dispatches as it processes jobs.
 //!
-//! The `sync` connection and `dispatch_sync` don't dispatch these events. Listeners run in the
-//! job's context, so they see the context values that the job was dispatched with and the values
-//! it added while it ran:
+//! The `sync` connection and `dispatch_sync` don't dispatch these events, unless the queue
+//! configuration's [`sync_events`](crate::config::queue::Queue::sync_events) is on. Listeners run
+//! in the job's context, so they see the context values that the job was dispatched with and the
+//! values it added while it ran:
 //!
 //! ```
 //! use laravel::Application;
@@ -39,6 +40,40 @@ pub struct JobInfo {
     pub queue: String,
     /// The number of this run, starting at 1.
     pub attempt: u32,
+    /// The name the job's dispatch gave it to show, such as in `queue:work`'s output, if any.
+    pub display_name: Option<String>,
+    /// The job's fields, as its payload keeps them, as PHP Laravel's `$job->payload()['data']`.
+    pub data: serde_json::Value,
+}
+
+/// The event dispatched before each attempt of a job runs, as PHP Laravel's `JobProcessing`.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct JobProcessing {
+    /// The job about to run.
+    pub job: JobInfo,
+}
+
+/// The event that `queue:work` dispatches each time it looks for a job, as PHP Laravel's
+/// `Looping`. A listener can't stop the worker, but it can see that the worker is alive.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct WorkerLooping {
+    /// The connection the worker works.
+    pub connection: String,
+    /// The queues the worker works, in priority order.
+    pub queues: Vec<String>,
+}
+
+/// The event that `queue:work` dispatches once it stops taking jobs, as PHP Laravel's
+/// `WorkerStopping`.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct WorkerStopping {
+    /// The connection the worker worked.
+    pub connection: String,
+    /// The queues the worker worked, in priority order.
+    pub queues: Vec<String>,
 }
 
 /// The event dispatched after each attempt of a job, however the attempt ended.

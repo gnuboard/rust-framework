@@ -53,6 +53,9 @@ pub struct Queue {
     pub failed: FailedJobs,
     /// Where batches keep their job counts and the outcome of each of their jobs.
     pub batches: DatabaseBatches,
+    /// Whether a job that the `sync` connection runs dispatches the worker's events, `JobProcessing`,
+    /// `JobProcessed`, and `JobFailed`, as PHP Laravel's `sync` queue does. The default is `false`.
+    pub sync_events: bool,
 }
 
 impl Default for Queue {
@@ -62,6 +65,7 @@ impl Default for Queue {
             connections: BTreeMap::new(),
             failed: FailedJobs::default(),
             batches: DatabaseBatches::new(),
+            sync_events: false,
         };
         queue
             .add_connection("database", DatabaseQueue::new())

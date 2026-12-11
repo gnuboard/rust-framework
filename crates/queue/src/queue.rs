@@ -432,6 +432,12 @@ impl QueueManager {
         Ok(())
     }
 
+    /// Whether the `sync` connection dispatches the worker's events, as the configuration's
+    /// [`sync_events`](crate::config::queue::Queue::sync_events) says.
+    pub(crate) const fn sync_events(&self) -> bool {
+        self.config.sync_events
+    }
+
     /// The names of every connection, sorted.
     #[must_use]
     pub fn connection_names(&self) -> Vec<String> {

@@ -905,6 +905,45 @@ pub(crate) mod database {
     }
 }
 
+#[tokio::test]
+async fn the_sync_connection_dispatches_the_workers_events_when_configured() {
+    use laravel::event::Event;
+    use laravel::queue::events::{JobFailed, JobProcessed, JobProcessing};
+
+    let app = configure("sync")
+        .with_config(|config, _| config.queue.sync_events = true)
+        .with_events(|events, _| {
+            events.listen(|event: Event<JobProcessing>, records: Inject<Records>| async move {
+                records.push(format!("processing attempt {}", event.job.attempt));
+            });
+            events.listen(|event: Event<JobProcessed>, records: Inject<Records>| async move {
+                records.push(format!("processed {}", event.outcome));
+            });
+            events.listen(|event: Event<JobFailed>, records: Inject<Records>| async move {
+                records.push(format!("failed: {}", event.error));
+            });
+        })
+        .create();
+    app.scope(async || {
+        Ping.dispatch().await.unwrap();
+        let _ = ProcessPodcast::new(7).then("error").dispatch().await.unwrap_err();
+    })
+    .await;
+
+    let records = records(&app).await;
+    assert_eq!(records[..3], ["processing attempt 1", "ping", "processed succeeded"]);
+    assert_eq!(records[3], "processing attempt 1");
+    assert!(records.contains(&"processed failed".to_owned()), "{records:?}");
+    assert_eq!(
+        records.last().map(String::as_str),
+        Some("failed: the podcast is corrupt")
+    );
+
+    let quiet = configure("sync").create();
+    quiet.scope(async || Ping.dispatch().await.unwrap()).await;
+    assert_eq!(super::queue::records(&quiet).await, ["ping"], "off by default");
+}
+
 #[test]
 fn registered_jobs_can_be_looked_up_by_name() {
     assert!(queue::job_exists(<Ping as laravel::queue::Job>::NAME));
