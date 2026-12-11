@@ -74,7 +74,7 @@ When you dispatch a job without specifying a queue, it's pushed onto the connect
 laravel queue:work --queue=high,default
 ```
 
-To send jobs to another connection while the application runs, such as after an administrator changes the queue settings, call `queue::manager().set_default_connection("redis")`. Jobs dispatched afterwards without a connection of their own go there, while running workers keep the connections they started with.
+To send jobs to another connection while the application runs, such as after an administrator changes the queue settings, call `queue::manager().set_default_connection("redis")`. Jobs dispatched afterwards without a connection of their own go there, while running workers keep the connections they started with. To change a connection's settings, or to add a connection, call `queue::manager().set_connection("redis", RedisQueue::new().connection("queues"))`: the next job sent to the connection creates its driver from the new settings, and `connection_config` reads a connection's current settings. Passing a connection's own settings creates its driver again, such as after the Redis connection it uses changed.
 
 <a name="configuration"></a>
 ## Configuration

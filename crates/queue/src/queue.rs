@@ -323,6 +323,8 @@ pub struct QueueManager {
     /// The default connection's name, which [`set_default_connection`](Self::set_default_connection)
     /// may change.
     default: std::sync::RwLock<String>,
+    /// The connections, which [`set_connection`](Self::set_connection) may change.
+    connections: std::sync::RwLock<std::collections::BTreeMap<String, ConnectionConfig>>,
     fakes: Arc<fake::Fakes>,
     drivers: Factories,
     created: Mutex<HashMap<String, Arc<LazyConnection>>>,
@@ -366,6 +368,7 @@ impl QueueManagerInternals for QueueManager {
         Self {
             config: config.clone(),
             default: std::sync::RwLock::new(config.default.clone()),
+            connections: std::sync::RwLock::new(config.connections.clone()),
             testing,
             fakes: Arc::default(),
             drivers,
@@ -384,7 +387,8 @@ impl QueueManagerInternals for QueueManager {
 
     fn route(&self, connection: Option<&str>, queue: Option<&str>) -> Result<(String, String)> {
         let connection = connection.map_or_else(|| self.default_connection(), str::to_owned);
-        let queue = queue.unwrap_or(self.connection(&connection)?.queue()).to_owned();
+        let config = self.connection(&connection)?;
+        let queue = queue.unwrap_or(config.queue()).to_owned();
 
         Ok((connection, queue))
     }
@@ -431,20 +435,83 @@ impl QueueManager {
     /// The names of every connection, sorted.
     #[must_use]
     pub fn connection_names(&self) -> Vec<String> {
-        self.config.connections.keys().cloned().collect()
+        self.connections().keys().cloned().collect()
     }
 
-    fn connection(&self, name: &str) -> Result<&ConnectionConfig> {
-        self.config
-            .connections
-            .get(name)
+    /// The configuration of the connection named `name`, as the configuration or
+    /// [`set_connection`](Self::set_connection) defines it, or `None` when no connection has the
+    /// name.
+    #[must_use]
+    pub fn connection_config(&self, name: &str) -> Option<ConnectionConfig> {
+        self.connections().get(name).cloned()
+    }
+
+    /// Replaces a connection's configuration, or adds a connection, while the application runs,
+    /// such as after an administrator changes the queue settings. The next job dispatched to the
+    /// connection creates its driver from the new configuration. Workers keep the drivers they
+    /// started with, so restart them, such as with `queue:restart`.
+    ///
+    /// Passing a connection's own configuration creates its driver again on next use, such as after
+    /// the Redis connection that a `redis` connection uses changed.
+    ///
+    /// ```no_run
+    /// # fn example() -> laravel::Result<()> {
+    /// use laravel::config::queue::RedisQueue;
+    ///
+    /// laravel::queue::manager().set_connection("redis", RedisQueue::new().connection("queues"))?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the connection uses a driver that isn't registered, or a `database` connection's
+    /// table isn't a table name. The connection keeps its old configuration then.
+    pub fn set_connection(&self, name: &str, config: impl Into<ConnectionConfig>) -> Result<()> {
+        let config = config.into();
+        if let ConnectionConfig::Custom(custom) = &config
+            && !self.drivers.0.contains_key(&custom.driver.to_ascii_lowercase())
+        {
+            return Err(crate::error::fail(format!(
+                "queue connection `{name}` uses driver `{}`, which isn't registered",
+                custom.driver
+            )));
+        }
+        #[cfg(feature = "database")]
+        if let ConnectionConfig::Database(database) = &config
+            && !crate::db::identifier::is_identifier_path(&database.table)
+        {
+            return Err(crate::error::fail(format!(
+                "queue connection `{name}` uses the table `{}`, which must be letters, digits and underscores, optionally schema-qualified",
+                database.table
+            )));
+        }
+
+        self.connections
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name.to_owned(), config);
+        // Drop the old driver after the lock, since dropping it may run a driver's code...
+        let replaced = self.created().remove(name);
+        drop(replaced);
+
+        Ok(())
+    }
+
+    fn connections(&self) -> std::sync::RwLockReadGuard<'_, std::collections::BTreeMap<String, ConnectionConfig>> {
+        self.connections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn connection(&self, name: &str) -> Result<ConnectionConfig> {
+        self.connection_config(name)
             .ok_or_else(|| crate::error::fail(format!("queue connection `{name}` isn't defined")))
     }
 
-    fn messaging_system(&self, connection: &str) -> Option<&str> {
+    fn messaging_system(&self, connection: &str) -> Option<String> {
         match self.connection(connection).ok()? {
-            ConnectionConfig::Sqs(_) | ConnectionConfig::Cloud(_) => Some("aws_sqs"),
-            config => Some(config.driver()),
+            ConnectionConfig::Sqs(_) | ConnectionConfig::Cloud(_) => Some("aws_sqs".to_owned()),
+            config => Some(config.driver().to_owned()),
         }
     }
 

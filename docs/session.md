@@ -286,6 +286,8 @@ sessions.set_driver(Driver::Database).await?;
 sessions.set_lifetime(30.minutes());
 ```
 
+`sessions.driver()` returns the driver that later requests use: the one `set_driver` set, or else the configured one.
+
 <a name="regenerating-the-session-id"></a>
 ### Regenerating the session ID
 

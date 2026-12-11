@@ -244,6 +244,7 @@ async fn the_driver_and_lifetime_can_change_while_the_application_runs() {
     // A request that started before the change finishes with the store it started with...
     let manager = app.resolve::<laravel::session::SessionManager>().await;
     let gate = app.resolve::<Gate>().await;
+    let configured = manager.driver();
     let (slow, ()) = tokio::join!(app.get("/slow").with_cookies_from(&login), async {
         gate.started.notified().await;
         manager.set_driver(Driver::File).await.unwrap();
@@ -277,4 +278,6 @@ async fn the_driver_and_lifetime_can_change_while_the_application_runs() {
         ]
     );
     assert!(manager.set_driver(Driver::Custom("dynamodb".into())).await.is_err());
+    assert_ne!(configured, Driver::File);
+    assert_eq!(manager.driver(), Driver::File, "a failed change keeps the driver");
 }

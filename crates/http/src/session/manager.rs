@@ -36,8 +36,8 @@ pub struct SessionManager {
     services: Container,
     /// The drivers that the application and packages registered, by name.
     factories: HashMap<String, Factory>,
-    /// The store that replaced the configured driver's, if any.
-    backend: RwLock<Option<Arc<Backend>>>,
+    /// The store that replaced the configured driver's, if any, and its driver.
+    backend: RwLock<Option<(Driver, Arc<Backend>)>>,
     /// The lifetime that replaced the configured one, if any.
     lifetime: RwLock<Option<Duration>>,
 }
@@ -65,7 +65,7 @@ impl SessionManager {
             .backend
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .replace(backend);
+            .replace((driver, backend));
         drop(replaced);
 
         Ok(())
@@ -88,9 +88,36 @@ impl SessionManager {
         *self.lifetime.read().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The driver that stores the sessions of later requests: the one
+    /// [`set_driver`](Self::set_driver) set, or else the configured
+    /// [`driver`](crate::config::session::Session::driver).
+    ///
+    /// ```no_run
+    /// use laravel::config::session::Driver;
+    /// use laravel::session::SessionManager;
+    ///
+    /// # async fn example(app: laravel::Application) {
+    /// let sessions = app.resolve::<SessionManager>().await;
+    /// if sessions.driver() != Driver::Database {
+    ///     // ...
+    /// }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn driver(&self) -> Driver {
+        match &*self.backend.read().unwrap_or_else(PoisonError::into_inner) {
+            Some((driver, _)) => driver.clone(),
+            None => self.services.config().session.driver.clone(),
+        }
+    }
+
     /// The store that replaced the configured driver's, if any.
     pub(super) fn backend(&self) -> Option<Arc<Backend>> {
-        self.backend.read().unwrap_or_else(PoisonError::into_inner).clone()
+        self.backend
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(_, backend)| Arc::clone(backend))
     }
 
     async fn create(&self, driver: &Driver) -> Result<Backend> {
@@ -125,7 +152,7 @@ impl SessionManager {
 impl fmt::Debug for SessionManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionManager")
-            .field("replaced", &self.backend().is_some())
+            .field("driver", &self.driver())
             .field("lifetime", &self.lifetime())
             .finish_non_exhaustive()
     }

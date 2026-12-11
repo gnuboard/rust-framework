@@ -244,6 +244,44 @@ async fn the_default_connection_can_change_while_the_application_runs() {
 }
 
 #[tokio::test]
+async fn connections_can_change_while_the_application_runs() {
+    let app = configure("sync").create();
+    app.scope(async || {
+        let manager = queue::manager();
+        assert_eq!(
+            manager.connection_config("redis"),
+            Some(laravel::config::queue::RedisQueue::new().into())
+        );
+
+        manager
+            .set_connection("redis", laravel::config::queue::RedisQueue::new().connection("queues"))
+            .unwrap();
+        manager
+            .set_connection("reports", laravel::config::queue::ConnectionConfig::Sync)
+            .unwrap();
+        assert_eq!(
+            manager.connection_config("redis"),
+            Some(laravel::config::queue::RedisQueue::new().connection("queues").into())
+        );
+        assert!(manager.connection_names().contains(&"reports".to_owned()));
+        manager.set_default_connection("reports").unwrap();
+        Ping.dispatch().await.unwrap();
+        assert_eq!(records(&app).await, ["ping"], "the new `sync` connection runs the job");
+
+        let error = manager
+            .set_connection(
+                "beanstalkd",
+                laravel::config::queue::ConnectionConfig::custom("beanstalkd"),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("isn't registered"), "{error}");
+        assert_eq!(manager.connection_config("beanstalkd"), None);
+        assert_eq!(manager.connection_config("missing"), None);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn fakes_record_jobs_with_where_they_were_sent() {
     let app = configure("sync").create();
     app.scope(async || {

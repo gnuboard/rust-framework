@@ -267,6 +267,9 @@ impl Payload {
 
     pub fn span(&self, place: Place<'_>) -> tracing::Span {
         let manager = Context::current().map(|context| super::QueueManager::of(context.services()));
+        let system = manager
+            .as_ref()
+            .and_then(|manager| manager.messaging_system(place.connection));
         tracing::info_span!(
             target: crate::foundation::telemetry::QUEUE_TARGET,
             "job",
@@ -278,7 +281,7 @@ impl Payload {
             otel.name = %self.job,
             otel.kind = "consumer",
             otel.status_code = tracing::field::Empty,
-            messaging.system = manager.as_ref().and_then(|manager| manager.messaging_system(place.connection)),
+            messaging.system = system.as_deref(),
             messaging.operation.name = "process",
             messaging.operation.type = "process",
             messaging.destination.name = place.queue,
