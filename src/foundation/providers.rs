@@ -32,7 +32,9 @@ pub(crate) struct EventsServiceProvider;
 impl ServiceProvider for EventsServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.part(crate::broadcast::Fakes::default());
-        let broadcasting = crate::broadcast::BroadcastManager::new(&app.config().broadcasting);
+        let broadcasting = <crate::broadcast::BroadcastManager as crate::broadcast::BroadcastManagerInternals>::new(
+            &app.config().broadcasting,
+        );
         app.part(broadcasting);
         app.part(laravel_core::event::Dispatch(crate::event::dispatch_erased_event));
     }

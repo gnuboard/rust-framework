@@ -304,13 +304,21 @@ pub fn grant(
 #[derive(Clone)]
 pub struct BroadcastManager(Arc<RwLock<Arc<crate::config::broadcasting::Broadcasting>>>);
 
-impl BroadcastManager {
-    #[doc(hidden)]
-    #[must_use]
-    pub fn new(config: &crate::config::broadcasting::Broadcasting) -> Self {
+/// Framework-only constructors on [`BroadcastManager`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait BroadcastManagerInternals {
+    /// A manager whose settings start as the configuration's.
+    fn new(config: &crate::config::broadcasting::Broadcasting) -> Self;
+}
+
+impl BroadcastManagerInternals for BroadcastManager {
+    fn new(config: &crate::config::broadcasting::Broadcasting) -> Self {
         Self(Arc::new(RwLock::new(Arc::new(config.clone()))))
     }
+}
 
+impl BroadcastManager {
     /// The broadcasting settings that broadcasts use now: the configuration's, with the changes
     /// made since.
     #[must_use]
