@@ -245,18 +245,14 @@ impl RouteTable {
     }
 
     fn record(&mut self, route: &Route, middleware: &MiddlewareConfig) {
-        let group_middleware = group_middleware(route, middleware);
+        let stack = route_middleware(route, middleware);
         let info = RouteInfo {
             methods: method_names(&route.methods),
             uri: route.uri.clone(),
             domain: route.domain.clone(),
             handler: route.target.to_string(),
-            middleware: group_middleware
-                .names()
-                .chain(route.middleware.names())
-                .map(str::to_owned)
-                .collect(),
-            stack: group_middleware.with(route.middleware.clone()),
+            middleware: stack.names().map(str::to_owned).collect(),
+            stack,
         };
 
         if let Some(handler) = route.target.handler() {
@@ -763,6 +759,13 @@ fn group_middleware(route: &Route, middleware: &MiddlewareConfig) -> MiddlewareG
     group.without(&route.excluded)
 }
 
+/// The middleware of the route's group, then the route's own, sorted by the priority list.
+fn route_middleware(route: &Route, middleware: &MiddlewareConfig) -> MiddlewareGroup {
+    let mut stack = group_middleware(route, middleware).with(route.middleware.clone());
+    stack.sort_by_priority(&middleware.priority);
+    stack
+}
+
 fn compile_fallback<B: BoundaryLayer>(
     fallbacks: Vec<(&Route, Vec<String>)>,
     middleware: &MiddlewareConfig,
@@ -830,10 +833,11 @@ fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig,
     let group_middleware = group_middleware(route, middleware);
     let limits = route.middleware.limits().or(group_middleware.limits());
     let is_fallback = matches!(route.target, Target::Fallback(_));
+    let stack = route_middleware(route, middleware);
 
     // Without group or route middleware, as API routes usually are, one `route_layer` holds all three...
     // layers, so Axum doesn't box each into its own `Route`...
-    if route.middleware.is_empty() && group_middleware.is_empty() && !is_fallback {
+    if stack.is_empty() && !is_fallback {
         return route.handler.clone().route_layer(
             tower::ServiceBuilder::new()
                 .layer(WithCurrentRoute {
@@ -848,8 +852,7 @@ fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig,
 
     let boundary = |method: MethodRouter| method.route_layer(serving.boundary.clone());
     let handler = route.handler.clone().layer(limits::Enforce);
-    let handler = route.middleware.apply_to_route(boundary(handler), &boundary);
-    let handler = group_middleware.apply_to_route(handler, &boundary);
+    let handler = stack.apply_to_route(boundary(handler), &boundary);
     let current_route = WithCurrentRoute {
         route: identity,
         limits,

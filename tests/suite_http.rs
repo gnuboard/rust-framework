@@ -23,6 +23,7 @@ mod requests;
 mod resources;
 mod root_views;
 mod route_middleware_arguments;
+mod route_middleware_priority;
 mod routing;
 mod server;
 #[cfg(feature = "database-sqlite")]

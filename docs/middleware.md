@@ -10,6 +10,7 @@
     - [Middleware groups](#middleware-groups)
     - [Excluding middleware](#excluding-middleware)
     - [Ordering](#ordering)
+    - [Sorting middleware](#sorting-middleware)
 - [Middleware parameters](#middleware-parameters)
 - [Laravel's default middleware](#laravels-default-middleware)
     - [Customizing the defaults](#customizing-the-defaults)
@@ -221,6 +222,24 @@ When a request reaches a route, its middleware run in this order:
 Within each step, middleware run in the order you added them. On the way out, they see the response in the reverse order.
 
 Global middleware run before Laravel matches a route, so they also run for requests that match no route. They also run before the `web` group starts the session, so they can't see the session or the logged-in user. A middleware that needs either one belongs on your routes, or in the `web` group, where it runs after `StartSession`.
+
+<a name="sorting-middleware"></a>
+### Sorting middleware
+
+Some middleware must run before others whichever group or route added them, such as starting the session before authenticating. List their types in the priority list, highest priority first, as Laravel's `$middlewarePriority` does:
+
+```rust
+use laravel::auth::Authenticate;
+use laravel::session::StartSession;
+
+.with_middleware(|middleware, _| {
+    middleware
+        .append_to_priority::<StartSession>()
+        .append_to_priority::<Authenticate>();
+})
+```
+
+Laravel then sorts each route's middleware, from its `web` or `api` group, its route groups, and its own definition: a listed middleware that would run after a middleware listed later moves to run just before it. The middleware that aren't listed keep their places, and the global middleware aren't sorted. `prepend_to_priority` adds a type to the start of the list. A type that's already in the list keeps its place. The list starts empty, so without one, middleware run in the order above. `route:list` and [`RouteInfo::middleware`](routing.md#listing-your-routes) show the sorted order.
 
 <a name="middleware-parameters"></a>
 ## Middleware parameters

@@ -669,6 +669,35 @@ impl MiddlewareGroup {
         self
     }
 
+    /// Sort the middleware whose types `priority` lists into that order, as Laravel's
+    /// `SortedMiddleware` does: each listed middleware that comes after a listed middleware of a
+    /// lower priority moves to just before it, and the other middleware keep their places.
+    pub(crate) fn sort_by_priority(&mut self, priority: &[(TypeId, &'static str)]) {
+        if priority.is_empty() {
+            return;
+        }
+        let rank = |entry: &Entry| priority.iter().position(|(id, _)| entry.ids.contains(id));
+
+        'restart: loop {
+            let mut last: Option<(usize, usize)> = None;
+            for index in 0..self.entries.len() {
+                let Some(rank) = rank(&self.entries[index]) else {
+                    continue;
+                };
+                if let Some((last_index, last_rank)) = last
+                    && rank < last_rank
+                {
+                    let entry = self.entries.remove(index);
+                    self.entries.insert(last_index, entry);
+                    continue 'restart;
+                }
+                last = Some((index, rank));
+            }
+
+            return;
+        }
+    }
+
     pub(crate) fn without(&self, excluded: &[TypeId]) -> Self {
         let mut group = self.clone();
         group
@@ -1066,6 +1095,8 @@ pub struct MiddlewareConfig {
     pub global: MiddlewareGroup,
     pub(crate) web: MiddlewareGroup,
     pub(crate) api: MiddlewareGroup,
+    /// The types whose order every route's middleware keep, highest priority first.
+    pub(crate) priority: Vec<(TypeId, &'static str)>,
     #[doc(hidden)]
     pub proxies: TrustProxies,
 }
@@ -1174,6 +1205,50 @@ impl MiddlewareConfig {
         configure(&mut self.api);
         self
     }
+
+    /// Add middleware of type `M` to the end of the priority list, unless the list has it.
+    ///
+    /// The priority list sorts the middleware of each route, from its group and its own, as
+    /// Laravel's `$middlewarePriority` does. Middleware of a listed type that would run after
+    /// middleware of a type later in the list moves to run just before it, and the other
+    /// middleware keep their places. The list starts empty, so routes run their middleware in the
+    /// order they were added. The global middleware isn't sorted.
+    ///
+    /// ```
+    /// use laravel::http::MiddlewareConfig;
+    /// use laravel::session::StartSession;
+    /// # use laravel::http::{Middleware, Next, Request, Response};
+    /// # struct Authenticate;
+    /// # impl Middleware for Authenticate {
+    /// #     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> { Ok(next.run(request).await) }
+    /// # }
+    ///
+    /// fn configure(middleware: &mut MiddlewareConfig) {
+    ///     // A route that adds `Authenticate` before the `web` group's `StartSession` still
+    ///     // starts the session first...
+    ///     middleware.append_to_priority::<StartSession>().append_to_priority::<Authenticate>();
+    /// }
+    /// ```
+    pub fn append_to_priority<M: 'static>(&mut self) -> &mut Self {
+        if !self.priority.iter().any(|(id, _)| *id == TypeId::of::<M>()) {
+            self.priority.push((TypeId::of::<M>(), type_name::<M>()));
+        }
+        self
+    }
+
+    /// Add middleware of type `M` to the start of the priority list, unless the list has it, as
+    /// [`append_to_priority`](Self::append_to_priority) describes.
+    pub fn prepend_to_priority<M: 'static>(&mut self) -> &mut Self {
+        if !self.priority.iter().any(|(id, _)| *id == TypeId::of::<M>()) {
+            self.priority.insert(0, (TypeId::of::<M>(), type_name::<M>()));
+        }
+        self
+    }
+
+    /// The full type names in the priority list, highest priority first.
+    pub fn priority(&self) -> impl ExactSizeIterator<Item = &'static str> {
+        self.priority.iter().map(|(_, name)| *name)
+    }
 }
 
 #[cfg(test)]
@@ -1222,6 +1297,37 @@ mod tests {
             [
                 type_name::<TrimStrings>(),
                 type_name::<Identity>(),
+                type_name::<ConvertEmptyStringsToNull>()
+            ]
+        );
+    }
+
+    #[test]
+    fn sorts_listed_middleware_as_laravel_does() {
+        struct A;
+        struct B;
+        struct C;
+        let mut group = MiddlewareGroup::new()
+            .with(layer(Identity::new()))
+            .with(ConvertEmptyStringsToNull::default())
+            .with(TrimStrings::default());
+        let priority = [
+            (TypeId::of::<TrimStrings>(), type_name::<TrimStrings>()),
+            (TypeId::of::<A>(), type_name::<A>()),
+            (
+                TypeId::of::<ConvertEmptyStringsToNull>(),
+                type_name::<ConvertEmptyStringsToNull>(),
+            ),
+            (TypeId::of::<B>(), type_name::<B>()),
+            (TypeId::of::<C>(), type_name::<C>()),
+        ];
+        group.sort_by_priority(&priority);
+
+        assert_eq!(
+            group.names().collect::<Vec<_>>(),
+            [
+                type_name::<Identity>(),
+                type_name::<TrimStrings>(),
                 type_name::<ConvertEmptyStringsToNull>()
             ]
         );
