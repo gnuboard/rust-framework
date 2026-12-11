@@ -419,6 +419,36 @@ async fn restore<J: Job>(data: Value) -> Result<J> {
         .map_err(|error| super::queueable::restore_error("job", J::NAME, error))
 }
 
+/// Whether a job type named `name` is registered, as a payload's job is looked up when a worker
+/// runs it. A job's name is its type's name unless `#[job(name = "..")]` gives another.
+///
+/// ```
+/// use laravel::queue::{self, Queueable, job};
+///
+/// #[derive(Queueable)]
+/// struct SendReport;
+///
+/// #[job(name = "reports.send")]
+/// impl SendReport {
+///     async fn handle(self) {}
+/// }
+///
+/// assert!(queue::job_exists("reports.send"));
+/// assert!(!queue::job_exists("reports.delete"));
+/// ```
+#[must_use]
+pub fn job_exists(name: &str) -> bool {
+    registry().contains_key(name)
+}
+
+/// The names of the registered job types, sorted.
+#[must_use]
+pub fn job_names() -> Vec<&'static str> {
+    let mut names: Vec<_> = registry().keys().copied().collect();
+    names.sort_unstable();
+    names
+}
+
 fn registry() -> &'static HashMap<&'static str, &'static __Registration> {
     static REGISTRY: LazyLock<HashMap<&'static str, &'static __Registration>> = LazyLock::new(|| {
         inventory::iter::<__Registration>

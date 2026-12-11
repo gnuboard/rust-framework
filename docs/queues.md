@@ -465,6 +465,8 @@ impl ProcessPodcast {
 }
 ```
 
+`queue::job_exists("podcasts.process")` tells you whether a job type has the name, such as before dispatching a job named in a stored setting, and `queue::job_names()` lists the names.
+
 Jobs already on the queue retain the fields they were serialized with. When adding a new field, annotate it with `#[serde(default)]` so previously queued jobs still deserialize. When renaming a field, preserve the previous name with `#[serde(alias = "...")]`:
 
 ```rust

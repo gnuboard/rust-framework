@@ -257,6 +257,18 @@ schedule
     });
 ```
 
+To check a cron expression of your own against a time zone's clock, such as one an administrator stored with a time zone, as PHP Laravel's `CronExpression::isDue` does, use `CronExpression`. Run the task every minute and filter it with `when`:
+
+```rust
+use laravel::schedule::CronExpression;
+use laravel::time::tz::TimeZone;
+
+let expression = CronExpression::parse("0 8 * * 1-5")?;
+let chicago = TimeZone::get("America/Chicago")?;
+expression.is_due(laravel::now().timestamp(), &chicago); // true at 8:00 on weekdays in Chicago
+expression.next_due(laravel::now().timestamp(), &chicago); // the next such minute
+```
+
 <a name="preventing-overlap"></a>
 ## Preventing overlap
 

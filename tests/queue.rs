@@ -904,3 +904,12 @@ pub(crate) mod database {
         assert_eq!(records(&app).await, ["1 podcasts"]);
     }
 }
+
+#[test]
+fn registered_jobs_can_be_looked_up_by_name() {
+    assert!(queue::job_exists(<Ping as laravel::queue::Job>::NAME));
+    assert!(!queue::job_exists("missing.job"));
+    let names = queue::job_names();
+    assert!(names.contains(&<Ping as laravel::queue::Job>::NAME));
+    assert!(names.is_sorted());
+}

@@ -10,6 +10,7 @@ mod task;
 
 pub use crate::time::Weekday;
 pub use callback::FilterResult;
+pub use expression::{CronExpression, InvalidCronExpression};
 pub use task::Task;
 
 use std::collections::HashSet;
