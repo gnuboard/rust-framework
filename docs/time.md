@@ -56,6 +56,13 @@ let chicago = laravel::now().in_tz("America/Chicago")?;
 
 Jiff includes the IANA time zone database, so names like `America/Chicago` work even on a server that doesn't have one installed.
 
+When a time zone comes from a user or a header, it may be an offset such as `+09:00` instead of a name. `laravel::time::time_zone` reads both, as PHP's `new DateTimeZone(..)` does, and returns a `TimeZone`. An offset gives a fixed zone without daylight saving time:
+
+```rust
+let zone = laravel::time::time_zone(request.header("x-timezone").unwrap_or("UTC"))?;
+let local = laravel::now().with_time_zone(zone);
+```
+
 <a name="formatting-dates"></a>
 ## Formatting dates
 

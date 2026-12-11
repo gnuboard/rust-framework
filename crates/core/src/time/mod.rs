@@ -11,7 +11,9 @@ pub use jiff::{
 mod dates;
 mod exact;
 mod moment;
+mod zone;
 
 pub use self::dates::{Dates, today};
 pub use self::exact::ExactDuration;
 pub use self::moment::{Moment, MomentInternals};
+pub use self::zone::time_zone;
