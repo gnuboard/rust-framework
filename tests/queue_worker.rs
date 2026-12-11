@@ -743,6 +743,7 @@ mod sqlite {
         assert_eq!(rows(&app).await, [row("low", 0, 0)]);
     }
 
+    /// The timeout's error names the job, so its record and its report say which job ran too long.
     #[tokio::test]
     async fn a_job_running_past_its_timeout_fails() {
         let (_directory, url) = sqlite("queue-timeout");
@@ -755,7 +756,9 @@ mod sqlite {
             .assert_error_output_contains(" failed  ");
         let failures = failed(&app).await;
         assert_eq!(failures.len(), 1);
-        assert_eq!(failures[0].error, "the job ran longer than its timeout of 100ms");
+        let message = "`queue::queue_worker::Slow` ran longer than its timeout of 100ms";
+        assert_eq!(failures[0].error, message);
+        assert_eq!(reported(&app).await, [format!("{message} with step None")]);
     }
 
     #[tokio::test]
@@ -812,7 +815,7 @@ mod sqlite {
         assert!(
             failures
                 .iter()
-                .all(|failure| failure.error == "the job ran longer than its timeout of 100ms"),
+                .all(|failure| failure.error.ends_with("ran longer than its timeout of 100ms")),
             "{failures:?}"
         );
         assert!(rows(&app).await.is_empty());

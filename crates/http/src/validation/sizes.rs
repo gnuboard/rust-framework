@@ -129,7 +129,8 @@ fn check(field: &Field<'_>, measure: Measure, valid: impl Fn(u64) -> bool) -> Op
 
 fn file<'a>(decoded: &'a Decoded<'a>) -> Option<&'a UploadedFile> {
     match decoded {
-        Decoded::File(file) | Decoded::Raw(InputValue::File(file)) => Some(file),
+        Decoded::File(file) => Some(file),
+        Decoded::Raw(value) => value.as_file(),
         _ => None,
     }
 }
@@ -137,13 +138,19 @@ fn file<'a>(decoded: &'a Decoded<'a>) -> Option<&'a UploadedFile> {
 /// The uploaded file, or every file of a list or map of them, as the other file rules check.
 /// `None` when any item isn't a file.
 fn files<'a>(decoded: &'a Decoded<'a>) -> Option<Vec<&'a UploadedFile>> {
+    use crate::http::input::InputKind;
+
     match decoded {
-        Decoded::File(file) | Decoded::Raw(InputValue::File(file)) => Some(vec![file]),
+        Decoded::File(file) => Some(vec![file]),
         Decoded::List(items) => items.iter().map(file).collect(),
         Decoded::Set(set) => set.items.iter().map(file).collect(),
         Decoded::Map(map) => map.entries.iter().map(|(_, _, item)| file(item)).collect(),
-        Decoded::Raw(InputValue::Array(items)) => items.iter().map(InputValue::as_file).collect(),
-        Decoded::Raw(InputValue::Object(items)) => items.values().map(InputValue::as_file).collect(),
+        Decoded::Raw(value) => match value.kind() {
+            InputKind::File(file) => Some(vec![file]),
+            InputKind::Array(items) => items.iter().map(InputValue::as_file).collect(),
+            InputKind::Object(items) => items.values().map(InputValue::as_file).collect(),
+            _ => None,
+        },
         _ => None,
     }
 }

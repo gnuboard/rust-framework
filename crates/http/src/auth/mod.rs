@@ -367,6 +367,33 @@ pub trait UserProvider: Send + Sync + 'static {
     /// Fails when the user can't be looked up. A missing user is `Ok(None)`.
     fn find_for_login(&self, login: &str) -> impl Future<Output = Result<Option<Self::User>>> + Send;
 
+    /// Finds the user with this email address, for password resets.
+    ///
+    /// By default, calls [`find_for_login`](Self::find_for_login) when the user type logs in by
+    /// `email` ([`Authenticatable::LOGIN_FIELD`] is `"email"`), and fails otherwise so providers
+    /// whose users log in by another field (such as `#[auth(username)]`) don't look up emails in
+    /// the wrong column.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the user can't be looked up, or when `LOGIN_FIELD` isn't `"email"` and the
+    /// provider doesn't override this method. A missing user is `Ok(None)`.
+    fn find_by_email(&self, email: &str) -> impl Future<Output = Result<Option<Self::User>>> + Send {
+        async move {
+            if Self::User::LOGIN_FIELD != "email" {
+                return Err(crate::error::fail(format!(
+                    "`{}` logs in by `{}`, not `email`, so password resets can't reuse `find_for_login`: \
+                     implement `find_by_email` in `impl UserProvider for {}`",
+                    type_name::<Self::User>(),
+                    Self::User::LOGIN_FIELD,
+                    type_name::<Self>(),
+                )));
+            }
+
+            self.find_for_login(email).await
+        }
+    }
+
     /// Stores the user's new password hash.
     ///
     /// # Errors
@@ -409,7 +436,8 @@ pub trait UserProvider: Send + Sync + 'static {
     ///
     ///     async fn mark_email_as_verified(&self, user: &User) -> laravel::Result<()> {
     ///         let id = user.id;
-    ///         db::query!("UPDATE users SET email_verified_at = CURRENT_TIMESTAMP WHERE id = {id}").update().await?;
+    ///         let now = laravel::now();
+    ///         db::query!("UPDATE users SET email_verified_at = {now} WHERE id = {id}").update().await?;
     ///         Ok(())
     ///     }
     /// }
@@ -810,6 +838,7 @@ fn provider<P: UserProvider>(services: Services) -> BoxFuture<'static, Result<Ar
 pub trait Provider<U: Authenticatable>: Send + Sync {
     fn find<'a>(&'a self, id: &'a U::Id) -> BoxFuture<'a, Result<Option<U>>>;
     fn find_for_login<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Option<U>>>;
+    fn find_by_email<'a>(&'a self, email: &'a str) -> BoxFuture<'a, Result<Option<U>>>;
     fn update_password<'a>(&'a self, user: &'a U, password: &'a PasswordHash) -> BoxFuture<'a, Result<()>>;
     fn update_remember_token<'a>(&'a self, user: &'a U, token: &'a str) -> BoxFuture<'a, Result<()>>;
     fn mark_email_as_verified<'a>(&'a self, user: &'a U) -> BoxFuture<'a, Result<()>>;
@@ -822,6 +851,10 @@ impl<P: UserProvider> Provider<P::User> for P {
 
     fn find_for_login<'a>(&'a self, login: &'a str) -> BoxFuture<'a, Result<Option<P::User>>> {
         Box::pin(UserProvider::find_for_login(self, login))
+    }
+
+    fn find_by_email<'a>(&'a self, email: &'a str) -> BoxFuture<'a, Result<Option<P::User>>> {
+        Box::pin(UserProvider::find_by_email(self, email))
     }
 
     fn update_password<'a>(&'a self, user: &'a P::User, password: &'a PasswordHash) -> BoxFuture<'a, Result<()>> {
@@ -851,6 +884,9 @@ pub mod __private {
     pub trait DerivedAuthenticatable {
         /// The field that a login form's username matches, such as `email`, if the user has one.
         const USERNAME: Option<&'static str>;
+
+        /// The field that holds the user's email address, if the user has one.
+        const EMAIL: Option<&'static str>;
 
         fn set_password(&mut self, password: PasswordHash);
 

@@ -303,6 +303,11 @@ impl Payload {
         .await
     }
 
+    /// The job's name as the worker lists it: its display name, or else its registered name.
+    pub(crate) fn name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.job)
+    }
+
     pub fn span(&self, place: Place<'_>) -> tracing::Span {
         let manager = Context::current().map(|context| super::QueueManager::of(context.services()));
         let system = manager
@@ -318,6 +323,8 @@ impl Payload {
             attempt = place.number,
             otel.name = %self.job,
             otel.kind = "consumer",
+            sentry.name = %self.job,
+            sentry.op = "queue.process",
             otel.status_code = tracing::field::Empty,
             messaging.system = system.as_deref(),
             messaging.operation.name = "process",

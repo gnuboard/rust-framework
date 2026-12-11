@@ -60,4 +60,4 @@ pub use laravel_core::error::{HttpError, StackFrame};
 pub use laravel_http::errors::__Status;
 pub(crate) use laravel_http::errors::*;
 #[doc(inline)]
-pub use laravel_http::errors::{Errors, Status};
+pub use laravel_http::errors::{Errors, Frame, Status};

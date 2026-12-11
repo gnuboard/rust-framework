@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::time::Duration;
 
 use futures_util::stream::BoxStream;
 use jiff::Timestamp;
@@ -74,9 +75,14 @@ impl MySqlConn {
                 return Err(error);
             }
         };
-        for statement in session {
-            wrapper.execute_simple(&statement).await?;
-        }
+        tokio::time::timeout_at(deadline, async {
+            for statement in session {
+                wrapper.execute_simple(&statement).await?;
+            }
+            Ok::<_, DatabaseError>(())
+        })
+        .await
+        .map_err(|_| DatabaseError::PoolTimedOut)??;
 
         Ok(wrapper)
     }
@@ -90,7 +96,7 @@ impl MySqlConn {
     }
 
     pub(crate) async fn close(self) {
-        let _ = self.conn.disconnect().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.conn.disconnect()).await;
     }
 
     pub(crate) async fn execute_simple(&mut self, sql: &str) -> Result<DriverResult, DatabaseError> {

@@ -11,7 +11,11 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt as _;
 
 use crate::Result;
+#[cfg(feature = "database-mysql")]
+use crate::config::database::MySqlOptions;
 #[cfg(feature = "database-postgres")]
+use crate::config::database::PostgresOptions;
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 use crate::config::database::SslMode;
 #[cfg(feature = "database-sqlite")]
 use crate::db::AssertSqlSafe;
@@ -349,8 +353,8 @@ impl Client {
         }
     }
 
-    /// `pg_dump`, `psql`, and `pg_restore` take the password from `PGPASSWORD` and the TLS mode
-    /// from `PGSSLMODE`.
+    /// `pg_dump`, `psql`, and `pg_restore` take the password from `PGPASSWORD`, the TLS mode from
+    /// `PGSSLMODE`, and the root certificate from `PGSSLROOTCERT`.
     #[cfg(feature = "database-postgres")]
     fn postgres(connection: &Connection) -> Result<Self> {
         let options = match DriverOptions::resolve(&connection.writer_source(), Path::new(""), None)? {
@@ -374,6 +378,9 @@ impl Client {
             SslMode::VerifyFull => "verify-full",
         };
         env.push(("PGSSLMODE", OsString::from(ssl_mode)));
+        if let Some(root) = root_cert(&options, client_has_root_cert()) {
+            env.push(("PGSSLROOTCERT", root));
+        }
         let database = options
             .database
             .as_deref()
@@ -387,7 +394,8 @@ impl Client {
         Ok(Self::new(connect, env))
     }
 
-    /// `mysqldump` and `mysql` read the password from a private option file, named first.
+    /// `mysqldump` and `mysql` read the password and the root certificate from a private option
+    /// file, named first.
     #[cfg(feature = "database-mysql")]
     fn mysql(connection: &Connection) -> Result<Self> {
         let options = match DriverOptions::resolve(&connection.writer_source(), Path::new(""), None)? {
@@ -414,6 +422,9 @@ impl Client {
         lines.push(format!("user={}", quote(&options.username)));
         if let Some(password) = &options.password {
             lines.push(format!("password={}", quote(password)));
+        }
+        if let Some(root) = ssl_ca(&options) {
+            lines.push(format!("ssl-ca={}", quote(&root.to_string_lossy())));
         }
         lines.push(String::new());
         let defaults = temporary(lines.join("\n").as_bytes())?;
@@ -553,11 +564,140 @@ fn failed(program: &str, stderr: &str) -> crate::Error {
     crate::error::fail(format!("`{program}` failed: {stderr}"))
 }
 
+/// The root certificate for the PostgreSQL clients to verify the server with: the connection's,
+/// when the connection verifies the server. `verify-full` without one trusts the system's roots, as
+/// the connection does, unless the client has a root certificate of its own.
+#[cfg(feature = "database-postgres")]
+fn root_cert(options: &PostgresOptions, client_has_root_cert: bool) -> Option<OsString> {
+    match (&options.ssl_root_cert, options.ssl_mode) {
+        (Some(root), SslMode::VerifyCa | SslMode::VerifyFull) => Some(root.into()),
+        (None, SslMode::VerifyFull) if !client_has_root_cert => Some(OsString::from("system")),
+        _ => None,
+    }
+}
+
+/// Whether libpq finds a root certificate without one from the connection: `PGSSLROOTCERT` is set,
+/// or its default `root.crt` exists.
+#[cfg(feature = "database-postgres")]
+fn client_has_root_cert() -> bool {
+    if std::env::var_os("PGSSLROOTCERT").is_some_and(|root| !root.is_empty()) {
+        return true;
+    }
+    let default = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(|data| PathBuf::from(data).join("postgresql").join("root.crt"))
+    } else {
+        std::env::home_dir().map(|home| home.join(".postgresql").join("root.crt"))
+    };
+
+    default.is_some_and(|root| root.exists())
+}
+
+/// The root certificate for the MySQL clients to verify the server with: the connection's, when the
+/// connection verifies the server. MySQL's client verifies the server when given one, and doesn't
+/// otherwise.
+#[cfg(feature = "database-mysql")]
+fn ssl_ca(options: &MySqlOptions) -> Option<&Path> {
+    match (&options.ssl_root_cert, options.ssl_mode) {
+        (Some(root), SslMode::VerifyCa | SslMode::VerifyFull) => Some(root),
+        _ => None,
+    }
+}
+
 /// The client a program belongs to, and a package that installs it.
 fn package(program: &str) -> (&'static str, &'static str) {
     match program {
         "pg_dump" | "psql" | "pg_restore" => ("PostgreSQL's client", "postgresql-client"),
         "mysqldump" | "mysql" => ("MySQL's client", "mysql-client"),
         _ => ("SQLite's command-line shell", "sqlite3"),
+    }
+}
+
+#[cfg(all(test, feature = "database-postgres"))]
+mod tests {
+    use super::*;
+    use crate::config::database::{ConnectionConfig, Database};
+    use crate::db::DatabaseManager;
+
+    fn root(url: &str, client_has_root_cert: bool) -> Option<String> {
+        let manager = DatabaseManager::new(&Database::default(), "");
+        let connection = manager.connect(ConnectionConfig::new(url)).unwrap();
+        let DriverOptions::Postgres(options) =
+            DriverOptions::resolve(&connection.writer_source(), Path::new(""), None).unwrap()
+        else {
+            unreachable!("the URL is a PostgreSQL URL")
+        };
+
+        root_cert(&options, client_has_root_cert).map(|root| root.into_string().unwrap())
+    }
+
+    #[test]
+    fn postgres_clients_verify_the_server_with_the_connections_root_certificate() {
+        for mode in ["verify-full", "verify-ca"] {
+            let url = format!("postgres://app@db/app?sslmode={mode}&sslrootcert=/etc/ssl/ca.pem");
+            assert_eq!(root(&url, false).as_deref(), Some("/etc/ssl/ca.pem"), "{mode}");
+            assert_eq!(root(&url, true).as_deref(), Some("/etc/ssl/ca.pem"), "{mode}");
+        }
+    }
+
+    #[test]
+    fn postgres_clients_trust_the_system_roots_when_the_connection_does() {
+        for url in [
+            "postgres://app@db/app?sslrootcert=system",
+            "postgres://app@db/app?sslmode=verify-full",
+        ] {
+            assert_eq!(root(url, false).as_deref(), Some("system"), "{url}");
+            assert_eq!(root(url, true), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn postgres_clients_only_get_a_root_certificate_when_the_connection_verifies_the_server() {
+        for url in [
+            "postgres://app@db/app",
+            "postgres://app@db/app?sslmode=require&sslrootcert=/etc/ssl/ca.pem",
+            "postgres://app@db/app?sslmode=verify-ca",
+        ] {
+            assert_eq!(root(url, false), None, "{url}");
+        }
+    }
+}
+
+#[cfg(all(test, feature = "database-mysql"))]
+mod mysql_tests {
+    use super::*;
+    use crate::config::database::{ConnectionConfig, Database};
+    use crate::db::DatabaseManager;
+
+    fn ca(url: &str) -> Option<PathBuf> {
+        let manager = DatabaseManager::new(&Database::default(), "");
+        let connection = manager.connect(ConnectionConfig::new(url)).unwrap();
+        let DriverOptions::MySql { options, .. } =
+            DriverOptions::resolve(&connection.writer_source(), Path::new(""), None).unwrap()
+        else {
+            unreachable!("the URL is a MySQL URL")
+        };
+
+        ssl_ca(&options).map(Path::to_path_buf)
+    }
+
+    #[test]
+    fn mysql_clients_verify_the_server_with_the_connections_root_certificate() {
+        for scheme in ["mysql", "mariadb"] {
+            for mode in ["verify_identity", "verify_ca"] {
+                let url = format!("{scheme}://app@db/app?ssl-mode={mode}&ssl-ca=/etc/ssl/ca.pem");
+                assert_eq!(ca(&url).as_deref(), Some(Path::new("/etc/ssl/ca.pem")), "{url}");
+            }
+        }
+    }
+
+    #[test]
+    fn mysql_clients_only_get_a_root_certificate_when_the_connection_verifies_the_server() {
+        for url in [
+            "mysql://app@db/app",
+            "mysql://app@db/app?ssl-mode=required&ssl-ca=/etc/ssl/ca.pem",
+            "mysql://app@db/app?ssl-mode=verify_identity",
+        ] {
+            assert_eq!(ca(url), None, "{url}");
+        }
     }
 }

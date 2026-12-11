@@ -136,13 +136,29 @@ impl PgConn {
             conn_error,
             task: Some(task),
         };
+        let abort = |conn: &mut Self| {
+            if let Some(task) = conn.task.take() {
+                task.abort();
+            }
+        };
         if let Some(zone) = &options.time_zone {
             if zone.is_empty() || !zone.chars().all(|c| c.is_ascii_alphanumeric() || "_+-:/".contains(c)) {
+                abort(&mut conn);
                 return Err(DatabaseError::Protocol(format!(
                     "a PostgreSQL time zone must be a name such as `Asia/Seoul` or an offset, not `{zone}`"
                 )));
             }
-            conn.execute_simple(&format!("SET TIME ZONE '{zone}'")).await?;
+            match tokio::time::timeout_at(deadline, conn.execute_simple(&format!("SET TIME ZONE '{zone}'"))).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    abort(&mut conn);
+                    return Err(error);
+                }
+                Err(_) => {
+                    abort(&mut conn);
+                    return Err(DatabaseError::PoolTimedOut);
+                }
+            }
         }
 
         Ok(conn)
@@ -162,8 +178,10 @@ impl PgConn {
     pub(crate) async fn close(mut self) {
         let task = self.task.take();
         drop(self.client);
-        if let Some(task) = task {
-            let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
+        if let Some(mut task) = task
+            && tokio::time::timeout(Duration::from_secs(2), &mut task).await.is_err()
+        {
+            task.abort();
         }
     }
 

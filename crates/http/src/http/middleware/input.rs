@@ -102,14 +102,14 @@ fn defer_transform(transform: &Transform, request: &mut axum::extract::Request, 
 
 fn build_trim_transform(except: Arc<[String]>, invisible: bool) -> Transform {
     Transform::Strings(Arc::new(move |path, value| {
-        if let InputValue::String(string) = value {
-            let trimmed = string.trim_matches(|c: char| {
-                c.is_whitespace() || c == '\0' || (invisible && matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200E}'))
-            });
-            if trimmed.len() != string.len() && !except.iter().any(|field| path.resembles(field)) {
-                *string = trimmed.to_owned();
-            }
-        }
+        value.trim_in_place(
+            || !except.iter().any(|field| path.resembles(field)),
+            |string| {
+                string.trim_matches(|c: char| {
+                    c.is_whitespace() || c == '\0' || (invisible && matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200E}'))
+                })
+            },
+        );
     }))
 }
 
@@ -167,7 +167,7 @@ impl ConvertEmptyStringsToNull {
 fn build_empty_to_null_transform(except: Arc<[String]>) -> Transform {
     Transform::Strings(Arc::new(move |path, value| {
         if value.as_str() == Some("") && !except.iter().any(|field| path.resembles(field)) {
-            *value = InputValue::Null;
+            *value = InputValue::null();
         }
     }))
 }

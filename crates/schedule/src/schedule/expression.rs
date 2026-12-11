@@ -23,23 +23,20 @@ impl Expression {
     }
 
     pub(super) fn matches(&self, timestamp: Timestamp) -> bool {
-        let timestamp = cron_timestamp(timestamp);
-
         self.0
             .iter()
             .any(|expression| expression.matches(timestamp).unwrap_or(false))
     }
 
     pub(super) fn next(&self, timestamp: Timestamp) -> Option<ZonedDateTime> {
-        let timestamp = cron_timestamp(timestamp);
         let next = self
             .0
             .iter()
             .filter_map(|expression| expression.find_next(timestamp).ok())
-            .map(|next| next.timestamp().as_nanosecond())
+            .map(|next| next.timestamp())
             .min()?;
 
-        Some(Timestamp::from_nanosecond(next).ok()?.to_zoned_datetime(TimeZone::UTC))
+        Some(next.to_zoned_datetime(TimeZone::UTC))
     }
 }
 
@@ -142,11 +139,6 @@ fn on_clock(at: Timestamp, zone: &TimeZone) -> Timestamp {
     zone.to_datetime(at)
         .to_zoned_datetime(TimeZone::UTC)
         .map_or(at, |clock| clock.timestamp())
-}
-
-/// `cronexpr` still takes Jiff 0.2 timestamps, which cover the same range as Jiff 1.0's.
-fn cron_timestamp(timestamp: Timestamp) -> cronexpr::jiff::Timestamp {
-    cronexpr::jiff::Timestamp::from_nanosecond(timestamp.as_nanosecond()).expect("Jiff 0.2 and 1.0 share a range")
 }
 
 #[cfg(test)]

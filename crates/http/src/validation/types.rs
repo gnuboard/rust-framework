@@ -30,17 +30,19 @@ impl<'a> Php<'a> {
     }
 
     fn raw(value: &'a InputValue) -> Self {
-        match value {
-            InputValue::Null => Self::Null,
-            InputValue::Bool(value) => Self::Bool(*value),
-            InputValue::Number(number) => {
+        use crate::http::input::InputKind;
+
+        match value.kind() {
+            InputKind::Null => Self::Null,
+            InputKind::Bool(value) => Self::Bool(value),
+            InputKind::Number(number) => {
                 let text = number.to_string();
                 let float = text.bytes().any(|byte| matches!(byte, b'.' | b'e' | b'E'));
                 Self::Number(Cow::Owned(text), float)
             }
-            InputValue::String(text) => Self::String(Cow::Borrowed(text)),
-            InputValue::Array(_) | InputValue::Object(_) => Self::Array,
-            InputValue::File(_) => Self::Other,
+            InputKind::String(text) => Self::String(Cow::Borrowed(text)),
+            InputKind::Array(_) | InputKind::Object(_) => Self::Array,
+            InputKind::File(_) => Self::Other,
         }
     }
 

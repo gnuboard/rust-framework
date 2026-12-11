@@ -1,6 +1,6 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ulid::Ulid;
+use super::Ulid;
 use uuid::Uuid;
 
 const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -194,7 +194,7 @@ pub fn try_random_bytes(length: usize) -> Result<Vec<u8>, getrandom::Error> {
 /// Panics when the operating system can't provide random bytes.
 #[must_use]
 pub fn ulid() -> Ulid {
-    Ulid::from_parts(milliseconds(), u128::from_be_bytes(bytes()))
+    ::ulid::Ulid::from_parts(milliseconds(), u128::from_be_bytes(bytes())).into()
 }
 
 fn milliseconds() -> u64 {

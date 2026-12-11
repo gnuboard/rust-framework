@@ -942,8 +942,12 @@ impl Ddl {
                 Type::Json => "json".into(),
                 Type::Jsonb => "jsonb".into(),
                 Type::Date => "date".into(),
-                Type::DateTime { precision } | Type::Timestamp { precision } => {
-                    format!("timestamp({precision}) without time zone")
+                Type::DateTime { precision } => format!("timestamp({precision}) without time zone"),
+                Type::Timestamp { precision, time_zone } => {
+                    format!(
+                        "timestamp({precision}) {} time zone",
+                        if *time_zone { "with" } else { "without" }
+                    )
                 }
                 Type::Time { precision, time_zone } => {
                     format!(
@@ -996,7 +1000,7 @@ impl Ddl {
                 Type::Json | Type::Jsonb => "json".into(),
                 Type::Date => "date".into(),
                 Type::DateTime { precision } => with_precision("datetime", *precision),
-                Type::Timestamp { precision } => match self.schema.timestamp_type {
+                Type::Timestamp { precision, .. } => match self.schema.timestamp_type {
                     TimestampType::Timestamp => with_precision("timestamp", *precision),
                     _ => with_precision("datetime", *precision),
                 },
@@ -1208,7 +1212,7 @@ fn current_timestamp(driver: Driver, kind: &Type) -> String {
         (Driver::MySql | Driver::MariaDb, Type::Time { .. }) => "(curtime())".into(),
         (_, Type::Date) => "current_date".into(),
         (_, Type::Time { .. }) => "current_time".into(),
-        (Driver::MySql | Driver::MariaDb, Type::DateTime { precision } | Type::Timestamp { precision })
+        (Driver::MySql | Driver::MariaDb, Type::DateTime { precision } | Type::Timestamp { precision, .. })
             if *precision > 0 =>
         {
             format!("current_timestamp({precision})")

@@ -782,7 +782,9 @@ impl<U: Authenticatable> Auth<U> {
             match &user {
                 Loaded::User(user) => {
                     if let Err(error) = super::current::set_user(&**user) {
-                        tracing::warn!(%error, "the authenticated user couldn't become the context's user");
+                        crate::foundation::telemetry::logging(&error, || {
+                            tracing::warn!(%error, "the authenticated user couldn't become the context's user");
+                        });
                     }
                 }
                 Loaded::Guest => super::current::forget_user(),
