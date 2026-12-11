@@ -29,6 +29,7 @@ use crate::str::Str;
 pub struct TrimStrings {
     except: Arc<[String]>,
     transform: Transform,
+    invisible: bool,
 }
 
 impl fmt::Debug for TrimStrings {
@@ -53,8 +54,28 @@ impl TrimStrings {
             .map(str::to_owned)
             .chain(fields.into_iter().map(Into::into))
             .collect();
-        let transform = build_trim_transform(Arc::clone(&except));
-        Self { except, transform }
+        let transform = build_trim_transform(Arc::clone(&except), false);
+        Self {
+            except,
+            transform,
+            invisible: false,
+        }
+    }
+
+    /// Also trims the invisible characters that PHP Laravel's `TrimStrings` trims besides
+    /// whitespace: the zero-width no-break space U+FEFF, the zero-width space U+200B, and the
+    /// left-to-right mark U+200E.
+    ///
+    /// ```
+    /// use laravel::http::middleware::TrimStrings;
+    ///
+    /// let trim = TrimStrings::default().with_invisible_characters();
+    /// ```
+    #[must_use]
+    pub fn with_invisible_characters(mut self) -> Self {
+        self.invisible = true;
+        self.transform = build_trim_transform(Arc::clone(&self.except), true);
+        self
     }
 
     pub(crate) fn apply_to_http(&self, request: &mut axum::extract::Request, can_skip_empty: bool) {
@@ -79,10 +100,12 @@ fn defer_transform(transform: &Transform, request: &mut axum::extract::Request, 
         .push(transform.clone());
 }
 
-fn build_trim_transform(except: Arc<[String]>) -> Transform {
+fn build_trim_transform(except: Arc<[String]>, invisible: bool) -> Transform {
     Transform::Strings(Arc::new(move |path, value| {
         if let InputValue::String(string) = value {
-            let trimmed = string.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+            let trimmed = string.trim_matches(|c: char| {
+                c.is_whitespace() || c == '\0' || (invisible && matches!(c, '\u{FEFF}' | '\u{200B}' | '\u{200E}'))
+            });
             if trimmed.len() != string.len() && !except.iter().any(|field| path.resembles(field)) {
                 *string = trimmed.to_owned();
             }
@@ -203,6 +226,25 @@ mod tests {
             input,
             InputValue::from(json!({ "password": " pw ", "secret": " s ", "name": "n" }))
         );
+    }
+
+    #[test]
+    fn invisible_characters_are_trimmed_when_asked() {
+        let value = || InputValue::from(json!({ "name": "\u{FEFF}\u{200B} Taylor \u{200E}" }));
+
+        let mut plain = value();
+        TrimStrings::default().transform.apply_value(&mut plain);
+        assert_eq!(
+            plain,
+            InputValue::from(json!({ "name": "\u{FEFF}\u{200B} Taylor \u{200E}" }))
+        );
+
+        let mut invisible = value();
+        TrimStrings::default()
+            .with_invisible_characters()
+            .transform
+            .apply_value(&mut invisible);
+        assert_eq!(invisible, InputValue::from(json!({ "name": "Taylor" })));
     }
 
     #[test]

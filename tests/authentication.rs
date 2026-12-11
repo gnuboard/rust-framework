@@ -1911,3 +1911,36 @@ async fn the_current_user_can_be_set_and_forgotten_outside_a_request() {
     auth::current::forget_user();
     assert_eq!(auth::current::id(), None, "outside the application, there's no user");
 }
+
+#[tokio::test]
+async fn a_request_can_forget_or_set_its_user_without_logging_out() {
+    async fn forget_then_set(auth: Auth<User>, users: Inject<Users>) -> laravel::Result<String> {
+        let before = auth.id().await?;
+        auth.forget_user();
+        let forgotten = auth.id().await?;
+        auth.set_user(users.get("jess@example.com"));
+        let set = auth.user().await?.map(|user| user.email);
+
+        Ok(format!("{before:?} {forgotten:?} {set:?}"))
+    }
+
+    let users = Arc::new(Users::default());
+    users.add("taylor@example.com", None);
+    users.add("jess@example.com", None);
+    let app = configure(&users)
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.middleware(Authenticate::via::<EmailTokens>()).group(|route| {
+                    route.get("/forget", forget_then_set);
+                });
+            });
+        })
+        .create();
+
+    let response = app
+        .get("/api/forget")
+        .header("authorization", "Bearer taylor@example.com")
+        .await;
+    response.assert_ok();
+    assert_eq!(response.text(), r#"Some(1) None Some("jess@example.com")"#);
+}

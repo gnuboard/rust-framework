@@ -344,6 +344,8 @@ if request.authenticated().await? {
 
 Laravel caches the resolved user for the duration of the request, so `Auth`, `Authenticated`, `request.user()`, and `request.authenticated()` all share the same lookup.
 
+A request can also change its user without touching the session, as PHP Laravel's `Auth::setUser` and `Auth::forgetUser` do: `auth.set_user(user)` makes the user the request's, and `auth.forget_user()` leaves the request with a guest. Later middleware and the handler see the change, and the next request has the session's user again.
+
 <a name="the-current-user-outside-requests"></a>
 ### The current user outside requests
 

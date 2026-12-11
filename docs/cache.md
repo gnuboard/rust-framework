@@ -224,6 +224,8 @@ use laravel::cache;
 let report: Option<String> = cache::store("reports")?.get("monthly").await?;
 ```
 
+To keep a value without an expiry of its own, as PHP Laravel's `Cache::forever` does, call `forever` on a repository, such as `cache::store("database")?.forever("site.name", name)`. Like PHP Laravel's database store, it keeps the value for ten years.
+
 You may use the cache from handlers, middleware, console commands, queued jobs, and anywhere else your application runs. If you spawn your own async task and want to access the cache inside it, use [`laravel::task::spawn`](tasks.md#spawned-tasks) rather than `tokio::spawn`.
 
 <a name="retrieving-items"></a>

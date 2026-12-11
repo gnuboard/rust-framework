@@ -1031,3 +1031,22 @@ async fn stores_can_change_while_the_application_runs() -> laravel::Result<()> {
     })
     .await
 }
+
+#[tokio::test]
+async fn forever_keeps_a_value_for_years() -> laravel::Result<()> {
+    let app = app();
+    app.scope(async || {
+        cache::store("memory")?.forever("site.name", "Laravel").await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    app.travel(laravel::time::SignedDuration::from_hours(24 * 365 * 9));
+    app.scope(async || {
+        assert_eq!(
+            cache::store("memory")?.get::<String>("site.name").await?.as_deref(),
+            Some("Laravel")
+        );
+        Ok(())
+    })
+    .await
+}

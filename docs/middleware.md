@@ -315,6 +315,8 @@ use laravel::http::middleware::{ConvertEmptyStringsToNull, PreventRequestForgery
 
 Your `with_middleware` closure runs after every [package](packages.md#service-providers) adds its middleware, so you may use `replace` and `remove` on a package's middleware too.
 
+`TrimStrings` trims whitespace and NUL characters. PHP Laravel's also trims three invisible characters, the zero-width no-break space, the zero-width space, and the left-to-right mark. To trim them too, replace it with `TrimStrings::default().with_invisible_characters()`.
+
 <a name="trusting-proxies"></a>
 ### Trusting proxies
 

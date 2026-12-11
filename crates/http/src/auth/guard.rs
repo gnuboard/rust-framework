@@ -395,7 +395,7 @@ impl<U: Authenticatable> Auth<U> {
         }
 
         let user = self.load().await?;
-        self.set_user(Loaded::of(user.clone()));
+        self.set_loaded(Loaded::of(user.clone()));
 
         Ok(user)
     }
@@ -527,6 +527,20 @@ impl<U: Authenticatable> Auth<U> {
         }
     }
 
+    /// Makes `user` the request's user without logging them in, as PHP Laravel's
+    /// `Auth::setUser` does: the session and the remember cookie don't change, so the next request
+    /// doesn't have the user.
+    pub fn set_user(&self, user: U) {
+        self.set_loaded(Loaded::User(Arc::new(user)));
+    }
+
+    /// Leaves the request without a user, without logging the user out, as PHP Laravel's
+    /// `Auth::forgetUser` does. Later middleware and the handler see a guest, while the session
+    /// keeps the user for the next request. A request guard's user is forgotten the same way.
+    pub fn forget_user(&self) {
+        self.set_loaded(Loaded::Guest);
+    }
+
     /// Logs the user out. `logout` removes the remember cookie and gives the user a new remember
     /// token, which also invalidates their remember cookies on other devices. It then removes the
     /// session's data and gives the session a new ID and CSRF token.
@@ -617,7 +631,7 @@ impl<U: Authenticatable> Auth<U> {
         if let Some(token) = self.remember_token(state, &user) {
             self.queue_remember_cookie(state, &user, token)?;
         }
-        self.set_user(Loaded::User(Arc::new(user)));
+        self.set_loaded(Loaded::User(Arc::new(user)));
 
         Ok(())
     }
@@ -639,7 +653,7 @@ impl<U: Authenticatable> Auth<U> {
             self.queue_remember_cookie(state, user, token)?;
         }
 
-        self.set_user(Loaded::User(Arc::new(user.clone())));
+        self.set_loaded(Loaded::User(Arc::new(user.clone())));
 
         Ok(())
     }
@@ -763,7 +777,7 @@ impl<U: Authenticatable> Auth<U> {
         self.0.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_user(&self, user: Loaded<U>) {
+    fn set_loaded(&self, user: Loaded<U>) {
         if self.0.shares_user {
             match &user {
                 Loaded::User(user) => {

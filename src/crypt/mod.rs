@@ -40,6 +40,19 @@ pub use laravel_database::crypt::{
 #[cfg(feature = "database")]
 #[doc(inline)]
 pub use laravel_database::crypt::{Encryptable, Encrypted};
+/// HMAC-SHA256 signatures written as lowercase hex, as PHP's `hash_hmac('sha256', ..)` writes
+/// them, which signed URLs and broadcast channel authorization use.
+///
+/// ```
+/// use laravel::crypt::hmac;
+///
+/// let signature = hmac::sign(b"secret", ["order:42"]);
+/// assert!(hmac::verify(b"secret", ["order:42"], &signature));
+/// assert!(!hmac::verify(b"other", ["order:42"], &signature));
+/// ```
+pub mod hmac {
+    pub use laravel_core::crypt::hmac::{sign, verify};
+}
 
 #[cfg(test)]
 mod tests {

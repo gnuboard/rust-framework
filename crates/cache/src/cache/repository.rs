@@ -14,6 +14,9 @@ use super::store::ErasedStore;
 use crate::clock::exact_duration;
 use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
+
+/// How long [`Repository::forever`] keeps a value: ten years, as PHP Laravel's database store does.
+const FOREVER: std::time::Duration = std::time::Duration::from_secs(315_360_000);
 use crate::foundation::telemetry::duration_ms;
 
 const TARGET: &str = crate::foundation::telemetry::CACHE_TARGET;
@@ -203,6 +206,26 @@ impl Repository {
     /// # Panics
     ///
     /// Panics outside an application context.
+    /// Stores `value` under `key` without an expiry of its own, as PHP Laravel's `Cache::forever`
+    /// does. As PHP Laravel's database store does, it keeps the value for ten years.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::cache::store("database")?.forever("site.name", "Laravel").await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the value can't be serialized, or when the store can't be written.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside an application context.
+    pub async fn forever(&self, key: &str, value: impl Serialize) -> Result<()> {
+        self.put(key, value, FOREVER).await
+    }
+
     pub async fn put(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<()> {
         let context = context();
         let ttl = exact_duration(ttl);
