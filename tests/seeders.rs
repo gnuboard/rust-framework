@@ -74,6 +74,35 @@ pub async fn reads_outside_its_transaction() -> laravel::Result<()> {
     .await
 }
 
+/// Opens a transaction of its own outside the seeder's transaction, as a migrator that runs each
+/// migration in a transaction does, and queries in it.
+#[seeder]
+pub async fn transacts_outside_its_transaction() -> laravel::Result<()> {
+    db::transaction(async |_| {
+        db::query!("INSERT INTO users (id, email) VALUES (1, 'inside@laravel.com')")
+            .insert()
+            .await?;
+        let outside = db::default_connection()?.outside_transaction();
+        let counted = outside
+            .transaction(async |_| {
+                outside
+                    .query("INSERT INTO users (id, email) VALUES (2, 'outside@laravel.com')")
+                    .insert()
+                    .await?;
+                outside.query("SELECT COUNT(*) FROM users").scalar::<i64>().await
+            })
+            .await?;
+        if counted != Some(1) {
+            return Err(laravel::abort_with(
+                500,
+                format!("the outside transaction counted {counted:?} rows"),
+            ));
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[seeder]
 pub async fn broken() -> laravel::Result<()> {
     admins().await?;
@@ -522,6 +551,49 @@ fn mysql_seed_once_reads_outside_its_transaction_while_the_database_is_rebuilt()
         let database = connection.query("SELECT DATABASE()").scalar::<String>().await?;
         *copy.lock().unwrap() = database.expect("MySQL names the current database");
         assert_eq!(emails(&app).await?, ["inside@laravel.com"]);
+        Ok(())
+    });
+    let copy = copy.into_inner().unwrap();
+
+    test(async || {
+        let admin = configure(Env::from_iter([("APP_ENV", "local"), ("DATABASE_URL", url.as_str())])).create();
+        for database in [copy.clone(), name.clone()] {
+            let sql = format!("DROP DATABASE IF EXISTS `{database}`");
+            admin
+                .resolve::<DatabaseManager>()
+                .await
+                .default_connection()?
+                .query(laravel::db::AssertSqlSafe(sql))
+                .statement()
+                .await?;
+        }
+        Ok(())
+    })?;
+    ran
+}
+
+#[cfg(feature = "database-mysql")]
+#[test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
+fn mysql_seed_once_transacts_outside_its_transaction_while_the_database_is_rebuilt() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
+    let (server, _) = url.rsplit_once('/').expect("the URL should name a database");
+    let name = format!("laravel_seed_outside_tx_{}", std::process::id());
+    let configured = format!("{server}/{name}");
+
+    let copy = Mutex::new(String::new());
+    let ran = test(async || {
+        let app = configure(Env::from_iter([
+            ("APP_ENV", "testing"),
+            ("DATABASE_URL", configured.as_str()),
+        ]))
+        .refresh_database()
+        .seed_once(transacts_outside_its_transaction)
+        .create();
+        let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
+        let database = connection.query("SELECT DATABASE()").scalar::<String>().await?;
+        *copy.lock().unwrap() = database.expect("MySQL names the current database");
+        assert_eq!(emails(&app).await?, ["inside@laravel.com", "outside@laravel.com"]);
         Ok(())
     });
     let copy = copy.into_inner().unwrap();

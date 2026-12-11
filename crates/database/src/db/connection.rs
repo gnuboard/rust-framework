@@ -27,6 +27,9 @@ pub struct Connection {
     outside_transaction: bool,
 }
 
+/// Marks the [`Connection::transaction_key`] of a handle outside the connection's transactions.
+const OUTSIDE_TRANSACTION: u64 = 1 << 63;
+
 /// The pools a connection comes from: the reader, routed by the request's state, or the writer.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Side<'a> {
@@ -48,6 +51,10 @@ impl Connection {
     /// rows, and the transaction's rollback doesn't undo them. Use this handle for a write that must
     /// survive a rollback, such as an audit entry, or a write that other processes must see while
     /// the transaction is open.
+    ///
+    /// A transaction that this handle begins, such as with [`transaction`](Self::transaction) or
+    /// [`schema::transaction`](super::schema::transaction), is the handle's own: the handle's
+    /// queries in its callback join it, and the other handles' queries don't.
     #[must_use]
     pub const fn outside_transaction(mut self) -> Self {
         self.outside_transaction = true;
@@ -214,12 +221,19 @@ impl Connection {
         group.acquire(&self.entry, endpoint, state).await
     }
 
+    /// The key of the transactions this handle opens and joins: the connection's, or another for a
+    /// handle outside them, which joins only the transactions that such handles open.
+    pub(super) fn transaction_key(&self) -> u64 {
+        if self.outside_transaction {
+            self.entry.id | OUTSIDE_TRANSACTION
+        } else {
+            self.entry.id
+        }
+    }
+
     /// The open transaction level that this handle's queries join in the current task, if any.
     pub(super) fn joined(&self, sql: Option<&str>) -> Result<Option<Joined>> {
-        if self.outside_transaction {
-            return Ok(None);
-        }
-        match super::callbacks::enclosing(self.entry.id) {
+        match super::callbacks::enclosing(self.transaction_key()) {
             Enclosing::Outside => Ok(None),
             Enclosing::Joins(frame) => Ok(Joined::from_frame(frame)),
             Enclosing::OtherTask => {

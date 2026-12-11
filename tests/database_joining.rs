@@ -542,6 +542,39 @@ async fn the_outside_transaction_opt_out() -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn a_transaction_outside_the_transaction_is_its_handles_own() -> laravel::Result<()> {
+    let directory = TempDir::new("database-joining-outside-own");
+    let url = format!(
+        "sqlite://{}?mode=rwc&busy_timeout=2000",
+        directory.join("app.sqlite").display()
+    );
+    let mut config = ConnectionConfig::new(url);
+    config.max_connections = 2;
+    let app = application(config);
+
+    app.scope(async || {
+        create_tables().await?;
+        let outside = db::default_connection()?.outside_transaction();
+        outside
+            .transaction(async |_tx| {
+                outside.query("INSERT INTO sources (id) VALUES (1)").insert().await?;
+                let rows = outside.query("SELECT COUNT(*) FROM sources").scalar::<i64>().await?;
+                assert_eq!(rows, Some(1), "the handle's queries join its own transaction");
+                assert_eq!(
+                    count("sources").await?,
+                    0,
+                    "the connection's other handles don't join it"
+                );
+                Ok(())
+            })
+            .await?;
+        assert_eq!(count("sources").await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_sqlite_write_after_another_connection_committed_says_to_retry() -> laravel::Result<()> {
     let directory = TempDir::new("database-joining-snapshot");
     let url = format!(
