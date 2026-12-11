@@ -188,24 +188,6 @@ impl Repository {
         Ok(value)
     }
 
-    /// Store a value for `ttl`, such as `5.minutes()` with [`ToSpan`](crate::time::ToSpan) in
-    /// scope, or a `std::time::Duration`. A zero TTL removes the key instead.
-    ///
-    /// ```no_run
-    /// use laravel::time::ToSpan;
-    ///
-    /// # async fn example() -> laravel::Result<()> {
-    /// laravel::cache::put("greeting", "Hello", 5.minutes()).await?;
-    /// # Ok(()) }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Fails when the value can't be serialized, or when the store can't be written.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside an application context.
     /// Stores `value` under `key` without an expiry of its own, as PHP Laravel's `Cache::forever`
     /// does. As PHP Laravel's database store does, it keeps the value for ten years.
     ///
@@ -226,6 +208,24 @@ impl Repository {
         self.put(key, value, FOREVER).await
     }
 
+    /// Store a value for `ttl`, such as `5.minutes()` with [`ToSpan`](crate::time::ToSpan) in
+    /// scope, or a `std::time::Duration`. A zero TTL removes the key instead.
+    ///
+    /// ```no_run
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::cache::put("greeting", "Hello", 5.minutes()).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the value can't be serialized, or when the store can't be written.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside an application context.
     pub async fn put(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<()> {
         let context = context();
         let ttl = exact_duration(ttl);
