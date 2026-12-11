@@ -39,6 +39,8 @@ pub(crate) type Reserved = Arc<dyn ErasedJob>;
 pub(crate) struct Worker {
     connection: String,
     driver: Arc<dyn ErasedDriver>,
+    /// The options of jobs that set none of their own, from `queue:work`'s options.
+    defaults: JobOptions,
     #[cfg(feature = "database")]
     failed: Option<database::Failed>,
 }
@@ -55,9 +57,17 @@ impl Worker {
         Ok(Self {
             connection: connection.to_owned(),
             driver,
+            defaults: JobOptions::default(),
             #[cfg(feature = "database")]
             failed,
         })
+    }
+
+    /// Gives the jobs that set no tries, timeout, or backoff of their own these, as the options of
+    /// Laravel's `queue:work` do.
+    pub(crate) fn with_defaults(mut self, defaults: JobOptions) -> Self {
+        self.defaults = defaults;
+        self
     }
 
     pub(crate) async fn reserve(
@@ -74,11 +84,16 @@ impl Worker {
             Ok(payload) => payload,
             Err(error) => return self.unreadable(&job, error, started).await,
         };
-        let options = payload.options.apply(
+        let mut options = payload.options.apply(
             __Registration::find(&payload.job)
                 .map(|registered| registered.options())
                 .unwrap_or_default(),
         );
+        options.tries = options.tries.or(self.defaults.tries);
+        options.timeout = options.timeout.or(self.defaults.timeout);
+        if options.backoff.is_empty() {
+            options.backoff.clone_from(&self.defaults.backoff);
+        }
         let run = Run {
             worker: self,
             job: &job,

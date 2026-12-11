@@ -1043,6 +1043,37 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn the_worker_takes_laravels_options() {
+        let (_directory, url) = sqlite("queue-laravel-options");
+        let app = application(url).await;
+        dispatch(&app, Note("first".into())).await;
+        dispatch(&app, Note("second".into())).await;
+
+        work(&app, "--once --memory=128 --force --name=default --rest=0")
+            .await
+            .assert_successful();
+        assert_eq!(records(&app).await, ["first"], "`--once` runs one job");
+
+        // `Reject` sets no tries, so the worker's apply, with the worker's backoff between them...
+        let id = dispatch(&app, Reject).await;
+        work(&app, "--tries=2 --backoff=5 --timeout=30")
+            .await
+            .assert_error_output_contains(" retrying  ");
+        assert_eq!(records(&app).await, ["first", "second"]);
+        assert!(failed(&app).await.is_empty(), "the retry waits for its backoff");
+        app.travel(5.seconds());
+        work(&app, "--tries=2").await.assert_error_output_contains(" failed  ");
+        assert_eq!(failed(&app).await[0].job_id, id.to_string());
+
+        // A job's own tries win over the worker's...
+        dispatch(&app, Flaky { id: 9, failures: 1 }).await;
+        work(&app, "--tries=1")
+            .await
+            .assert_error_output_contains(" retrying  ");
+        assert_eq!(failed(&app).await.len(), 1);
+    }
+
+    #[tokio::test]
     async fn max_errors_fails_a_job_after_its_errors_not_its_releases() {
         let (_directory, url) = sqlite("queue-max-errors");
         let app = application(url).await;

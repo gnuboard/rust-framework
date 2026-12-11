@@ -1284,6 +1284,13 @@ laravel queue:work --queue=high,default
 | `--max-jobs=1000` | Exit after processing this many jobs | No limit |
 | `--max-time=3600` | Exit after running for this many seconds | No limit |
 | `--stop-when-empty` | Exit once all monitored queues are empty | Off |
+| `--once` | Process the next job, if there is one, then exit | Off |
+| `--tries=3` | How many times a job without its own `tries` may run | The job's default |
+| `--timeout=60` | Seconds a job without its own `timeout` may run | The job's default |
+| `--backoff=10,60` | Seconds to wait before each retry of a job without its own `backoff` | No delay |
+| `--rest=1` | Seconds to rest after taking each job | `0` |
+
+The worker also accepts Laravel's `--memory`, `--force`, and `--name` options, so a supervisor configuration written for Laravel works unchanged. They don't change how it runs: it doesn't measure its memory, and it runs jobs during maintenance.
 
 Before exiting, the worker finishes any jobs currently in flight.
 

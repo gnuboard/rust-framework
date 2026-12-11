@@ -62,14 +62,68 @@ struct Work {
     /// Stop once no job is available.
     #[arg(long)]
     stop_when_empty: bool,
+    /// Run the next job, if there is one, then stop.
+    #[arg(long)]
+    once: bool,
+    /// How many times a job that doesn't set its own tries may run.
+    #[arg(long, value_name = "COUNT", value_parser = clap::value_parser!(u32).range(1..))]
+    tries: Option<u32>,
+    /// How many seconds a job that doesn't set its own timeout may run.
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u64>,
+    /// How many seconds to wait before retrying a job that doesn't set its own backoff, or a list
+    /// such as `10,60`.
+    #[arg(long, value_delimiter = ',', value_name = "SECONDS")]
+    backoff: Vec<u64>,
+    /// How many seconds to rest after taking each job.
+    #[arg(long, default_value_t = 0, value_name = "SECONDS")]
+    rest: u64,
+    /// Accepted for Laravel's `queue:work`; the worker doesn't measure its memory.
+    #[arg(long, value_name = "MEGABYTES", hide = true)]
+    memory: Option<u64>,
+    /// Accepted for Laravel's `queue:work`, whose workers skip jobs in maintenance mode unless
+    /// forced; the worker runs jobs either way.
+    #[arg(long, hide = true)]
+    force: bool,
+    /// Accepted for Laravel's `queue:work`, which names its worker.
+    #[arg(long, value_name = "NAME", hide = true)]
+    name: Option<String>,
+}
+
+impl Work {
+    /// The options that jobs without their own get.
+    fn job_defaults(&self) -> super::JobOptions {
+        let mut defaults = super::JobOptions::new();
+        if let Some(tries) = self.tries {
+            defaults = defaults.tries(tries);
+        }
+        if let Some(timeout) = self.timeout {
+            defaults.timeout = Some(Duration::from_secs(timeout).into());
+        }
+        defaults.backoff = self
+            .backoff
+            .iter()
+            .map(|&seconds| Duration::from_secs(seconds).into())
+            .collect();
+        defaults
+    }
 }
 
 #[crate::console::command(long_running)]
 impl Work {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<()> {
+        // Laravel's options that don't change how this worker runs...
+        let _ = (self.memory, self.force, &self.name);
         let mut stop = trap_stop(console)?;
         let (connection, queue) = manager.route(self.connection.as_deref(), None)?;
-        let worker = Arc::new(Worker::new(&manager, &connection).await?);
+        let worker = Arc::new(
+            Worker::new(&manager, &connection)
+                .await?
+                .with_defaults(self.job_defaults()),
+        );
+        let max_jobs = if self.once { Some(1) } else { self.max_jobs };
+        let stop_when_empty = self.stop_when_empty || self.once;
+        let rest = Duration::from_secs(self.rest);
         let queues = if self.queue.is_empty() {
             vec![queue]
         } else {
@@ -89,7 +143,7 @@ impl Work {
         loop {
             if *stop.borrow()
                 || lost.is_some()
-                || self.max_jobs.is_some_and(|max| taken >= max)
+                || max_jobs.is_some_and(|max| taken >= max)
                 || deadline.is_some_and(|deadline| Instant::now() >= deadline)
             {
                 break;
@@ -121,14 +175,17 @@ impl Work {
                     error_wait = None;
                     let worker = Arc::clone(&worker);
                     running.push(crate::task::spawn(async move { worker.process(job).await }));
-                    continue;
+                    if rest.is_zero() {
+                        continue;
+                    }
+                    Some(rest)
                 }
-                Ok(None) if *stop.borrow() || (self.stop_when_empty && running.is_empty()) => break,
+                Ok(None) if *stop.borrow() || (stop_when_empty && running.is_empty()) => break,
                 Ok(None) => {
                     error_wait = None;
-                    (!self.stop_when_empty).then_some(sleep)
+                    (!stop_when_empty).then_some(sleep)
                 }
-                Err(error) if self.stop_when_empty || stops_worker(&error) => {
+                Err(error) if stop_when_empty || stops_worker(&error) => {
                     drain(&mut running, console).await;
                     return Err(error);
                 }
