@@ -154,6 +154,8 @@ We recommend cursor pagination for feeds, infinite scroll, and large tables. Bec
 
 Order by a combination of columns that uniquely identifies every row, such as a timestamp followed by the primary key. Model queries without an `order_by` default to ordering by their primary key. Ordered columns must be non-nullable, and `db::table` queries must select them so the paginator can construct the cursor from the final row.
 
+To read a cursor yourself, such as one a client sends back, call `laravel::pagination::decode_cursor`. It returns the cursor's column values and direction, or `None` for text that isn't a cursor, which a paginator treats as the first page.
+
 <a name="paginator-methods"></a>
 ### Paginator methods
 
@@ -304,6 +306,8 @@ pub async fn index() -> laravel::Result<Json<Paginator<Subscriber>>> {
     Ok(Json(Paginator::new(subscribers, total as u64, 15, page)))
 }
 ```
+
+A paginator built this way writes its page number to the `page` query parameter. To use another parameter, as PHP Laravel's `setPageName` does, call `with_page_name("p")` on it.
 
 <a name="displaying-pagination-results"></a>
 ## Displaying pagination results

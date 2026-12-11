@@ -28,6 +28,6 @@
 
 #[cfg(feature = "database")]
 #[doc(inline)]
-pub use laravel_database::pagination::{CursorPaginator, IntoCursor, Paginate};
+pub use laravel_database::pagination::{CursorPaginator, DecodedCursor, IntoCursor, Paginate, decode_cursor};
 #[doc(inline)]
 pub use laravel_database::pagination::{Paginator, SimplePaginator, current_page};

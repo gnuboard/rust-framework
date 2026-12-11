@@ -21,7 +21,7 @@ mod query;
 #[cfg(feature = "database")]
 pub(crate) use self::cursor::cursor_paginate;
 #[cfg(feature = "database")]
-pub use self::cursor::{CursorPaginator, IntoCursor};
+pub use self::cursor::{CursorPaginator, DecodedCursor, IntoCursor, decode_cursor};
 
 /// The characters a query component keeps unencoded: letters, digits, and `-_.~`.
 const QUERY_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
@@ -299,6 +299,23 @@ impl<T> Paginator<T> {
         &self.pages.urls.name
     }
 
+    /// Write the page number to the query parameter `name` in the page URLs, instead of `page`, as
+    /// PHP Laravel's `setPageName` does, such as for a page that [`new`](Self::new) built.
+    ///
+    /// ```
+    /// use laravel::pagination::Paginator;
+    ///
+    /// let page = Paginator::new(vec!["Taylor"], 30, 10, 1).with_page_name("p");
+    ///
+    /// assert_eq!(page.page_name(), "p");
+    /// assert!(page.url(2).ends_with("p=2"));
+    /// ```
+    #[must_use]
+    pub fn with_page_name(mut self, name: impl Into<String>) -> Self {
+        self.pages.urls.name = name.into();
+        self
+    }
+
     /// Return the URL of the previous page, or `None` on the first page.
     pub fn previous_page_url(&self) -> Option<String> {
         (self.current_page() > 1).then(|| self.url(self.current_page() - 1))
@@ -458,6 +475,14 @@ impl<T> SimplePaginator<T> {
     /// Return the query parameter name used in generated page URLs, such as `"page"`.
     pub fn page_name(&self) -> &str {
         &self.pages.urls.name
+    }
+
+    /// Write the page number to the query parameter `name` in the page URLs, instead of `page`, as
+    /// [`Paginator::with_page_name`] does.
+    #[must_use]
+    pub fn with_page_name(mut self, name: impl Into<String>) -> Self {
+        self.pages.urls.name = name.into();
+        self
     }
 
     /// Return the URL of the previous page, or `None` on the first page.

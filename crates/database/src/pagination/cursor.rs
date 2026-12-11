@@ -243,6 +243,40 @@ impl Cursor {
     }
 }
 
+/// A cursor that a [`CursorPaginator`] wrote into its links, read back by [`decode_cursor`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct DecodedCursor {
+    /// The ordered columns' values of the row the page starts from, by column, as JSON. A value
+    /// that JSON has no type for, such as a timestamp, is an object that names its type.
+    pub parameters: Map<String, Json>,
+    /// Whether the page holds the rows after that row, rather than the rows before it.
+    pub points_to_next_items: bool,
+}
+
+/// Reads a cursor that a [`CursorPaginator`] wrote, such as the `cursor` query parameter, or
+/// returns `None` when the text isn't one, as PHP Laravel's `Cursor::fromEncoded` does. A
+/// paginator that's given a text that isn't a cursor starts at the first page.
+///
+/// ```
+/// use laravel::pagination::decode_cursor;
+///
+/// assert_eq!(decode_cursor("not-a-valid-cursor"), None);
+/// ```
+#[must_use]
+pub fn decode_cursor(encoded: &str) -> Option<DecodedCursor> {
+    let cursor = Cursor::decode(encoded)?;
+
+    Some(DecodedCursor {
+        parameters: cursor
+            .values
+            .iter()
+            .map(|(column, value)| (column.clone(), to_json(value)))
+            .collect(),
+        points_to_next_items: cursor.points_to_next,
+    })
+}
+
 /// `value` as JSON, with each type JSON lacks under a key that names it.
 fn to_json(value: &Value<'static>) -> Json {
     let tagged = |tag: &str, value: String| Json::Object(Map::from_iter([(tag.to_owned(), Json::String(value))]));
@@ -667,6 +701,21 @@ mod query {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoding_reads_a_cursor_or_nothing() {
+        let cursor = Cursor {
+            values: vec![("id".into(), 42_i64.into()), ("name".into(), "Taylor".into())],
+            points_to_next: true,
+        };
+        let decoded = decode_cursor(&cursor.encode()).expect("a cursor the paginator wrote");
+
+        assert_eq!(decoded.parameters["id"], 42);
+        assert_eq!(decoded.parameters["name"], "Taylor");
+        assert!(decoded.points_to_next_items);
+        assert_eq!(decode_cursor("not-a-valid-cursor"), None);
+        assert_eq!(decode_cursor(""), None);
+    }
 
     #[test]
     fn a_cursor_keeps_the_type_of_each_value() {
