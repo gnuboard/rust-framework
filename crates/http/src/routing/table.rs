@@ -31,6 +31,7 @@ use crate::error::{Error, Result};
 use crate::head::Head;
 use crate::http::middleware::limits::{self, Limits, RouteLimits};
 use crate::http::{MiddlewareConfig, MiddlewareGroup, call_next};
+use crate::str::Str as _;
 
 /// The middleware group a route file's routes belong to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +53,7 @@ pub(super) struct RouteIdentity {
     handler: Option<HandlerId>,
     handler_name: String,
     uri: Arc<str>,
+    name: Option<String>,
     domain: Option<String>,
     group: Option<Group>,
     head: Option<Arc<Head>>,
@@ -82,6 +84,33 @@ impl CurrentRoute {
     #[must_use]
     pub fn uri(&self) -> &str {
         &self.route.uri
+    }
+
+    /// The route's [name](super::Route::name), such as `admin.users.index`, or `None` for a route
+    /// without one, as Laravel's `Route::currentRouteName()` returns.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.route.name.as_deref()
+    }
+
+    /// Whether the route's name matches one of the patterns, in which `*` matches any text, as
+    /// Laravel's `$request->routeIs(..)` does, and as [`Str::resembles`](crate::str::Str::resembles)
+    /// matches. A route without a name matches none.
+    ///
+    /// ```
+    /// use laravel::http::Request;
+    ///
+    /// async fn sidebar(request: Request) -> &'static str {
+    ///     match request.current_route() {
+    ///         Some(route) if route.named(["admin.*"]) => "admin",
+    ///         _ => "site",
+    ///     }
+    /// }
+    /// ```
+    #[must_use]
+    pub fn named<'p>(&self, patterns: impl IntoIterator<Item = &'p str>) -> bool {
+        self.name()
+            .is_some_and(|name| patterns.into_iter().any(|pattern| name.resembles(pattern)))
     }
 
     /// The domain pattern, such as `{account}.example.com`, or `None` for a route on any host.
@@ -166,6 +195,9 @@ pub struct RouteInfo {
     pub uri: String,
     /// The domain pattern, or `None` for routes on any host.
     pub domain: Option<String>,
+    /// The route's [name](super::Route::name), or `None` for a route without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The path of the handler, such as `app::http::handlers::users::show`. A route without a
     /// handler has a description instead, such as `view about`.
     pub handler: String,
@@ -227,6 +259,16 @@ impl RouteTable {
         self.routes.is_empty()
     }
 
+    /// The last route with the given [name](super::Route::name), as Laravel's
+    /// `Route::getRoutes()->getByName(..)` finds it.
+    #[must_use]
+    pub fn named(&self, name: &str) -> Option<&RouteInfo> {
+        self.routes
+            .iter()
+            .rev()
+            .find(|route| route.name.as_deref() == Some(name))
+    }
+
     /// The routes a handler handles.
     pub fn handled_by<H, T>(&self, handler: H) -> impl Iterator<Item = &RouteInfo>
     where
@@ -250,6 +292,7 @@ impl RouteTable {
             methods: method_names(&route.methods),
             uri: route.uri.clone(),
             domain: route.domain.clone(),
+            name: route.name.clone(),
             handler: route.target.to_string(),
             middleware: stack.names().map(str::to_owned).collect(),
             stack,
@@ -818,6 +861,7 @@ fn identity(route: &Route) -> Arc<RouteIdentity> {
         handler: route.target.handler(),
         handler_name: route.target.to_string(),
         uri: Arc::from(route.uri.as_str()),
+        name: route.name.clone(),
         domain: route.domain.clone(),
         group: route.group,
         head: (!route.head.is_empty()).then(|| Arc::new(route.head.clone())),

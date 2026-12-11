@@ -55,6 +55,19 @@ impl Action {
         matches!(self, Self::Show | Self::Edit | Self::Update | Self::Destroy)
     }
 
+    /// The action's name, which ends the name of its route, as in `photos.index`.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Create => "create",
+            Self::Store => "store",
+            Self::Show => "show",
+            Self::Edit => "edit",
+            Self::Update => "update",
+            Self::Destroy => "destroy",
+        }
+    }
+
     const fn suffix(self) -> &'static str {
         match self {
             Self::Create => "/create",
@@ -473,6 +486,7 @@ impl Drop for ResourceRoutes<'_> {
     fn drop(&mut self) {
         for (action, mut route) in std::mem::take(&mut self.routes) {
             route.uri = join(self.router.prefix_of_group(), &self.uri(action));
+            route.name = Some(format!("{}{}.{}", route.name_prefix, self.name, action.name()));
             route.problem = self.problem(action);
             self.router.push(route);
         }

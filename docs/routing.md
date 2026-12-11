@@ -6,6 +6,7 @@
     - [Redirect routes](#redirect-routes)
     - [View and Inertia routes](#view-and-inertia-routes)
     - [Listing your routes](#listing-your-routes)
+    - [Named routes](#named-routes)
 - [Route parameters](#route-parameters)
     - [Optional parameters](#optional-parameters)
     - [Restricting parameter values](#restricting-parameter-values)
@@ -196,6 +197,23 @@ for route in app.routes().iter().filter(|route| route.uri.starts_with("/admin"))
     assert!(route.middleware_of::<RequirePermission>().next().is_some(), "{} has no permission", route.uri);
 }
 ```
+
+<a name="named-routes"></a>
+### Named routes
+
+A route may also have a name, as in Laravel. Call `name` on the route, and `name` on a group to prefix the names of its routes:
+
+```rust
+route.get("/profile", profile::show).name("profile.show");
+
+route.prefix("/admin").name("admin.").group(|route| {
+    route.get("/users", admin::users::list).name("users.index"); // admin.users.index
+});
+```
+
+A route in a named group that doesn't call `name` is named after the prefix alone, such as `admin.`, as in Laravel. [Resource routes](#resource-routes) are named after the resource and the action, such as `photos.index` and `photos.comments.show`, after their group's prefix. Middleware and handlers read the name from the [current route](#accessing-the-current-route), and `RouteTable::named` finds a route by its name. Names don't have to be unique: `named` finds the last route with the name.
+
+A link still names its route by its handler, as [Linking to routes](#routes-are-identified-by-their-handlers) describes.
 
 <a name="route-parameters"></a>
 ## Route parameters
@@ -687,6 +705,8 @@ if request.route_is(users::show) {
     // ...
 }
 ```
+
+The route's [name](#named-routes) is `route.name()`, and `route.named(["admin.*"])` tells you whether the name matches one of the patterns, in which `*` matches any text, as Laravel's `routeIs` does. The patterns match as [`resembles`](strings.md#matching) does.
 
 Global middleware run before routing, so `current_route()` returns `None` there. Route middleware and handlers see the matched route.
 

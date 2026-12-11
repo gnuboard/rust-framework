@@ -70,6 +70,7 @@ pub struct Router {
 #[derive(Debug, Clone, Default)]
 struct Attributes {
     prefix: String,
+    name: String,
     domain: Option<String>,
     middleware: MiddlewareGroup,
     head: Head,
@@ -315,6 +316,12 @@ impl Router {
         RouteGroup::new(self).prefix(prefix)
     }
 
+    /// Start a group of routes whose names share a prefix, such as `admin.`, as Laravel's
+    /// `Route::name('admin.')->group(..)` does. Read [`RouteGroup::name`] to learn more.
+    pub fn name(&mut self, prefix: &str) -> RouteGroup<'_> {
+        RouteGroup::new(self).name(prefix)
+    }
+
     /// Start a group of routes on a host, optionally capturing labels such as `{account}`.
     ///
     /// A pattern is a host without a scheme or port. Matching ignores letter case and the port,
@@ -388,9 +395,13 @@ impl Router {
         let handler =
             method_filter(methods).map_or_else(MethodRouter::new, |filter| handler.into_method_router(filter));
 
+        let name_prefix = self.attributes.name.clone();
+
         Route {
             methods: methods.to_vec(),
             uri: join(&self.attributes.prefix, uri),
+            name: (!name_prefix.is_empty()).then(|| name_prefix.clone()),
+            name_prefix,
             domain: self.attributes.domain.clone(),
             group: None,
             middleware: self.attributes.middleware.clone(),
@@ -423,6 +434,28 @@ impl<'a> RouteGroup<'a> {
     /// Prefix the URIs of the group's routes.
     pub fn prefix(mut self, prefix: &str) -> Self {
         self.attributes.prefix = join(&self.attributes.prefix, prefix);
+        self
+    }
+
+    /// Prefix the names of the group's routes, as Laravel's `as` group attribute does. Nested
+    /// groups add their prefixes after the outer group's.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// # async fn list_users() -> &'static str { "" }
+    /// fn routes(route: &mut Router) {
+    ///     route.prefix("/admin").name("admin.").group(|route| {
+    ///         // Named `admin.users.index`...
+    ///         route.get("/users", list_users).name("users.index");
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// As in Laravel, a route in the group that doesn't call [`Route::name`] is named after the
+    /// prefix alone, such as `admin.`.
+    pub fn name(mut self, prefix: &str) -> Self {
+        self.attributes.name.push_str(prefix);
         self
     }
 
@@ -542,6 +575,9 @@ impl<'a> RouteGroup<'a> {
 pub struct Route {
     pub(crate) methods: Vec<Method>,
     pub(crate) uri: String,
+    pub(crate) name: Option<String>,
+    /// The prefix of the groups' names, which the route's own name goes after.
+    pub(crate) name_prefix: String,
     pub(crate) domain: Option<String>,
     pub(crate) group: Option<Group>,
     pub(crate) middleware: MiddlewareGroup,
@@ -594,6 +630,28 @@ impl fmt::Display for Target {
 }
 
 impl Route {
+    /// Name the route, after the name prefix of its groups, as Laravel's `->name(..)` does.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// # async fn show_profile() -> &'static str { "" }
+    /// fn routes(route: &mut Router) {
+    ///     route.get("/profile", show_profile).name("profile.show");
+    /// }
+    /// ```
+    ///
+    /// Middleware and handlers read the name of the route that matched with
+    /// [`CurrentRoute::name`] and [`CurrentRoute::named`], and the
+    /// [route table](super::RouteTable) lists it. Names don't have to be unique, and
+    /// [`RouteTable::named`](super::RouteTable::named) finds the last route with a name, as
+    /// Laravel does. Links still name a route by its handler, with
+    /// [`url::route`](crate::url::route).
+    pub fn name(&mut self, name: &str) -> &mut Self {
+        self.name = Some(format!("{}{name}", self.name_prefix));
+        self
+    }
+
     /// Add middleware to the route.
     pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
         self.middleware.append(middleware);
