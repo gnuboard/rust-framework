@@ -184,6 +184,8 @@ pub struct Auth<U: Authenticatable>(Arc<State<U>>);
 struct State<U: Authenticatable> {
     session: Option<Stateful<U>>,
     current: Mutex<Current<U>>,
+    /// Whether the user this `Auth` learns is the context's current user.
+    shares_user: bool,
 }
 
 /// The session guard's parts. Only an `Auth` for the session guard's user type, on a route with a
@@ -361,12 +363,18 @@ impl<U: Authenticatable> Auth<U> {
             }
         };
 
+        let shares_user = registry.shares_user;
+        if shares_user && let Some(user) = &preset {
+            super::current::set_user(user)?;
+        }
+
         Ok(Self(Arc::new(State {
             session,
             current: Mutex::new(Current {
                 user: preset.map_or(Loaded::NotYet, |user| Loaded::User(Arc::new(user))),
                 remember_token: None,
             }),
+            shares_user,
         })))
     }
 
@@ -756,6 +764,17 @@ impl<U: Authenticatable> Auth<U> {
     }
 
     fn set_user(&self, user: Loaded<U>) {
+        if self.0.shares_user {
+            match &user {
+                Loaded::User(user) => {
+                    if let Err(error) = super::current::set_user(&**user) {
+                        tracing::warn!(%error, "the authenticated user couldn't become the context's user");
+                    }
+                }
+                Loaded::Guest => super::current::forget_user(),
+                Loaded::NotYet => {}
+            }
+        }
         let replaced = std::mem::replace(&mut self.current().user, user);
         // Drop the replaced user after the lock, since the user type's `Drop` is application code...
         drop(replaced);

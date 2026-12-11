@@ -54,6 +54,8 @@ mod passwords;
 pub mod social;
 mod verification;
 
+#[doc(inline)]
+pub use laravel_http::auth::current;
 pub(crate) use laravel_http::auth::*;
 #[doc(hidden)]
 pub use laravel_http::auth::{__Page, __PageKind, __VerifiedUser, __authenticated, __private};

@@ -344,6 +344,28 @@ if request.authenticated().await? {
 
 Laravel caches the resolved user for the duration of the request, so `Auth`, `Authenticated`, `request.user()`, and `request.authenticated()` all share the same lookup.
 
+<a name="the-current-user-outside-requests"></a>
+### The current user outside requests
+
+Queued jobs, commands, and scheduled tasks have no request, so `Auth` has no user there. `laravel::auth::current` keeps a user for the current context instead, as PHP Laravel's `Auth::setUser`, `Auth::id`, and `Auth::forgetUser` do. Its ID is a hidden [context value](context.md), so a job dispatched afterwards carries it:
+
+```rust
+use laravel::auth::current;
+
+current::set_user(&admin)?;
+current::id_as::<u64>();            // Some(admin.id)
+current::user::<User>().await?;     // Some(admin), looked up again by ID inside a job
+current::forget_user();
+```
+
+To have the guards set it in requests, so `current::id()` sees the logged-in user and the jobs a request dispatches carry it, call `share_user_with_context` when you register the guard. The guard sets the current user once it knows the user, and forgets it on logout:
+
+```rust
+Application::configure().with_auth(|auth, _| {
+    auth.session::<Users>().share_user_with_context();
+})
+```
+
 <a name="protecting-routes"></a>
 ## Protecting routes
 

@@ -1,5 +1,6 @@
 //! `laravel::auth`, which the `laravel-rust` package documents.
 
+pub mod current;
 mod guard;
 mod middleware;
 #[doc(hidden)]
@@ -512,6 +513,7 @@ pub trait RequestGuard: Send + Sync + 'static {
 pub struct AuthConfig {
     guard: Option<Arc<dyn ErasedGuard>>,
     marks: pages::Marks,
+    shares_user: bool,
 }
 
 /// Resolves a guard's provider from the container.
@@ -564,6 +566,24 @@ impl AuthConfig {
         self
     }
 
+    /// Makes the user that the session guard or a request guard authenticates the context's
+    /// [current user](current), so [`current::id`] sees it in the request, and jobs the request
+    /// dispatches afterwards carry it, as PHP Laravel's default guard holds its user for
+    /// `Auth::id()`.
+    ///
+    /// The guard sets the current user once it knows the user: when a handler or middleware, such
+    /// as [`Authenticate`], asks for the user, or when the user logs in. Logging out forgets it.
+    ///
+    /// ```no_run
+    /// laravel::Application::configure().with_auth(|auth, _| {
+    ///     auth.share_user_with_context();
+    /// });
+    /// ```
+    pub fn share_user_with_context(&mut self) -> &mut Self {
+        self.shares_user = true;
+        self
+    }
+
     #[doc(hidden)]
     pub fn __page<H: RouteHandler<T>, T>(&mut self, kind: __PageKind, handler: H, location: &'static str) {
         self.marks.mark(kind, HandlerId::of(handler), location);
@@ -592,6 +612,7 @@ impl AuthConfigInternals for AuthConfig {
         let registry = Registry {
             guard: self.guard,
             pages: self.marks.pages,
+            shares_user: self.shares_user,
         };
 
         Ok((registry, problems))
@@ -611,6 +632,8 @@ impl fmt::Debug for AuthConfig {
 pub struct Registry {
     guard: Option<Arc<dyn ErasedGuard>>,
     pub pages: Pages,
+    /// Whether guards set the context's current user.
+    shares_user: bool,
 }
 
 impl fmt::Debug for Registry {

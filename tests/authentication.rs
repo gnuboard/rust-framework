@@ -1810,3 +1810,104 @@ async fn broadcast_channel_with_authenticated_user_denies_guests_with_403_even_w
         .await
         .assert_forbidden();
 }
+
+/// The current user that queued jobs saw, by email.
+#[derive(Default)]
+struct JobUsers(Mutex<Vec<String>>);
+
+#[derive(laravel::queue::Queueable)]
+struct ReadCurrentUser;
+
+#[laravel::queue::job]
+impl ReadCurrentUser {
+    async fn handle(self, seen: Inject<JobUsers>) -> laravel::Result<()> {
+        let user = auth::current::user::<User>().await?;
+        seen.0.lock().unwrap().push(format!(
+            "{:?} {:?}",
+            auth::current::id_as::<u64>(),
+            user.map(|user| user.email)
+        ));
+        Ok(())
+    }
+}
+
+async fn dispatch_as_current_user(request: Request) -> laravel::Result<String> {
+    let user: Option<User> = request.user().await?;
+    let current = auth::current::id_as::<u64>();
+    laravel::queue::dispatch(ReadCurrentUser).await?;
+
+    Ok(format!("{:?} {current:?}", user.map(|user| user.id)))
+}
+
+fn sharing(users: &Arc<Users>, shares: bool) -> Application {
+    configure(users)
+        .with_auth(move |auth, _| {
+            if shares {
+                auth.share_user_with_context();
+            }
+        })
+        .with_services(|services| {
+            services.instance(JobUsers::default());
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.middleware(Authenticate::via::<EmailTokens>()).group(|route| {
+                    route.get("/current", dispatch_as_current_user);
+                });
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn the_current_user_follows_the_guard_into_queued_jobs_when_shared() {
+    let users = Arc::new(Users::default());
+    users.add("taylor@example.com", None);
+
+    let app = sharing(&users, true);
+    let response = app
+        .get("/api/current")
+        .header("authorization", "Bearer taylor@example.com")
+        .await;
+    response.assert_ok();
+    assert_eq!(response.text(), "Some(1) Some(1)");
+    assert_eq!(
+        *app.resolve::<JobUsers>().await.0.lock().unwrap(),
+        [r#"Some(1) Some("taylor@example.com")"#],
+        "the job carries the user and finds it again"
+    );
+
+    let unshared = sharing(&users, false);
+    let response = unshared
+        .get("/api/current")
+        .header("authorization", "Bearer taylor@example.com")
+        .await;
+    assert_eq!(response.text(), "Some(1) None");
+    assert_eq!(*unshared.resolve::<JobUsers>().await.0.lock().unwrap(), ["None None"]);
+}
+
+#[tokio::test]
+async fn the_current_user_can_be_set_and_forgotten_outside_a_request() {
+    let users = Arc::new(Users::default());
+    users.add("taylor@example.com", None);
+    let app = app(&users);
+    let taylor = users.get("taylor@example.com");
+
+    app.scope(async || {
+        assert!(!auth::current::has_user());
+        auth::current::set_user(&taylor)?;
+        assert_eq!(auth::current::id(), Some(json!(1)));
+        let user = auth::current::user::<User>().await?.unwrap();
+        assert_eq!(user.email, "taylor@example.com");
+        assert!(auth::current::user::<Member>().await?.is_none(), "another user type");
+
+        auth::current::forget_user();
+        assert_eq!(auth::current::id(), None);
+        assert!(auth::current::user::<User>().await?.is_none());
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+    auth::current::forget_user();
+    assert_eq!(auth::current::id(), None, "outside the application, there's no user");
+}
