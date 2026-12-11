@@ -158,6 +158,45 @@ impl Connection {
         })
     }
 
+    /// Read the server's own settings, which a session starts from unless it sets its own, such as
+    /// to tell an administrator which time zone the server runs in.
+    ///
+    /// MySQL and MariaDB report the global time zone, `@@global.time_zone`, and the time zone of
+    /// the server's system, `@@system_time_zone`. PostgreSQL reports the time zone that a session
+    /// starts with and the time zone of its log. SQLite has no server, so every setting is `None`
+    /// and no query runs.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// let server = laravel::db::default_connection()?.server_settings().await?;
+    ///
+    /// if server.time_zone.as_deref() == Some("SYSTEM") {
+    ///     println!("The server runs in {:?}", server.system_time_zone);
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the query fails.
+    pub async fn server_settings(&self) -> Result<ServerSettings> {
+        let sql = match self.driver() {
+            Driver::MySql | Driver::MariaDb => "SELECT @@global.time_zone, @@system_time_zone",
+            Driver::Postgres => {
+                "SELECT (SELECT reset_val FROM pg_settings WHERE name = 'TimeZone'), current_setting('log_timezone')"
+            }
+            Driver::Sqlite => return Ok(ServerSettings::default()),
+        };
+        let Some(row) = self.query(sql).select_one().await? else {
+            return Ok(ServerSettings::default());
+        };
+
+        Ok(ServerSettings {
+            time_zone: row.try_get(0_usize)?,
+            system_time_zone: row.try_get(1_usize)?,
+        })
+    }
+
     /// Return the configuration this handle was created with. A later
     /// [`add_connection`](super::DatabaseManager::add_connection) under the same name doesn't change it.
     /// The configuration may hold credentials, so don't log or serialize it.
@@ -454,6 +493,19 @@ impl fmt::Debug for Connection {
             .field("driver", &self.entry.driver)
             .finish()
     }
+}
+
+/// A database server's own settings, from [`Connection::server_settings`]. A setting that the
+/// database doesn't have is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServerSettings {
+    /// The time zone that sessions start with, such as `SYSTEM` or `+09:00` on MySQL and MariaDB,
+    /// or `Asia/Seoul` on PostgreSQL.
+    pub time_zone: Option<String>,
+    /// The time zone of the server's system on MySQL and MariaDB, such as `KST` or `UTC`, or of
+    /// its log on PostgreSQL.
+    pub system_time_zone: Option<String>,
 }
 
 /// The settings that a database server applied to a session, from

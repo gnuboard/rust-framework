@@ -223,7 +223,7 @@ database.add_connection("legacy", ConnectionConfig::mysql(options));
 
 `strict(true)` sets Laravel's strict modes, `strict(false)` sets `NO_ENGINE_SUBSTITUTION` alone, and `modes([...])` sets the modes you list. Without them, sessions keep the server's SQL mode. `server_time_zone()`, on `MySqlOptions` and `PostgresOptions`, keeps the server's time zone instead of UTC, as a Laravel connection without a `timezone` setting does. Laravel still writes and reads times in UTC, so in such a session MySQL converts the values of `timestamp` columns between the session's time zone and UTC, while `datetime` columns keep the values as written. To set another zone, call `time_zone("+09:00")`.
 
-To check what a session actually got, such as in a test of your configuration, call `session_settings` on a connection. It returns the session's `time_zone`, `collation`, and `sql_mode` on MySQL and MariaDB, and its `time_zone` on PostgreSQL. `database_name` returns the name of the database a connection writes to, without connecting:
+To check what a session actually got, such as in a test of your configuration, call `session_settings` on a connection. It returns the session's `time_zone`, `collation`, and `sql_mode` on MySQL and MariaDB, and its `time_zone` on PostgreSQL. `server_settings` returns the server's own `time_zone`, which sessions start from, and its `system_time_zone`. `database_name` returns the name of the database a connection writes to, without connecting:
 
 ```rust
 let db = laravel::db::default_connection()?;

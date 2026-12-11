@@ -512,5 +512,29 @@ async fn sqlite_has_no_session_settings() -> laravel::Result<()> {
         connection.session_settings().await?,
         laravel::db::SessionSettings::default()
     );
+    assert_eq!(
+        connection.server_settings().await?,
+        laravel::db::ServerSettings::default()
+    );
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_reports_the_servers_own_time_zones() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
+    let connection = manager().connect(ConnectionConfig::new(url))?;
+    let server = connection.server_settings().await?;
+    let session = connection.session_settings().await?;
+    connection.close().await;
+
+    assert!(server.time_zone.is_some_and(|zone| !zone.is_empty()));
+    assert!(server.system_time_zone.is_some());
+    assert_eq!(
+        session.time_zone.as_deref(),
+        Some("+00:00"),
+        "the session keeps its own"
+    );
     Ok(())
 }
