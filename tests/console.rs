@@ -1606,6 +1606,61 @@ impl Greet {
 }
 
 #[tokio::test]
+async fn a_starting_listener_writes_to_the_commands_console_and_may_stop_it() {
+    use laravel::console::events::{CommandFinished, CommandStarting};
+    use laravel::event::Event;
+
+    let finished = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<Greet>();
+        })
+        .with_events({
+            let finished = Arc::clone(&finished);
+            move |events, _| {
+                events.listen(|event: Event<CommandStarting>| async move {
+                    event.output.line(format!("About to run {}.", event.command));
+                    event.output.info("Checking the server.");
+                    if event.arguments == ["Standby"] {
+                        event.output.error("This server is on standby.");
+                        event.exit(3);
+                        event.exit(4);
+                    }
+                });
+                events.listen(move |event: Event<CommandFinished>| {
+                    let finished = Arc::clone(&finished);
+                    async move {
+                        finished.lock().unwrap().push(event.command.clone());
+                    }
+                });
+            }
+        })
+        .create();
+
+    let ran = app.command("greet Taylor").await;
+    ran.assert_exit_code(6)
+        .assert_error_output_contains("Checking the server.");
+    assert_eq!(ran.output(), "About to run greet.\nHello, Taylor!\n");
+    assert_eq!(*finished.lock().unwrap(), ["greet"]);
+
+    // A stopped command never runs, and the first exit status wins.
+    let stopped = app.command("greet Standby").await;
+    stopped
+        .assert_exit_code(3)
+        .assert_error_output_contains("This server is on standby.");
+    assert_eq!(stopped.output(), "About to run greet.\n");
+    assert_eq!(*finished.lock().unwrap(), ["greet"], "a stopped command doesn't finish");
+
+    let called = app
+        .scope(async || laravel::console::call(["greet", "Standby"]).await)
+        .await
+        .unwrap();
+    assert_eq!(called.exit_code, 3);
+    assert_eq!(called.output, "About to run greet.\n");
+}
+
+#[tokio::test]
 async fn commands_can_be_called_from_anywhere_and_dispatch_events() {
     use laravel::console::events::{CommandFinished, CommandStarting};
     use laravel::event::Event;

@@ -672,14 +672,19 @@ impl CommandsInternals for Commands {
         }
 
         let arguments: Vec<String> = arguments_after(&input, &name);
+        let output = events::CommandOutput::default();
         events::dispatch(
             &context,
             events::CommandStarting {
                 command: name.clone(),
                 arguments,
+                output: output.clone(),
             },
         )
         .await;
+        if let Some(code) = output.flush(console) {
+            return Ok(code);
+        }
         let code = signals::SignalScope::new(console)
             .run((registered.run)(matches, console))
             .instrument(command_span(&context))

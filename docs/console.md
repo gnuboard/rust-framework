@@ -245,7 +245,7 @@ assert_eq!(called.exit_code, 0);
 println!("{}", called.output);
 ```
 
-The command runs in this process, without prompts. Before a command runs, once its arguments parse, the console dispatches a `laravel::console::events::CommandStarting` [event](events.md) with the command's name and arguments, and after it returns, a `CommandFinished` event with its exit status, as PHP Laravel does. Listen for them to log or measure every command.
+The command runs in this process, without prompts. Before a command runs, once its arguments parse, the console dispatches a `laravel::console::events::CommandStarting` [event](events.md) with the command's name and arguments, and after it returns, a `CommandFinished` event with its exit status, as PHP Laravel does. Listen for them to log or measure every command. A `CommandStarting` listener may also write to the command's console with `event.output`, as PHP Laravel's `$event->output` does, and stop the command before it runs with `event.exit(1)`: the console then shows what the listeners wrote and exits with that status.
 
 <a name="writing-output"></a>
 ## Writing output
