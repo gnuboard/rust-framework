@@ -280,7 +280,7 @@ pub async fn search(Json(search): Json<Search>) -> laravel::Result<Json<Paginato
 <a name="manually-creating-a-paginator"></a>
 ### Manually creating a paginator
 
-Sometimes items come from a source outside the query builder, such as raw SQL or an external API. Fetch one page of items yourself, then construct a `Paginator` from the page's items, total count, page size, and current page. `pagination::current_page` reads the current page number from the request query string:
+Sometimes items come from a source outside the query builder, such as raw SQL or an external API. Fetch one page of items yourself, then construct a `Paginator` from the page's items, total count, page size, and current page. `pagination::current_page` reads the current page number from the request query string. When the paginator's page parameter has another name, set with `with_page_name("p")`, read the page with `pagination::current_page_from("p")`:
 
 ```rust
 use laravel::db;

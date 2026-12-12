@@ -86,6 +86,10 @@ fn app() -> Application {
                     let page = laravel::pagination::current_page();
                     Json(Paginator::new(vec![page], 10, 3, page))
                 });
+                route.get("/books/manual-named", async || {
+                    let page = laravel::pagination::current_page_from("p");
+                    Json(Paginator::new(vec![page], 10, 3, page).with_page_name("p"))
+                });
                 route.get("/books", async || {
                     let books = db::table("books")
                         .select(["title"])
@@ -200,6 +204,24 @@ fn titles(page: &Value) -> Vec<&str> {
         .iter()
         .map(|book| book["title"].as_str().unwrap())
         .collect()
+}
+
+#[tokio::test]
+async fn the_current_page_reads_from_a_named_parameter() {
+    let app = app();
+
+    app.get("/books/manual-named?p=3&page=2")
+        .await
+        .assert_ok()
+        .assert_json_path("current_page", 3)
+        .assert_json_path("data", serde_json::json!([3]))
+        .assert_json_path_where("prev_page_url", |url: String| url.ends_with("p=2"));
+    app.get("/books/manual-named?page=2")
+        .await
+        .assert_json_path("current_page", 1);
+    app.get("/books/manual-named?p=nope")
+        .await
+        .assert_json_path("current_page", 1);
 }
 
 #[tokio::test]

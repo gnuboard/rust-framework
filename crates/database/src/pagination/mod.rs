@@ -78,6 +78,24 @@ pub fn current_page() -> u64 {
     page_number(Urls::current("page").requested())
 }
 
+/// Return the page that the current request asks for in the query parameter `page_name`, as PHP
+/// Laravel's `Paginator::resolveCurrentPage($pageName)` does, for a [`Paginator`] built yourself
+/// whose page parameter has [another name](Paginator::with_page_name).
+///
+/// The parameter is read as [`current_page`] reads `page`.
+///
+/// ```
+/// use laravel::pagination::{self, Paginator};
+///
+/// let page = pagination::current_page_from("p");
+/// let subscribers = Paginator::new(vec!["Taylor"], 30, 10, page).with_page_name("p");
+///
+/// assert_eq!(subscribers.current_page(), 1);
+/// ```
+pub fn current_page_from(page_name: &str) -> u64 {
+    page_number(Urls::current(page_name).requested())
+}
+
 /// The last page a paginator can hold. It keeps the offset of every page within what a database
 /// takes, for any page size under two billion.
 const MAX_PAGE: u64 = u32::MAX as u64;

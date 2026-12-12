@@ -30,4 +30,4 @@
 #[doc(inline)]
 pub use laravel_database::pagination::{CursorPaginator, DecodedCursor, IntoCursor, Paginate, decode_cursor};
 #[doc(inline)]
-pub use laravel_database::pagination::{Paginator, SimplePaginator, current_page};
+pub use laravel_database::pagination::{Paginator, SimplePaginator, current_page, current_page_from};
