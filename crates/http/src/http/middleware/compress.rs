@@ -144,7 +144,6 @@ impl CompressResponses {
     ///     CompressResponses::skip(Response::new(xml).with_header("content-type", "application/xml"))
     /// }
     /// ```
-    #[must_use]
     pub fn skip(mut response: Response) -> Response {
         response.extensions_mut().insert(Skip);
         response

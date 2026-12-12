@@ -566,7 +566,7 @@ pub trait LimitInternals {
     fn max(self) -> u32;
 
     /// Whether the limit counts in fixed windows.
-    fn is_fixed_window(self) -> bool;
+    fn counts_in_fixed_windows(self) -> bool;
 
     /// The limit's span in milliseconds.
     fn millis(self) -> u64;
@@ -577,7 +577,7 @@ impl LimitInternals for Limit {
         self.max
     }
 
-    fn is_fixed_window(self) -> bool {
+    fn counts_in_fixed_windows(self) -> bool {
         self.fixed_window
     }
 

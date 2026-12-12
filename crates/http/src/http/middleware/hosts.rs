@@ -40,8 +40,11 @@ enum Hosts {
     AppUrl,
     Only(Vec<String>),
     Any,
-    Asked(Arc<dyn Fn(&Config) -> Vec<String> + Send + Sync>),
+    Asked(Arc<AskHosts>),
 }
+
+/// Returns the trusted hosts for the configuration it's given.
+type AskHosts = dyn Fn(&Config) -> Vec<String> + Send + Sync;
 
 impl fmt::Debug for Hosts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

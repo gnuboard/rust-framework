@@ -207,7 +207,7 @@ impl Throttle {
             None => {
                 for limit in &self.limits {
                     let _ = write!(key, ":{}/{}", limit.max(), limit.millis());
-                    if limit.is_fixed_window() {
+                    if limit.counts_in_fixed_windows() {
                         key.push('w');
                     }
                 }
