@@ -730,7 +730,7 @@ async fn methods_and_limits_survive_domain_dispatch() {
         .header("host", "admin.example.com")
         .await
         .assert_ok()
-        .assert_header("allow", "GET,HEAD,POST,DELETE");
+        .assert_header("allow", "GET, HEAD, POST, DELETE");
     app.post("/users")
         .header("host", "admin.example.com")
         .form(json!({"_method": "DELETE"}))
@@ -1429,7 +1429,7 @@ async fn each_method_matches_its_own_paths() {
     app.request(Method::OPTIONS, "/onboarding/basics")
         .await
         .assert_ok()
-        .assert_header("allow", "GET,HEAD,POST");
+        .assert_header("allow", "GET, HEAD, POST");
     app.delete("/onboarding/basics")
         .await
         .assert_status(405)

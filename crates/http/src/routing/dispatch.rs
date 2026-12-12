@@ -191,10 +191,10 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
     Ok(response)
 }
 
-/// The `Allow` header of an `OPTIONS` response, which Laravel's router joins without spaces.
+/// The `Allow` header of an `OPTIONS` response, with the methods in Laravel's order.
 fn allow(mut allowed: Vec<Method>) -> HeaderValue {
     sort_methods(&mut allowed);
-    let allowed = allowed.iter().map(Method::as_str).collect::<Vec<_>>().join(",");
+    let allowed = allowed.iter().map(Method::as_str).collect::<Vec<_>>().join(", ");
 
     allowed.parse().expect("HTTP methods form a valid header")
 }

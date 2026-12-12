@@ -136,7 +136,7 @@ async fn the_allow_header_is_part_of_the_error_and_follows_laravels_order() {
     app.request(laravel::http::Method::OPTIONS, "/api/posts")
         .await
         .assert_ok()
-        .assert_header("allow", "GET,HEAD,POST,DELETE");
+        .assert_header("allow", "GET, HEAD, POST, DELETE");
 }
 
 #[tokio::test]
