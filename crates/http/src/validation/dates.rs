@@ -90,17 +90,40 @@ enum Temporal {
 #[derive(Clone, Debug)]
 pub(super) struct Bound {
     text: String,
-    value: Temporal,
+    value: BoundValue,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BoundValue {
+    Calendar(Date),
+    Instant(Timestamp),
+    /// A date and time without an offset, such as `2026-01-01T09:30`, which is a time on the
+    /// clock of the rule's time zone.
+    Local(jiff::civil::DateTime),
+}
+
+impl BoundValue {
+    /// The literal as an instant: a date is the start of its day, and a time without an offset is
+    /// read in `zone`.
+    fn instant(self, zone: TimeZone) -> Option<Timestamp> {
+        match self {
+            Self::Instant(bound) => Some(bound),
+            Self::Calendar(bound) => bound.to_zoned_datetime(zone).ok().map(|start| start.timestamp()),
+            Self::Local(bound) => bound.to_zoned_datetime(zone).ok().map(|time| time.timestamp()),
+        }
+    }
 }
 
 impl Bound {
     pub(super) fn parse(text: &str) -> Result<Self, jiff::Error> {
         let value = calendar_str(text)
-            .map(Temporal::Calendar)
-            .or_else(|| instant_str(text).map(Temporal::Instant))
+            .map(BoundValue::Calendar)
+            .or_else(|| instant_str(text).map(BoundValue::Instant))
+            .or_else(|| local_str(text).map(BoundValue::Local))
             .ok_or_else(|| {
                 jiff::Error::from_args(format_args!(
-                    "expected a date such as 2026-01-01, or a timestamp such as 2026-01-01T09:00:00Z"
+                    "expected a date such as 2026-01-01, a timestamp such as 2026-01-01T09:00:00Z, or a date and \
+                     time without an offset such as 2026-01-01T09:00"
                 ))
             })?;
 
@@ -109,6 +132,15 @@ impl Bound {
             value,
         })
     }
+}
+
+/// A date and time without an offset, such as `2026-01-01T09:30` or `2026-01-01 09:30:00`.
+fn local_str(text: &str) -> Option<jiff::civil::DateTime> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 16 || !matches!(bytes[10], b'T' | b't' | b' ') || calendar_str(&text[..10]).is_none() {
+        return None;
+    }
+    text.parse().ok()
 }
 
 impl Temporal {
@@ -367,11 +399,7 @@ pub(super) fn against_bound(
         let Some(value) = comparing.instant(field) else {
             return Some(Message::rule("date").implied_by_type());
         };
-        let bound_instant = match bound.value {
-            Temporal::Instant(bound) => Some(bound),
-            Temporal::Calendar(bound) => bound.to_zoned_datetime(zone).ok().map(|start| start.timestamp()),
-        };
-        let order = bound_instant.map(|bound| value.cmp(&bound));
+        let order = bound.value.instant(zone).map(|bound| value.cmp(&bound));
 
         return (!order.is_some_and(expected)).then(|| Message::rule(rule).with("date", bound.text.clone()));
     }
@@ -379,13 +407,16 @@ pub(super) fn against_bound(
         return Some(Message::rule("date").implied_by_type());
     };
     let order = match (value, bound.value) {
-        (Temporal::Calendar(value), Temporal::Calendar(bound)) => Some(value.cmp(&bound)),
-        (Temporal::Instant(value), Temporal::Instant(bound)) => Some(value.cmp(&bound)),
-        (Temporal::Instant(value), Temporal::Calendar(bound)) => Some(zone.to_datetime(value).date().cmp(&bound)),
-        (Temporal::Calendar(value), Temporal::Instant(bound)) => value
+        (Temporal::Calendar(value), BoundValue::Calendar(bound)) => Some(value.cmp(&bound)),
+        (Temporal::Instant(value), BoundValue::Instant(bound)) => Some(value.cmp(&bound)),
+        (Temporal::Instant(value), BoundValue::Calendar(bound)) => Some(zone.to_datetime(value).date().cmp(&bound)),
+        (Temporal::Calendar(value), BoundValue::Instant(bound)) => value
             .to_zoned_datetime(zone)
             .ok()
             .map(|start| start.timestamp().cmp(&bound)),
+        // A time without an offset is on the zone's clock, so the value's time on that clock compares with it.
+        (Temporal::Calendar(value), BoundValue::Local(bound)) => Some(value.at(0, 0, 0, 0).cmp(&bound)),
+        (Temporal::Instant(value), BoundValue::Local(bound)) => Some(zone.to_datetime(value).cmp(&bound)),
     };
 
     (!order.is_some_and(expected)).then(|| Message::rule(rule).with("date", bound.text.clone()))

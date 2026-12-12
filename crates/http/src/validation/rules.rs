@@ -933,20 +933,25 @@ impl Rule {
 
     /// Requires a date or timestamp after a literal one, as PHP Laravel's `after:2026-01-01` does.
     ///
-    /// The literal is a calendar date that [`Rule::date`] accepts, such as `2026-01-01`, or a
-    /// timestamp that [`Rule::datetime`] accepts, such as `2026-01-01T09:00:00Z`. The submitted value
-    /// is one of those too. Two dates or two timestamps compare directly. A submitted timestamp
+    /// The literal is a calendar date that [`Rule::date`] accepts, such as `2026-01-01`, a
+    /// timestamp that [`Rule::datetime`] accepts, such as `2026-01-01T09:00:00Z`, or a date and
+    /// time without an offset, such as `2026-01-01T09:30` or `2026-01-01 09:30:00`, which is a time
+    /// on the clock of the rule's [time zone](Self::in_time_zone). The submitted value is a date
+    /// or a timestamp, or with [`as_instants`](Self::as_instants) a date and time without an
+    /// offset too. Two dates or two timestamps compare directly. A submitted timestamp
     /// compares with a literal date by its date, and a submitted date compares with a literal
     /// timestamp from the start of its day, both in UTC unless [`Rule::in_time_zone`] names another
     /// time zone. The message's `:date` is the literal as given.
     ///
     /// # Errors
     ///
-    /// Returns an error when the literal is neither a date nor a timestamp.
+    /// Returns an error when the literal is none of those.
     ///
     /// ```
     /// use laravel::validation::{Rule, Rules};
-    /// let rules = Rules::new().field("starts_on", [Rule::after_date("2026-01-01")?]);
+    /// let rules = Rules::new()
+    ///     .field("starts_on", [Rule::after_date("2026-01-01")?])
+    ///     .field("opens_at", [Rule::after_date("2026-11-11T09:30")?.as_instants()]);
     /// # Ok::<(), laravel::time::Error>(())
     /// ```
     pub fn after_date(date: impl AsRef<str>) -> Result<Self, jiff::Error> {

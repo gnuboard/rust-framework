@@ -1063,7 +1063,7 @@ pub struct StoreBooking {
 In this example, a guest may book a stay that starts today or later, and ends on or after the day it starts. Laravel compares dates with today's date in UTC, the time zone its clock uses, so today may already be tomorrow for a user in another part of the world.
 
 <a name="literal-dates-and-time-zones"></a>
-To compare a field with a fixed date, as PHP Laravel's `after:2026-01-01` does, use `Rule::after_date`, `Rule::after_or_equal_date`, `Rule::before_date`, or `Rule::before_or_equal_date` with a date or a timestamp. They return an error for text that's neither. A submitted timestamp compares with a fixed date by its date, and a submitted date compares with a fixed timestamp from the start of its day. To use another time zone than UTC for that and for the `today` rules, as PHP Laravel uses the application's time zone, call `in_time_zone` on the rule:
+To compare a field with a fixed date, as PHP Laravel's `after:2026-01-01` does, use `Rule::after_date`, `Rule::after_or_equal_date`, `Rule::before_date`, or `Rule::before_or_equal_date` with a date, a timestamp, or a date and time without an offset, such as `2026-11-11T09:30`, which is a time on the clock of the rule's time zone. They return an error for other text. A submitted timestamp compares with a fixed date by its date, and a submitted date compares with a fixed timestamp from the start of its day. To use another time zone than UTC for that and for the `today` rules, as PHP Laravel uses the application's time zone, call `in_time_zone` on the rule:
 
 ```rust
 use laravel::time::tz::TimeZone;

@@ -204,8 +204,40 @@ async fn date_rules_compare_times_as_instants_as_php_laravel_does() {
             .await
         );
 
-        // `after:today` accepts any later time today, from midnight in the time zone...
+        // A date and time without an offset is a time on the clock of the rule's time zone...
         let seoul = TimeZone::get("Asia/Seoul").unwrap();
+        let opens = Rule::after_or_equal_date("2026-11-11T09:30").unwrap().as_instants();
+        assert!(passes(&opens, json!("2026-11-11T09:30")).await);
+        assert!(passes(&opens, json!("2026-11-11 09:30:00")).await);
+        assert!(!passes(&opens, json!("2026-11-11T09:29")).await);
+        assert!(passes(&opens, json!("2026-11-11T09:30:00Z")).await);
+        assert!(!passes(&opens, json!("2026-11-11")).await);
+        assert!(passes(&opens, json!("2026-11-12")).await);
+        let opens_in_seoul = opens.clone().in_time_zone(seoul.clone());
+        assert!(
+            passes(&opens_in_seoul, json!("2026-11-11T00:30:00Z")).await,
+            "09:30 in Seoul"
+        );
+        assert!(!passes(&opens_in_seoul, json!("2026-11-11T00:29:59Z")).await);
+        assert_eq!(
+            message(
+                Rule::before_date("2026-11-11 09:30:00").unwrap().as_instants(),
+                json!("2026-11-11T09:30")
+            )
+            .await
+            .as_deref(),
+            Some("The value field must be a date before 2026-11-11 09:30:00.")
+        );
+        // Compared as dates, a timestamp compares on that clock too, and a date from its midnight...
+        let closes = Rule::before_date("2026-11-11T09:30").unwrap();
+        assert!(passes(&closes, json!("2026-11-11T09:29:59Z")).await);
+        assert!(!passes(&closes, json!("2026-11-11T09:30:00Z")).await);
+        assert!(passes(&closes, json!("2026-11-11")).await);
+        assert!(!passes(&closes, json!("2026-11-12")).await);
+        assert!(Rule::after_date("2026-11-11T25:00").is_err());
+        assert!(Rule::after_date("09:30").is_err());
+
+        // `after:today` accepts any later time today, from midnight in the time zone...
         assert!(passes(&Rule::after_today().as_instants(), json!("2026-12-10 00:00:01")).await);
         assert!(!passes(&Rule::after_today(), json!("2026-12-10T00:00:01Z")).await);
         assert!(!passes(&Rule::after_today().as_instants(), json!("2026-12-10")).await);
