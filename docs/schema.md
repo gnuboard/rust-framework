@@ -561,6 +561,7 @@ if tx.schema().has_column("users", "email").await? {
 | `has_view(view)` | Whether the view exists |
 | `tables()`, `views()`, `types()` | The database's tables, views, and PostgreSQL types |
 | `columns(table)`, `indexes(table)`, `foreign_keys(table)` | The table's columns, indexes, and foreign keys |
+| `check_constraints(table)` | The table's check constraints, each with its name and condition. MariaDB keeps a JSON column as `longtext` with a `json_valid` check, so this is how to tell that a column holds JSON there |
 
 Column type names and default expressions are returned in each database engine's native format, so they vary across PostgreSQL, MySQL, MariaDB, and SQLite. Each index that `indexes(table)` returns also has a `type_name`, the index's type in lowercase as the database reports it, such as `btree` or `fulltext` on MySQL and MariaDB and `btree` or `gin` on PostgreSQL. SQLite reports none, so the list of a table's full-text indexes needs no database-specific query:
 

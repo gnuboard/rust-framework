@@ -43,7 +43,9 @@ pub use self::blueprint::{
     Blueprint, ColumnDefinition, DropColumns, ForeignColumns, ForeignKeyDefinition, IndexDefinition, IntoColumns,
     IntoIndexName, Lock, ReferentialAction, Timestamps,
 };
-pub use self::inspect::{Column, ForeignKey, Generation, GenerationKind, Index, Table, TypeKind, UserType, View};
+pub use self::inspect::{
+    CheckConstraint, Column, ForeignKey, Generation, GenerationKind, Index, Table, TypeKind, UserType, View,
+};
 
 impl Connection {
     /// Return a [`Schema`] that creates, changes, and inspects this connection's tables. Each

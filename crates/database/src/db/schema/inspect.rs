@@ -145,6 +145,18 @@ pub struct ForeignKey {
     pub on_delete: ReferentialAction,
 }
 
+/// A check constraint that [`Schema::check_constraints`] returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CheckConstraint {
+    /// The constraint's name. SQLite reports none for a check written without a name, and
+    /// MariaDB names a column's own check after the column.
+    pub name: Option<String>,
+    /// The condition that every row must meet, as the database reports it, such as
+    /// `(votes >= 0)` or MariaDB's `json_valid(settings)` for a JSON column.
+    pub clause: String,
+}
+
 /// A user-defined PostgreSQL type that [`Schema::types`] returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -398,6 +410,100 @@ impl<'a> Schema<'a> {
                 .map(foreign_key)
                 .collect::<Result<_>>()
                 .map_err(|error| error.at(location))
+        })
+    }
+
+    /// Return a table's check constraints, in the order of their names.
+    ///
+    /// Each database writes a condition its own way, so compare a clause loosely. MariaDB keeps
+    /// a JSON column as `longtext` with a check that its value is valid JSON, so there this is
+    /// how to tell that a column holds JSON:
+    ///
+    /// ```no_run
+    /// # async fn example(db: &laravel::db::Connection) -> laravel::Result<()> {
+    /// let is_json = db
+    ///     .schema()
+    ///     .check_constraints("users")
+    ///     .await?
+    ///     .iter()
+    ///     .any(|check| check.name.as_deref() == Some("settings") && check.clause.contains("json_valid"));
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// On SQLite, the constraints are read from the table's `create table` statement.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the query fails. A table that doesn't exist has no check
+    /// constraints.
+    #[track_caller]
+    pub fn check_constraints(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<CheckConstraint>>> {
+        let location = Location::caller();
+        let mut on = self.on;
+        let table = on.table(&table.into());
+        Box::pin(async move {
+            let driver = on.driver();
+            let query = match driver {
+                Driver::Postgres => on
+                    .query(
+                        "select conname as name, pg_get_expr(conbin, conrelid) as clause from pg_constraint \
+                         where contype = 'c' and conrelid = to_regclass($1) order by conname"
+                            .into(),
+                    )
+                    .bind(table.quoted(driver)),
+                // MySQL names check constraints once in a database, and its `check_constraints` has no table.
+                Driver::MySql => on
+                    .query(
+                        "select tc.constraint_name as `name`, cc.check_clause as `clause` \
+                         from information_schema.table_constraints tc join information_schema.check_constraints cc \
+                         on cc.constraint_schema = tc.constraint_schema and cc.constraint_name = tc.constraint_name \
+                         where tc.constraint_type = 'CHECK' and tc.table_schema = coalesce(?, database()) \
+                         and tc.table_name = ? order by tc.constraint_name"
+                            .into(),
+                    )
+                    .bind(table.schema.clone())
+                    .bind(table.name.clone()),
+                // MariaDB names them once in a table, so the same name may appear in several tables.
+                Driver::MariaDb => on
+                    .query(
+                        "select constraint_name as `name`, check_clause as `clause` \
+                         from information_schema.check_constraints \
+                         where constraint_schema = coalesce(?, database()) and table_name = ? order by constraint_name"
+                            .into(),
+                    )
+                    .bind(table.schema.clone())
+                    .bind(table.name.clone()),
+                Driver::Sqlite => {
+                    let rows = on
+                        .query(format!(
+                            "select sql from {}.sqlite_master where type = 'table' and name = ? collate nocase",
+                            quote(Driver::Sqlite, table.sqlite_schema())
+                        ))
+                        .bind(table.name.clone())
+                        .at(location)
+                        .select()
+                        .await?;
+                    let statement = match rows.first() {
+                        Some(row) => row
+                            .try_get::<Option<String>>("sql")
+                            .map_err(|error| error.at(location))?,
+                        None => None,
+                    };
+                    let mut checks = statement.as_deref().map(sqlite_checks).unwrap_or_default();
+                    checks.sort_by(|left, right| left.name.cmp(&right.name));
+                    return Ok(checks);
+                }
+            };
+            let rows = query.at(location).select().await?;
+            rows.iter()
+                .map(|row| {
+                    Ok(CheckConstraint {
+                        name: row.try_get("name")?,
+                        clause: row.try_get("clause")?,
+                    })
+                })
+                .collect::<Result<_>>()
+                .map_err(|error: crate::Error| error.at(location))
         })
     }
 
@@ -702,6 +808,123 @@ async fn indexes(
         .map_err(|error| error.at(location))
 }
 
+/// The check constraints that a SQLite `create table` statement writes, in the statement's order. SQLite keeps no
+/// list of them, so this reads each `check (...)` outside quotes and comments, with the name of the `constraint`
+/// clause it belongs to.
+fn sqlite_checks(statement: &str) -> Vec<CheckConstraint> {
+    let bytes = statement.as_bytes();
+    let mut checks = Vec::new();
+    let mut name = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\'' | b'"' | b'`' | b'[' => at = after_quoted(bytes, at),
+            b'-' if bytes.get(at + 1) == Some(&b'-') => {
+                at = bytes[at..]
+                    .iter()
+                    .position(|byte| *byte == b'\n')
+                    .map_or(bytes.len(), |end| at + end);
+            }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                at = statement[at + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |end| at + 2 + end + 2);
+            }
+            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
+                let start = at;
+                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    at += 1;
+                }
+                let word = &statement[start..at];
+                let next = at + bytes[at..].iter().take_while(|byte| byte.is_ascii_whitespace()).count();
+                if word.eq_ignore_ascii_case("constraint") {
+                    let end = match bytes.get(next) {
+                        Some(b'\'' | b'"' | b'`' | b'[') => after_quoted(bytes, next),
+                        _ => {
+                            next + bytes[next..]
+                                .iter()
+                                .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+                                .count()
+                        }
+                    };
+                    name = Some(unquoted(&statement[next..end]));
+                    at = end;
+                } else if word.eq_ignore_ascii_case("check") && bytes.get(next) == Some(&b'(') {
+                    let end = after_parenthesized(bytes, next);
+                    checks.push(CheckConstraint {
+                        name: name.take(),
+                        clause: statement[next + 1..end.saturating_sub(1).max(next + 1)]
+                            .trim()
+                            .to_owned(),
+                    });
+                    at = end;
+                } else {
+                    name = None;
+                }
+            }
+            _ => at += 1,
+        }
+    }
+
+    checks
+}
+
+/// The index after the quoted text that starts at `start`, where a doubled closing quote stays inside the text.
+fn after_quoted(bytes: &[u8], start: usize) -> usize {
+    let close = if bytes[start] == b'[' { b']' } else { bytes[start] };
+    let mut at = start + 1;
+    while at < bytes.len() {
+        if bytes[at] == close {
+            if close != b']' && bytes.get(at + 1) == Some(&close) {
+                at += 2;
+                continue;
+            }
+            return at + 1;
+        }
+        at += 1;
+    }
+
+    bytes.len()
+}
+
+/// The index after the parenthesis that closes the one at `open`, skipping quoted text.
+fn after_parenthesized(bytes: &[u8], open: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut at = open;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\'' | b'"' | b'`' | b'[' => {
+                at = after_quoted(bytes, at);
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1;
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+
+    bytes.len()
+}
+
+/// An identifier without its quotes, with the doubled quotes inside it written once.
+fn unquoted(identifier: &str) -> String {
+    let bytes = identifier.as_bytes();
+    match (bytes.first(), bytes.last()) {
+        (Some(b'['), Some(b']')) if bytes.len() >= 2 => identifier[1..identifier.len() - 1].to_owned(),
+        (Some(open @ (b'"' | b'`' | b'\'')), Some(close)) if bytes.len() >= 2 && open == close => {
+            let quote = char::from(*open);
+            identifier[1..identifier.len() - 1].replace(&format!("{quote}{quote}"), &quote.to_string())
+        }
+        _ => identifier.to_owned(),
+    }
+}
+
 /// The columns of a SQLite primary key that's the table's rowid, which has no index of its own.
 async fn rowid_key(on: &mut On<'_>, table: &TableName, location: &'static Location<'static>) -> Result<Vec<String>> {
     on.query("select name from pragma_table_xinfo(?, ?) where pk > 0 order by pk".into())
@@ -804,4 +1027,42 @@ fn foreign_key(row: &Row) -> Result<ForeignKey> {
         on_update: action("on_update")?,
         on_delete: action("on_delete")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sqlite_checks_are_read_from_the_create_table_statement() {
+        let checks = sqlite_checks(
+            r#"CREATE TABLE "users" (
+                "id" integer primary key, -- check (ignored)
+                "votes" integer not null check ("votes" >= 0),
+                "role" text CONSTRAINT [role in list] CHECK (role in ('member', 'check (', 'it''s')),
+                "check" text constraint named_not_null not null, /* check (ignored) */
+                constraint "users ""name"" check" check (length("name") > (1 + 1)),
+                CHECK(votes < 100)
+            )"#,
+        );
+        let read: Vec<(Option<&str>, &str)> = checks
+            .iter()
+            .map(|check| (check.name.as_deref(), check.clause.as_str()))
+            .collect();
+
+        assert_eq!(
+            read,
+            [
+                (None, r#""votes" >= 0"#),
+                (Some("role in list"), "role in ('member', 'check (', 'it''s')"),
+                (Some(r#"users "name" check"#), r#"length("name") > (1 + 1)"#),
+                (None, "votes < 100"),
+            ]
+        );
+        assert!(sqlite_checks("create table t (id integer, checked text)").is_empty());
+        assert!(
+            sqlite_checks("create table t (id integer check (id > 0").len() == 1,
+            "an unclosed check"
+        );
+    }
 }

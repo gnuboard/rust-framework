@@ -1415,6 +1415,26 @@ async fn execution_contract(db: Connection) -> laravel::Result<()> {
         .collect();
     assert!(tables.iter().any(|name| name == "sb_users"), "{tables:?}");
 
+    let checks = db.schema().check_constraints("sb_users").await?;
+    let votes = checks
+        .iter()
+        .find(|check| check.name.as_deref() == Some("sb_users_votes_check"))
+        .unwrap_or_else(|| panic!("the votes check: {checks:?}"));
+    assert!(
+        votes.clause.contains("votes") && votes.clause.contains(">="),
+        "{votes:?}"
+    );
+    let name = checks
+        .iter()
+        .find(|check| check.name.as_deref() == Some("sb_users_name_check"))
+        .unwrap_or_else(|| panic!("the name check: {checks:?}"));
+    assert!(name.clause.contains("nobody"), "{name:?}");
+    let names: Vec<_> = checks.iter().map(|check| check.name.clone()).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted);
+    assert!(db.schema().check_constraints("sb_missing").await?.is_empty());
+
     let users = || db.table("sb_users");
     users()
         .insert(values! { name: "Taylor", email: "taylor@example.com" })
