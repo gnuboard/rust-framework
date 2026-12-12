@@ -276,6 +276,12 @@ A field without `Option` or `#[default]` is required, such as `code: String` on 
 
 Because `Query<T>` doesn't read the request body, it may appear in any position in your handler's arguments, including before `Valid<T>` or `Request`. When your handler already takes `Request`, you may also call `request.query::<ProductFilters>().await?` directly.
 
+When the names aren't known ahead, such as filters that packages add to a listing, `query_parameters` returns every parameter as a JSON object, after the [input transforms](#transforming-input). With the default middleware, strings are trimmed and empty strings are `null`, as PHP Laravel's `$request->query()` returns them:
+
+```rust
+let filters = request.query_parameters();
+```
+
 <a name="the-raw-body-and-json"></a>
 ### The raw body and JSON
 

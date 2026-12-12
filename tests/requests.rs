@@ -50,6 +50,53 @@ async fn the_query_string_is_read_as_types() {
 }
 
 #[tokio::test]
+async fn every_query_parameter_reads_after_the_input_transforms() {
+    use laravel::Application;
+    use laravel::axum::Json;
+    use laravel::routing::Router;
+    use laravel::testing::MakesHttpRequests;
+    use serde_json::json;
+
+    let plain = request(
+        "/search?name=%20Taylor%20&empty=&tags[]=a&tags[]=b&filter[role]=admin&page=1&page=2",
+        &[],
+    );
+    assert_eq!(
+        serde_json::Value::Object(plain.query_parameters()),
+        json!({
+            "name": " Taylor ",
+            "empty": "",
+            "tags": ["a", "b"],
+            "filter": { "role": "admin" },
+            "page": "2",
+        }),
+        "a request that no middleware transformed reads as sent"
+    );
+    assert!(request("/search", &[]).query_parameters().is_empty());
+
+    // The default global middleware trims strings and turns empty ones into null.
+    let app = Application::configure()
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get(
+                    "/search",
+                    |request: Request| async move { Json(request.query_parameters()) },
+                );
+            });
+        })
+        .create();
+    app.get("/api/search?name=%20Taylor%20&empty=&tags[]=%20a&filter[role]=admin%20")
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "name": "Taylor",
+            "empty": null,
+            "tags": ["a"],
+            "filter": { "role": "admin" },
+        }));
+}
+
+#[tokio::test]
 async fn the_query_string_ignores_the_body() {
     #[laravel::query]
     #[derive(Debug)]

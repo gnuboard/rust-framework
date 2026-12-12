@@ -999,6 +999,28 @@ impl Request {
         input::get_input(self.input_tree(), path)
     }
 
+    /// Every parameter of the query string, as a JSON object, after the request's input
+    /// transforms, such as the default `TrimStrings` and `ConvertEmptyStringsToNull` middleware.
+    /// So ` Taylor ` reads as `"Taylor"` and an empty value reads as `null`, as PHP Laravel's
+    /// `$request->query()` returns them.
+    ///
+    /// Use it when the names aren't known ahead, such as filters that packages add to a listing.
+    /// For known names, read a [`#[laravel::query]`](macro@crate::query) struct with
+    /// [`query`](Self::query). A value is a string or `null`. `tags[]=a&tags[]=b` reads as an
+    /// array, `filter[role]=admin` as an object, and the last of a repeated plain name wins.
+    ///
+    /// ```
+    /// # fn example(request: &laravel::http::Request) {
+    /// for (name, value) in request.query_parameters() {
+    ///     tracing::debug!(%name, %value, "filtering");
+    /// }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn query_parameters(&self) -> Map<String, Value> {
+        input::to_json_map(&self.query_input())
+    }
+
     /// The last value of a raw query parameter by exact key name.
     pub(crate) fn query_param(&self, name: &str) -> Option<String> {
         self.query_pairs()
