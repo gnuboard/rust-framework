@@ -25,6 +25,7 @@ use crate::time::ExactDuration;
 pub struct Limit {
     max: u32,
     millis: u64,
+    fixed_window: bool,
 }
 
 impl Limit {
@@ -85,12 +86,37 @@ impl Limit {
         Self::new(max, u64::try_from(millis).unwrap_or(u64::MAX))
     }
 
+    /// Count the limit's attempts in fixed windows, as PHP Laravel's `RateLimiter` does, instead
+    /// of giving them back one at a time.
+    ///
+    /// A key's window starts with its first attempt and lasts the limit's span. The window allows
+    /// `max` attempts, and then none until it ends, when the key gets all of them back at once.
+    /// So a key that uses up `Limit::per_minute(60).fixed_window()` in ten seconds waits the
+    /// other fifty, and `Retry-After` counts down to the window's end.
+    ///
+    /// ```
+    /// use laravel::rate_limit::Limit;
+    ///
+    /// const LOGIN: Limit = Limit::per_minute(5).fixed_window();
+    /// ```
+    ///
+    /// A key counts its fixed windows apart from the attempts of a limit that isn't one.
+    #[must_use]
+    pub const fn fixed_window(mut self) -> Self {
+        self.fixed_window = true;
+        self
+    }
+
     #[track_caller]
     const fn new(max: u32, millis: u64) -> Self {
         assert!(max > 0, "a rate limit must allow at least one attempt");
         assert!(millis > 0, "a rate limit's span must be at least a millisecond");
 
-        Self { max, millis }
+        Self {
+            max,
+            millis,
+            fixed_window: false,
+        }
     }
 }
 
@@ -138,6 +164,31 @@ impl TooManyAttempts {
     #[must_use]
     pub fn retry_after(&self) -> ExactDuration {
         self.retry_after.into()
+    }
+
+    /// The headers of the error's response: `Retry-After`, the whole seconds until the next
+    /// attempt is allowed, rounded up, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, which is
+    /// `0`, and `X-RateLimit-Reset`, the Unix timestamp `Retry-After` counts down to. PHP
+    /// Laravel's `ThrottleRequests` middleware sends the same headers.
+    ///
+    /// Use them in a response you build yourself for the error, such as in a custom middleware
+    /// that wraps [`Throttle`](https://docs.rs/laravel-rust/latest/laravel/http/middleware/struct.Throttle.html).
+    #[must_use]
+    pub fn headers(&self) -> HeaderMap {
+        let seconds = u64::try_from(self.retry_after.as_millis().div_ceil(1_000))
+            .unwrap_or(u64::MAX)
+            .max(1);
+        let now = crate::clock::system_now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let reset = now.as_secs().saturating_add(seconds);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(http::header::RETRY_AFTER, HeaderValue::from(seconds));
+        headers.insert("x-ratelimit-limit", HeaderValue::from(self.limit));
+        headers.insert("x-ratelimit-remaining", HeaderValue::from(0));
+        headers.insert("x-ratelimit-reset", HeaderValue::from(reset));
+        headers
     }
 }
 
@@ -208,7 +259,9 @@ pub async fn hit(key: &str, limit: Limit) -> Result<()> {
 ///
 /// Panics outside an application context.
 pub async fn clear(key: &str) -> Result<()> {
-    cache::forget(&cache_key(key)).await?;
+    let key = cache_key(key);
+    cache::forget(&key).await?;
+    cache::forget(&window_key(&key)).await?;
 
     Ok(())
 }
@@ -217,6 +270,20 @@ pub async fn clear(key: &str) -> Result<()> {
 /// its limit it has used when the limit changes.
 fn cache_key(key: &str) -> String {
     format!("rate_limit:{}", hex::encode(&Sha256::digest(key.as_bytes())[..16]))
+}
+
+/// Where the cache keeps a key's fixed window, beside its bucket.
+fn window_key(bucket_key: &str) -> String {
+    format!("{bucket_key}:window")
+}
+
+/// A key's fixed window: when it ends, in nanoseconds since the Unix epoch, and the attempts
+/// counted in it. A key without a value, or whose window has ended, has no attempts counted.
+type Window = (u64, u32);
+
+/// A window as the cache stores it, which is the JSON that reads back as a [`Window`].
+fn encode_window((ends_at, hits): Window) -> String {
+    format!("[{ends_at},{hits}]")
 }
 
 /// How many times to read and swap a bucket before giving up, when other attempts keep changing it.
@@ -230,6 +297,7 @@ const TRIES: u32 = 100;
 pub struct Bucket {
     key: String,
     rate: Rate,
+    fixed_window: bool,
 }
 
 /// Whether reading a bucket takes an attempt from it.
@@ -245,9 +313,12 @@ enum Take {
 
 impl Bucket {
     pub fn new(key: &str, limit: Limit) -> Self {
+        let key = cache_key(key);
+
         Self {
-            key: cache_key(key),
+            key: if limit.fixed_window { window_key(&key) } else { key },
             rate: Rate::of(limit),
+            fixed_window: limit.fixed_window,
         }
     }
 
@@ -263,6 +334,10 @@ impl Bucket {
     }
 
     async fn take(&self, take: Take) -> Result<Result<Quota, TooManyAttempts>> {
+        if self.fixed_window {
+            return self.take_from_window(take).await;
+        }
+
         self.update(|stored, now| {
             let decision = self.rate.decide(stored, now);
             let taken = match take {
@@ -287,12 +362,86 @@ impl Bucket {
     /// Fails when the default cache store is unavailable, or when other attempts keep changing the
     /// bucket after 100 tries.
     pub async fn give_back(&self) -> Result<()> {
+        if self.fixed_window {
+            return self
+                .update_window(|window, now| {
+                    let counted = window
+                        .filter(|(ends_at, hits)| *ends_at > now && *hits > 0)
+                        .map(|(ends_at, hits)| (ends_at, hits - 1));
+
+                    (counted, ())
+                })
+                .await;
+        }
+
         self.update(|stored, now| {
             let full_at = stored.map(|stored| stored.saturating_sub(self.rate.interval).max(now));
 
             (full_at, ())
         })
         .await
+    }
+
+    /// Count an attempt in the key's fixed window, as PHP Laravel's `RateLimiter` counts: the
+    /// window starts with its first attempt, allows `max` attempts, and then none until it ends.
+    async fn take_from_window(&self, take: Take) -> Result<Result<Quota, TooManyAttempts>> {
+        self.update_window(|window, now| {
+            let (ends_at, hits) = window
+                .filter(|(ends_at, _)| *ends_at > now)
+                .unwrap_or((now.saturating_add(self.rate.span), 0));
+            let allowed = hits < self.rate.max;
+            let taken = match take {
+                Take::IfAllowed => allowed,
+                Take::Never => false,
+                Take::Always => true,
+            };
+            let counted = if taken { hits.saturating_add(1) } else { hits };
+            let outcome = if allowed {
+                Ok(Quota {
+                    limit: self.rate.max,
+                    remaining: self.rate.max.saturating_sub(counted),
+                })
+            } else {
+                Err(self.too_many(ends_at - now))
+            };
+
+            (taken.then_some((ends_at, counted)), outcome)
+        })
+        .await
+    }
+
+    /// Read the key's fixed window, and swap in the window `change` returns, or leave it when
+    /// that's `None`. Reads and swaps again when another attempt changed the window in between.
+    async fn update_window<T>(&self, mut change: impl FnMut(Option<Window>, u64) -> (Option<Window>, T)) -> Result<T> {
+        let cache = cache::manager().default_store()?;
+
+        for lost in 0..TRIES {
+            let now = now();
+            let stored = cache.get::<Window>(&self.key).await?;
+            let (window, outcome) = change(stored, now);
+            let Some(window) = window else {
+                return Ok(outcome);
+            };
+
+            let current = stored.map(encode_window);
+            if cache
+                .compare_and_swap(
+                    &self.key,
+                    current.as_deref(),
+                    encode_window(window),
+                    lifetime(window.0, now),
+                )
+                .await?
+            {
+                return Ok(outcome);
+            }
+            back_off(lost).await;
+        }
+
+        Err(crate::error::fail(format!(
+            "the rate limit `{}` kept changing while it was counted",
+            self.key
+        )))
     }
 
     /// Read the bucket, and swap in the time `change` says it's full again, or leave it when that's
@@ -416,6 +565,9 @@ pub trait LimitInternals {
     /// The number of attempts the limit allows.
     fn max(self) -> u32;
 
+    /// Whether the limit counts in fixed windows.
+    fn is_fixed_window(self) -> bool;
+
     /// The limit's span in milliseconds.
     fn millis(self) -> u64;
 }
@@ -425,35 +577,12 @@ impl LimitInternals for Limit {
         self.max
     }
 
+    fn is_fixed_window(self) -> bool {
+        self.fixed_window
+    }
+
     fn millis(self) -> u64 {
         self.millis
-    }
-}
-
-/// What Laravel's own crates read from a [`TooManyAttempts`] error.
-///
-/// The `laravel` crate doesn't export this trait, so applications can't call this method.
-pub trait TooManyAttemptsInternals {
-    /// The headers of the error's response.
-    fn headers(&self) -> HeaderMap;
-}
-
-impl TooManyAttemptsInternals for TooManyAttempts {
-    fn headers(&self) -> HeaderMap {
-        let seconds = u64::try_from(self.retry_after.as_millis().div_ceil(1_000))
-            .unwrap_or(u64::MAX)
-            .max(1);
-        let now = crate::clock::system_now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let reset = now.as_secs().saturating_add(seconds);
-
-        let mut headers = HeaderMap::new();
-        headers.insert(http::header::RETRY_AFTER, HeaderValue::from(seconds));
-        headers.insert("x-ratelimit-limit", HeaderValue::from(self.limit));
-        headers.insert("x-ratelimit-remaining", HeaderValue::from(0));
-        headers.insert("x-ratelimit-reset", HeaderValue::from(reset));
-        headers
     }
 }
 

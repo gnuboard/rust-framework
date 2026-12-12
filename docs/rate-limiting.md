@@ -4,6 +4,7 @@
     - [Cache configuration](#cache-configuration)
 - [Throttling routes](#throttling-routes)
     - [How requests are counted](#how-requests-are-counted)
+    - [Fixed windows](#fixed-windows)
     - [Several limits](#several-limits)
     - [One limit for every client](#one-limit-for-every-client)
     - [Choosing a limit for each request](#choosing-a-limit-for-each-request)
@@ -83,6 +84,17 @@ route
     .middleware(Authenticate::via::<ApiTokens>())
     .middleware(Throttle::per_minute(60));
 ```
+
+<a name="fixed-windows"></a>
+### Fixed windows
+
+PHP Laravel counts requests in fixed windows instead: a client's window starts with its first request, allows the whole limit, and then nothing until it ends, when the client has the whole limit again. A client that uses up 60 a minute in ten seconds waits the other fifty. To count that way, such as in an application ported from PHP Laravel whose clients read `Retry-After`, add `fixed_window`:
+
+```rust
+route.post("/messages", messages::store).middleware(Throttle::per_minute(60).fixed_window());
+```
+
+`Limit::per_minute(60).fixed_window()` does the same for [your own code](#limiting-your-own-code). A key counts its fixed windows apart from its other attempts.
 
 <a name="several-limits"></a>
 ### Several limits

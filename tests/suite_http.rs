@@ -19,6 +19,7 @@ mod http_client_uploads;
 mod inertia;
 mod middleware_functions;
 mod rate_limiting;
+mod rate_limiting_fixed_window;
 mod request_bearer;
 mod requests;
 mod resources;

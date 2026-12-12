@@ -119,6 +119,23 @@ impl Throttle {
         Self::new(Limit::per(max, span))
     }
 
+    /// Count requests in fixed windows, as PHP Laravel's `ThrottleRequests` middleware does:
+    /// each of the throttle's limits becomes a [`Limit::fixed_window`]. A client that uses up 60
+    /// a minute waits until its minute ends, and then has all 60 again.
+    ///
+    /// ```
+    /// use laravel::http::middleware::Throttle;
+    ///
+    /// let throttle = Throttle::per_minute(60).fixed_window();
+    /// ```
+    #[must_use]
+    pub fn fixed_window(mut self) -> Self {
+        for limit in &mut self.limits {
+            *limit = limit.fixed_window();
+        }
+        self
+    }
+
     /// Also limit requests to `limit`. A request must be within every limit, and a request that one
     /// limit rejects doesn't count toward the other limits.
     #[must_use]
@@ -190,6 +207,9 @@ impl Throttle {
             None => {
                 for limit in &self.limits {
                     let _ = write!(key, ":{}/{}", limit.max(), limit.millis());
+                    if limit.is_fixed_window() {
+                        key.push('w');
+                    }
                 }
             }
         }

@@ -19,7 +19,6 @@ use self::report::PendingError;
 use crate::error::{Error, ErrorInternals as _};
 use crate::http::{IntoStatusCode, Request, StatusCode};
 use crate::rate_limit::TooManyAttempts;
-use crate::rate_limit::TooManyAttemptsInternals as _;
 use crate::session::TokenMismatch;
 
 #[cfg(feature = "inertia")]
