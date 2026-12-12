@@ -62,6 +62,9 @@ struct Work {
     /// Stop once no job is available.
     #[arg(long)]
     stop_when_empty: bool,
+    /// Stop once no job has been available for this many seconds.
+    #[arg(long, default_value_t = 0, value_name = "SECONDS", hide_default_value = true)]
+    stop_when_empty_for: u64,
     /// Run the next job, if there is one, then stop.
     #[arg(long)]
     once: bool,
@@ -78,6 +81,9 @@ struct Work {
     /// How many seconds to rest after taking each job.
     #[arg(long, default_value_t = 0, value_name = "SECONDS")]
     rest: u64,
+    /// Laravel's deprecated name for a single `--backoff`. The longer of the two applies.
+    #[arg(long, default_value_t = 0, value_name = "SECONDS", hide = true)]
+    delay: u64,
     /// Accepted for Laravel's `queue:work`; the worker doesn't measure its memory.
     #[arg(long, value_name = "MEGABYTES", hide = true)]
     memory: Option<u64>,
@@ -100,10 +106,15 @@ impl Work {
         if let Some(timeout) = self.timeout {
             defaults.timeout = Some(Duration::from_secs(timeout).into());
         }
-        defaults.backoff = self
-            .backoff
-            .iter()
-            .map(|&seconds| Duration::from_secs(seconds).into())
+        // As Laravel does, `--delay` stands in for a missing or shorter single `--backoff`.
+        let backoff = match self.backoff.as_slice() {
+            [] if self.delay > 0 => vec![self.delay],
+            [seconds] => vec![(*seconds).max(self.delay)],
+            list => list.to_vec(),
+        };
+        defaults.backoff = backoff
+            .into_iter()
+            .map(|seconds| Duration::from_secs(seconds).into())
             .collect();
         defaults
     }
@@ -123,6 +134,7 @@ impl Work {
         );
         let max_jobs = if self.once { Some(1) } else { self.max_jobs };
         let stop_when_empty = self.stop_when_empty || self.once;
+        let stop_when_empty_for = (self.stop_when_empty_for > 0).then(|| Duration::from_secs(self.stop_when_empty_for));
         let rest = Duration::from_secs(self.rest);
         let queues = if self.queue.is_empty() {
             vec![queue]
@@ -137,6 +149,8 @@ impl Work {
         let sleep = Duration::from_secs(self.sleep);
         let mut running = FuturesUnordered::new();
         let mut taken = 0_u64;
+        // When the worker last took a job or saw one finish, for `--stop-when-empty-for`.
+        let mut busy_at = Instant::now();
         let mut error_wait = None;
         let mut signals = Signals::new(&connection, &queues).instrument(untraced()).await;
         let mut lost = None;
@@ -157,7 +171,10 @@ impl Work {
                 tokio::select! {
                     biased;
                     () = stopped(&mut stop) => {}
-                    Some(finished) = running.next() => lost = lost.or(write(finished, console)),
+                    Some(finished) = running.next() => {
+                        busy_at = Instant::now();
+                        lost = lost.or(write(finished, console));
+                    }
                 }
                 continue;
             }
@@ -177,6 +194,7 @@ impl Work {
             let wait = match reserved {
                 Ok(Some(job)) => {
                     taken += 1;
+                    busy_at = Instant::now();
                     error_wait = None;
                     let worker = Arc::clone(&worker);
                     running.push(crate::task::spawn(async move { worker.process(job).await }));
@@ -186,6 +204,11 @@ impl Work {
                     Some(rest)
                 }
                 Ok(None) if *stop.borrow() || (stop_when_empty && running.is_empty()) => break,
+                Ok(None)
+                    if running.is_empty() && stop_when_empty_for.is_some_and(|quiet| busy_at.elapsed() >= quiet) =>
+                {
+                    break;
+                }
                 Ok(None) => {
                     error_wait = None;
                     (!stop_when_empty).then_some(sleep)
@@ -215,7 +238,10 @@ impl Work {
             tokio::select! {
                 biased;
                 () = stopped(&mut stop) => {}
-                Some(finished) = running.next(), if !running.is_empty() => lost = lost.or(write(finished, console)),
+                Some(finished) = running.next(), if !running.is_empty() => {
+                    busy_at = Instant::now();
+                    lost = lost.or(write(finished, console));
+                }
                 () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
             }
         }

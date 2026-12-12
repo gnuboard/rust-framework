@@ -1126,6 +1126,43 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn the_worker_stops_once_no_job_has_been_available_for_a_while() {
+        let (_directory, url) = sqlite("queue-stop-when-empty-for");
+        let app = application(url).await;
+        dispatch(&app, Note("first".into())).await;
+        dispatch(&app, Note("second".into())).await;
+
+        let started = std::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            app.command("queue:work --stop-when-empty-for=1 --sleep=0"),
+        )
+        .await
+        .expect("the worker should stop a second after its last job")
+        .assert_successful();
+
+        assert_eq!(records(&app).await, ["first", "second"]);
+        assert!(started.elapsed() >= Duration::from_secs(1), "it waited for more jobs");
+    }
+
+    #[tokio::test]
+    async fn the_deprecated_delay_is_the_backoff_of_a_worker_without_a_longer_one() {
+        let (_directory, url) = sqlite("queue-delay");
+        let app = application(url).await;
+
+        let id = dispatch(&app, Reject).await;
+        work(&app, "--tries=2 --delay=5 --backoff=2")
+            .await
+            .assert_error_output_contains(" retrying  ");
+        app.travel(4.seconds());
+        work(&app, "--tries=2").await.assert_successful();
+        assert!(failed(&app).await.is_empty(), "the retry waits for the longer delay");
+        app.travel(1.second());
+        work(&app, "--tries=2").await.assert_error_output_contains(" failed  ");
+        assert_eq!(failed(&app).await[0].job_id, id.to_string());
+    }
+
+    #[tokio::test]
     async fn max_errors_fails_a_job_after_its_errors_not_its_releases() {
         let (_directory, url) = sqlite("queue-max-errors");
         let app = application(url).await;

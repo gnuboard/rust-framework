@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 
 use super::driver::{ReserveUntil, is_stopped, stopped};
-use super::{Driver, LEASE, QueueSizes, Reservation, ReservedJob};
+use super::{Driver, QueueSizes, Reservation, ReservedJob};
 use crate::config::queue::RedisQueue;
 use crate::error::Result;
 use crate::redis::client::Script;
@@ -175,6 +175,8 @@ pub(crate) struct RedisDriver {
     redis: Arc<RedisManager>,
     connection: String,
     block_for: Option<Duration>,
+    /// How long a reservation lasts, which is the connection's `retry_after`.
+    lease: Duration,
     /// The dedicated connection for `BLPOP`. A wait takes it out and puts it back once Redis
     /// answers, so a wait that's dropped closes its connection instead of leaving it blocked.
     blocking: Mutex<Option<MultiplexedConnection>>,
@@ -189,6 +191,7 @@ impl RedisDriver {
                 .block_for
                 .map(Duration::from)
                 .filter(|block_for| !block_for.is_zero()),
+            lease: *config.retry_after,
             blocking: Mutex::new(None),
         }
     }
@@ -213,7 +216,7 @@ impl RedisDriver {
             let reserved: Option<(String, u32, String)> = RESERVE
                 .key(&keys(queue))
                 .arg(unix_millis(now, Duration::ZERO))
-                .arg(unix_millis(now, LEASE))
+                .arg(unix_millis(now, self.lease))
                 .arg(pop_notify)
                 .invoke_async(&mut connection.clone())
                 .await?;
@@ -221,6 +224,7 @@ impl RedisDriver {
             if let Some((id, attempts, payload)) = reserved {
                 return Ok(Some(RedisJob {
                     connection: connection.clone(),
+                    lease: self.lease,
                     queue: queue.clone(),
                     id,
                     attempts,
@@ -379,6 +383,8 @@ fn dispatched_at(payload: &str) -> Option<jiff::Timestamp> {
 
 pub(crate) struct RedisJob {
     connection: Connection,
+    /// How long a renewal extends the reservation.
+    lease: Duration,
     queue: String,
     id: String,
     attempts: u32,
@@ -409,7 +415,7 @@ impl ReservedJob for RedisJob {
     }
 
     async fn renew(&self) -> Result<Reservation> {
-        self.run_owned(&RENEW, Some(unix_millis(crate::clock::system_now(), LEASE)))
+        self.run_owned(&RENEW, Some(unix_millis(crate::clock::system_now(), self.lease)))
             .await
     }
 

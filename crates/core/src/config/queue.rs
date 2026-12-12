@@ -351,7 +351,7 @@ pub struct DatabaseQueue {
     pub retry_after: ExactDuration,
 }
 
-/// How long a `database` connection's reservation lasts when the connection doesn't set one.
+/// How long a `database` or `redis` connection's reservation lasts when the connection doesn't set one.
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl DatabaseQueue {
@@ -467,22 +467,27 @@ pub struct RedisQueue {
     /// How long a worker waits for a job to be pushed when none is available, or `None` to return
     /// at once. Waiting needs a connection to one server, not to a cluster.
     pub block_for: Option<ExactDuration>,
+    /// How long a reservation lasts before another worker may take the job. The default is 60
+    /// seconds.
+    pub retry_after: ExactDuration,
 }
 
 impl RedisQueue {
-    /// Returns a connection that uses the `default` Redis connection and the `default` queue, and
-    /// doesn't wait for jobs.
+    /// Returns a connection that uses the `default` Redis connection and the `default` queue,
+    /// doesn't wait for jobs, and reserves them for 60 seconds.
     #[must_use]
     pub fn new() -> Self {
         Self {
             connection: "default".into(),
             queue: "default".into(),
             block_for: None,
+            retry_after: RETRY_AFTER.into(),
         }
     }
 
-    /// Returns a connection that reads `REDIS_QUEUE_CONNECTION` and `REDIS_QUEUE`. A variable that
-    /// isn't set keeps the default from [`RedisQueue::new`].
+    /// Returns a connection that reads `REDIS_QUEUE_CONNECTION`, `REDIS_QUEUE`, and
+    /// `REDIS_QUEUE_RETRY_AFTER`, in seconds. A variable that isn't set keeps the default from
+    /// [`RedisQueue::new`].
     pub fn from_env(env: &Env) -> Self {
         let queue = Self::new();
 
@@ -490,7 +495,31 @@ impl RedisQueue {
             connection: env.get("REDIS_QUEUE_CONNECTION").unwrap_or(queue.connection),
             queue: env.get("REDIS_QUEUE").unwrap_or(queue.queue),
             block_for: queue.block_for,
+            retry_after: env
+                .get::<u64>("REDIS_QUEUE_RETRY_AFTER")
+                .map_or(queue.retry_after, |seconds| {
+                    std::time::Duration::from_secs(seconds).into()
+                }),
         }
+    }
+
+    /// Sets how long a reservation lasts before another worker may take the job, as Laravel's
+    /// `retry_after` does.
+    ///
+    /// ```
+    /// use laravel::config::queue::RedisQueue;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let long_jobs = RedisQueue::new().queue("long").retry_after(65.minutes());
+    /// ```
+    ///
+    /// A worker renews the reservation of the job it's running every 15 seconds, so a job that
+    /// runs longer than `retry_after` keeps its reservation, and a longer `retry_after` only
+    /// delays retrying the jobs of a worker that stopped. Keep it above 15 seconds.
+    #[must_use]
+    pub fn retry_after(mut self, retry_after: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.retry_after = crate::clock::exact_duration(retry_after).into();
+        self
     }
 
     /// Sets the Redis connection.
@@ -1040,6 +1069,7 @@ mod tests {
             ("DB_QUEUE_FAILED_TABLE", "dead_jobs"),
             ("REDIS_QUEUE_CONNECTION", "queues"),
             ("REDIS_QUEUE", "mail"),
+            ("REDIS_QUEUE_RETRY_AFTER", "120"),
         ]);
         let queue = Queue::from_env(&env);
 
@@ -1056,8 +1086,13 @@ mod tests {
         );
         assert_eq!(
             queue.connections["redis"],
-            RedisQueue::new().connection("queues").queue("mail").into()
+            RedisQueue {
+                retry_after: std::time::Duration::from_secs(120).into(),
+                ..RedisQueue::new().connection("queues").queue("mail")
+            }
+            .into()
         );
+        assert_eq!(*RedisQueue::new().retry_after, std::time::Duration::from_secs(60));
         assert_eq!(
             queue.failed,
             FailedJobs::Database(DatabaseFailedJobs {

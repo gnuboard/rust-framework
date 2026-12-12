@@ -87,6 +87,7 @@ By default, Laravel uses the `database` queue connection and stores queued jobs 
 | `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, `DB_QUEUE` | The `database` connection's database connection, table, and default queue | The default database connection, `jobs`, and `default` |
 | `DB_QUEUE_RETRY_AFTER` | How many seconds a `database` connection's [reservation](#reservations-and-retry_after) lasts | `60` |
 | `REDIS_QUEUE_CONNECTION`, `REDIS_QUEUE` | The `redis` connection's Redis connection and default queue | `default` and `default` |
+| `REDIS_QUEUE_RETRY_AFTER` | How many seconds a `redis` connection's [reservation](#reservations-and-retry_after) lasts | `60` |
 | `DB_QUEUE_FAILED_CONNECTION`, `DB_QUEUE_FAILED_TABLE` | Where [failed jobs](#failed-jobs) are stored | The default database connection and `failed_jobs` |
 
 The [Amazon SQS](#amazon-sqs) and [Laravel Cloud](#laravel-cloud) connections have their own environment variables.
@@ -195,7 +196,7 @@ queue.failed = FailedJobs::Discard;
 <a name="reservations-and-retry_after"></a>
 #### Reservations and `retry_after`
 
-A worker reserves the job it takes, and the reservation lasts 60 seconds unless the connection sets `retry_after`. The worker renews the reservation every 15 seconds while the job runs, so a long job keeps it. When a worker stops without finishing its job, another worker takes the job once the reservation lapses. Give each `database` connection its own `retry_after`, as Laravel's `retry_after` option does:
+A worker reserves the job it takes, and the reservation lasts 60 seconds unless the connection sets `retry_after`. The worker renews the reservation every 15 seconds while the job runs, so a long job keeps it. When a worker stops without finishing its job, another worker takes the job once the reservation lapses. Give each `database` or `redis` connection its own `retry_after`, as Laravel's `retry_after` option does:
 
 ```rust
 use laravel::config::queue::DatabaseQueue;
@@ -1284,13 +1285,14 @@ laravel queue:work --queue=high,default
 | `--max-jobs=1000` | Exit after processing this many jobs | No limit |
 | `--max-time=3600` | Exit after running for this many seconds | No limit |
 | `--stop-when-empty` | Exit once all monitored queues are empty | Off |
+| `--stop-when-empty-for=60` | Exit once no job has been available for this many seconds | Off |
 | `--once` | Process the next job, if there is one, then exit | Off |
 | `--tries=3` | How many times a job without its own `tries` may run | The job's default |
 | `--timeout=60` | Seconds a job without its own `timeout` may run | The job's default |
 | `--backoff=10,60` | Seconds to wait before each retry of a job without its own `backoff` | No delay |
 | `--rest=1` | Seconds to rest after taking each job | `0` |
 
-The worker also accepts Laravel's `--memory`, `--force`, and `--name` options, so a supervisor configuration written for Laravel works unchanged. They don't change how it runs: it doesn't measure its memory, and it runs jobs during maintenance.
+The worker also accepts Laravel's `--memory`, `--force`, and `--name` options, so a supervisor configuration written for Laravel works unchanged. They don't change how it runs: it doesn't measure its memory, and it runs jobs during maintenance. It accepts Laravel's deprecated `--delay` too, as a single `--backoff`: the longer of the two applies.
 
 Before exiting, the worker finishes any jobs currently in flight.
 
