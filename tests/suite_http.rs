@@ -45,6 +45,7 @@ mod storage_s3;
 mod storage_settings;
 mod streamed;
 mod streaming;
+mod trusted_requests;
 mod uploads;
 mod view_engines;
 mod views;

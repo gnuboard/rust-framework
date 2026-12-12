@@ -19,15 +19,15 @@ use tracing::{Instrument, Span};
 use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, CutOff, InContext, Internals, LazyOrigin, RequestState};
 use crate::errors::{Handled, ResponseBoundary};
-use crate::http::middleware::TrustProxies;
-use crate::http::request::lazy_origin;
+use crate::http::middleware::TrustedProxies;
+use crate::http::request::lazy_origin_in;
 use crate::http::request_id::{self, RequestIdInternals};
 use crate::http::{ChainLayer, RequestId, call_next};
 use crate::session::Flash;
 
 pub(super) struct Kernel {
     pub(super) app: Arc<App>,
-    pub(super) proxies: TrustProxies,
+    pub(super) proxies: TrustedProxies,
     pub(super) health: Option<String>,
 }
 
@@ -384,7 +384,7 @@ where
             }));
         }
 
-        let origin = lazy_origin(request.headers(), request.uri());
+        let origin = lazy_origin_in(request.headers(), request.uri(), request.extensions());
         let span = request_span(&mut request, &id, origin.scheme_str());
         if !span.is_disabled() {
             let (inner, kernel) = self.detach();
@@ -478,7 +478,7 @@ where
     S: Service<axum::extract::Request, Response = Response, Error = Infallible> + Send + 'static,
     S::Future: Send,
 {
-    let origin = lazy_origin(request.headers(), request.uri());
+    let origin = lazy_origin_in(request.headers(), request.uri(), request.extensions());
 
     // Load balancers poll the health check, and the reload stream stays open, so neither is worth a span...
     // Built-in log channels read request metadata from `Context` lazily on log events, so when no...

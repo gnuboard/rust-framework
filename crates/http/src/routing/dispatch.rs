@@ -81,7 +81,9 @@ pub(super) fn router(routes: Vec<HostRoutes>) -> axum::Router {
 
 async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<Response, Infallible> {
     // Only the generic host has no domain, so an application without domain routes never needs the host.
-    let origin = (routes.len() > 1).then(|| crate::http::request::origin(request.headers(), request.uri()));
+    let origin = (routes.len() > 1).then(|| {
+        crate::http::request::lazy_origin_in(request.headers(), request.uri(), request.extensions()).into_string()
+    });
     let host = origin.as_deref().map_or("", crate::http::middleware::hosts::host_of);
     let hosts = || {
         routes.iter().filter_map(|routes| match &routes.domain {
@@ -179,7 +181,14 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
         |(_, selected, params)| (selected, params),
     );
     request.extensions_mut().insert(DomainParams(params));
-    selected.fallback.clone().oneshot(request).await
+    // A fallback handles `GET` and `HEAD` alone, so Axum's method router names them in `Allow` on the `404` it
+    // gives any other method. No route allows anything at this path, and PHP Laravel's `404` has no `Allow`.
+    let unhandled = !matches!(*request.method(), Method::GET | Method::HEAD);
+    let mut response = selected.fallback.clone().oneshot(request).await?;
+    if unhandled && response.status() == StatusCode::NOT_FOUND {
+        response.headers_mut().remove(header::ALLOW);
+    }
+    Ok(response)
 }
 
 /// The `Allow` header of an `OPTIONS` response, which Laravel's router joins without spaces.

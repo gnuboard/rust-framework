@@ -337,6 +337,22 @@ On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anyth
 > [!WARNING]
 > If requests pass through more than one proxy, such as a CDN in front of your load balancer, `"*"` reports the address of the proxy before the last one. List the networks of every proxy instead, so Laravel skips them all and finds the client.
 
+A request's URL takes its scheme from `X-Forwarded-Proto` and its host from `X-Forwarded-Host`. PHP Laravel also takes the port from `X-Forwarded-Port`. To do the same, call `trust_forwarded_port`. Behind a proxy that listens on port 8443, `request.origin()` is then `https://example.com:8443`:
+
+```rust
+middleware.trust_proxies(["10.0.0.0/8"]).trust_forwarded_port();
+```
+
+When the proxies come from a setting that someone may save while your application runs, change them with `trusted_proxies()`. The change applies from the next request, in that process:
+
+```rust
+use laravel::http::middleware::trusted_proxies;
+
+trusted_proxies().trust(["10.0.0.0/8", "192.168.0.10"])?;
+```
+
+Laravel removes the forwarded headers of a request that didn't come through a trusted proxy. `request.removed_forwarded_headers()` names the ones it removed, such as `x-forwarded-for`. A request that lost headers came through a proxy you don't trust, so you may use it to warn an administrator that the trusted proxies aren't set.
+
 <a name="trusting-hosts"></a>
 ### Trusting hosts
 
@@ -348,6 +364,16 @@ If your application also serves other hosts, list them. The list replaces the de
 .with_middleware(|middleware, _| {
     middleware.trust_hosts(["example.com", "*.example.com", "example.org"]);
 })
+```
+
+When the hosts come from a setting that may change while your application runs, give `TrustHosts::asking` a closure, which Laravel calls on every request with your configuration. PHP Laravel answers an untrusted host with a `404 Not Found`. To do the same, add `rejecting_as_not_found`:
+
+```rust
+use laravel::http::middleware::TrustHosts;
+
+middleware.replace(
+    TrustHosts::asking(|config| vec![TrustHosts::host_of(&config.app.url).to_owned()]).rejecting_as_not_found(),
+);
 ```
 
 <a name="security-headers"></a>

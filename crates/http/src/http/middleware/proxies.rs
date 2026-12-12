@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use axum::extract::ConnectInfo;
 use http::HeaderName;
@@ -28,6 +29,128 @@ pub enum TrustProxies {
 /// The client's IP address, as a trusted proxy reports it.
 #[derive(Debug, Clone, Copy)]
 pub struct TrustedClient(pub(crate) IpAddr);
+
+/// The port a trusted proxy reports in `X-Forwarded-Port`, when the application reads it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ForwardedPort(pub(crate) u16);
+
+/// The names of the forwarded headers the kernel removed from a request, because its peer isn't a
+/// trusted proxy.
+#[derive(Debug, Clone)]
+pub(crate) struct RemovedForwardedHeaders(pub(crate) Arc<[HeaderName]>);
+
+/// The proxies the running application trusts, which you can change while it runs. Get it from
+/// [`trusted_proxies`].
+///
+/// It starts with the proxies from
+/// [`MiddlewareConfig::trust_proxies`](super::MiddlewareConfig::trust_proxies). A change applies
+/// to the requests that arrive after it, in this process only. Use it when the proxies come from
+/// a setting that an administrator may save while the application runs:
+///
+/// ```no_run
+/// # fn example(saved: &str) {
+/// if let Err(error) = laravel::http::middleware::trusted_proxies().trust(saved.split(',')) {
+///     tracing::warn!("keeping the trusted proxies: {error}");
+/// }
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct TrustedProxies(Arc<RwLock<Trust>>);
+
+#[derive(Debug, Clone)]
+struct Trust {
+    proxies: TrustProxies,
+    laravel_cloud: bool,
+    port: bool,
+}
+
+/// The trusted proxies an application starts with. Only the framework calls this function.
+#[doc(hidden)]
+pub fn trusted_proxies_of(middleware: &crate::http::MiddlewareConfig, laravel_cloud: bool) -> TrustedProxies {
+    TrustedProxies(Arc::new(RwLock::new(Trust {
+        proxies: middleware.proxies.clone(),
+        laravel_cloud,
+        port: middleware.forwarded_port,
+    })))
+}
+
+/// The proxies the running application trusts, to read or change them.
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](crate::Application::scope).
+#[must_use]
+#[track_caller]
+pub fn trusted_proxies() -> TrustedProxies {
+    use crate::context::Internals as _;
+
+    crate::context::Context::expect("laravel::http::middleware::trusted_proxies()")
+        .part::<TrustedProxies>()
+        .clone()
+}
+
+impl TrustedProxies {
+    /// Trust the `X-Forwarded-*` and `Forwarded` headers from these proxies, and no others, from
+    /// the next request on. Each proxy is an IP address, a network such as `10.0.0.0/8`, or `*`
+    /// for the proxy that calls the application, as
+    /// [`MiddlewareConfig::trust_proxies`](crate::http::MiddlewareConfig::trust_proxies) takes them. An
+    /// empty list trusts no proxy.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the first proxy that isn't an IP address or network. The trusted proxies stay
+    /// as they were then.
+    pub fn trust<I, S>(&self, proxies: I) -> Result<(), InvalidProxy>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let proxies = TrustProxies::try_at(proxies)?;
+        self.0.write().unwrap_or_else(PoisonError::into_inner).proxies = proxies;
+        Ok(())
+    }
+
+    /// Whether to read the port of a request's URL from a trusted proxy's `X-Forwarded-Port`
+    /// header, as
+    /// [`MiddlewareConfig::trust_forwarded_port`](crate::http::MiddlewareConfig::trust_forwarded_port)
+    /// turns on.
+    pub fn trust_forwarded_port(&self, trust: bool) {
+        self.0.write().unwrap_or_else(PoisonError::into_inner).port = trust;
+    }
+
+    /// Whether a request whose peer has this address is trusted to send forwarded headers.
+    #[must_use]
+    pub fn trusts(&self, peer: IpAddr) -> bool {
+        let trust = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        trust
+            .proxies
+            .clone()
+            .on_laravel_cloud(trust.laravel_cloud)
+            .trust(peer.to_canonical())
+    }
+
+    /// Whether the application trusts any proxy.
+    #[must_use]
+    pub fn trusts_any(&self) -> bool {
+        let trust = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        match &trust.proxies {
+            TrustProxies::Unset => trust.laravel_cloud,
+            TrustProxies::All => true,
+            TrustProxies::Networks(networks) => !networks.is_empty(),
+        }
+    }
+
+    /// Removes the forwarded headers of a request whose peer isn't trusted, and records what a
+    /// trusted proxy reports. The kernel calls it before any middleware runs.
+    pub fn apply<B>(&self, request: &mut http::Request<B>) {
+        let trust = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        match (&trust.proxies, trust.laravel_cloud) {
+            (TrustProxies::Unset, true) => TrustProxies::All.apply_reading(request, trust.port),
+            (proxies, _) => proxies.apply_reading(request, trust.port),
+        }
+    }
+}
 
 const FORWARDED_HEADERS: [&str; 6] = [
     "forwarded",
@@ -93,16 +216,41 @@ impl TrustProxies {
     }
 
     pub fn apply<B>(&self, request: &mut http::Request<B>) {
+        self.apply_reading(request, false);
+    }
+
+    /// Applies the trusted proxies, reading `X-Forwarded-Port` from a trusted proxy when `port`
+    /// is set.
+    fn apply_reading<B>(&self, request: &mut http::Request<B>, port: bool) {
         let peer = request
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|info| info.0.ip().to_canonical());
 
         if !peer.is_some_and(|peer| self.trust(peer)) {
+            let mut removed = Vec::new();
             for header in FORWARDED_HEADERS {
-                request.headers_mut().remove(HeaderName::from_static(header));
+                let header = HeaderName::from_static(header);
+                if request.headers_mut().remove(&header).is_some() {
+                    removed.push(header);
+                }
+            }
+            if !removed.is_empty() {
+                request.extensions_mut().insert(RemovedForwardedHeaders(removed.into()));
             }
             return;
+        }
+
+        if port {
+            let reported = request
+                .headers()
+                .get("x-forwarded-port")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(',').next())
+                .and_then(|value| value.trim().parse::<u16>().ok());
+            if let Some(reported) = reported {
+                request.extensions_mut().insert(ForwardedPort(reported));
+            }
         }
 
         let forwarded: Vec<IpAddr> = request
@@ -266,6 +414,36 @@ mod tests {
 
         assert!(reported_client(&request).is_none());
         assert!(request.headers().get("x-forwarded-proto").is_none());
+    }
+
+    #[test]
+    fn removed_forwarded_headers_are_remembered_by_name() {
+        let mut untrusted = request("198.51.100.1");
+        TrustProxies::at(["10.0.0.0/8"]).apply(&mut untrusted);
+
+        let removed = untrusted.extensions().get::<RemovedForwardedHeaders>().unwrap();
+        let names: Vec<&str> = removed.0.iter().map(HeaderName::as_str).collect();
+        assert_eq!(names, ["x-forwarded-for", "x-forwarded-proto"]);
+
+        let mut trusted = request("10.0.0.1");
+        TrustProxies::at(["10.0.0.0/8"]).apply(&mut trusted);
+        assert!(trusted.extensions().get::<RemovedForwardedHeaders>().is_none());
+    }
+
+    #[test]
+    fn the_forwarded_port_is_read_only_on_request_and_only_from_trusted_proxies() {
+        let with_port = |peer: &str, port: bool| {
+            let mut request = request(peer);
+            request
+                .headers_mut()
+                .insert("x-forwarded-port", "8443".parse().unwrap());
+            TrustProxies::at(["10.0.0.0/8"]).apply_reading(&mut request, port);
+            request.extensions().get::<ForwardedPort>().map(|port| port.0)
+        };
+
+        assert_eq!(with_port("10.0.0.1", true), Some(8443));
+        assert_eq!(with_port("10.0.0.1", false), None);
+        assert_eq!(with_port("198.51.100.1", true), None);
     }
 
     #[test]

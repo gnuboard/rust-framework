@@ -1099,6 +1099,8 @@ pub struct MiddlewareConfig {
     pub(crate) priority: Vec<(TypeId, &'static str)>,
     #[doc(hidden)]
     pub proxies: TrustProxies,
+    /// Whether a trusted proxy's `X-Forwarded-Port` sets the port of a request's URL.
+    pub(crate) forwarded_port: bool,
 }
 
 impl MiddlewareConfig {
@@ -1149,6 +1151,19 @@ impl MiddlewareConfig {
     {
         self.proxies = TrustProxies::try_at(proxies)?;
         Ok(self)
+    }
+
+    /// Read the port of a request's URL from a trusted proxy's `X-Forwarded-Port` header, as PHP
+    /// Laravel does. Without this call, the port comes from `X-Forwarded-Host` or `Host` alone.
+    ///
+    /// Behind a proxy that listens on port 8443 and sends `X-Forwarded-Proto: https`,
+    /// `X-Forwarded-Host: example.com`, and `X-Forwarded-Port: 8443`, a request's
+    /// [`origin`](super::Request::origin) is then `https://example.com:8443`. The scheme's own
+    /// port, 443 for `https` and 80 for `http`, is left out. Turn it on only when every trusted
+    /// proxy sends the port its clients connect to.
+    pub fn trust_forwarded_port(&mut self) -> &mut Self {
+        self.forwarded_port = true;
+        self
     }
 
     /// Trust requests for only these hosts, instead of the host in `APP_URL` and its subdomains.

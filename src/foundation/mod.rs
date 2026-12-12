@@ -1223,7 +1223,9 @@ fn assemble(
     .map_err(StartupError::Routes)?;
     auth_problems.extend(auth_pages.check_routes(&table));
 
+    let proxies = laravel_http::http::middleware::trusted_proxies_of(&middleware, config.app.laravel_cloud);
     let shared = Arc::new_cyclic(|shared| {
+        parts.insert(proxies.clone());
         parts.insert(commands);
         parts.insert(table);
         parts.insert(Boot::new(Weak::clone(shared), providers, booted));
@@ -1290,7 +1292,7 @@ fn assemble(
     };
     let kernel = Kernel {
         app: Arc::clone(&shared),
-        proxies: middleware.proxies.on_laravel_cloud(shared.config.app.laravel_cloud),
+        proxies,
         health: health_path,
     };
     let router = kernel::wrap(router, kernel, boundary, global_chain);

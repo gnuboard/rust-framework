@@ -564,7 +564,7 @@ impl Request {
     /// The scheme and host the request was made to, with any port, such as
     /// `https://example.com`. Behind a trusted proxy, they come from the proxy's forwarded headers.
     pub fn origin(&self) -> String {
-        origin(self.headers(), self.uri())
+        lazy_origin_in(self.headers(), self.uri(), &self.parts.extensions).into_string()
     }
 
     /// The host the request was made to, without its port, such as `example.com`. Behind a trusted
@@ -689,6 +689,18 @@ impl Request {
         let token = &header[position + 7..];
 
         Some(token.split_once(',').map_or(token, |(token, _)| token))
+    }
+
+    /// The names of the forwarded headers, such as `x-forwarded-for`, that the request arrived
+    /// with and the kernel removed because the request's peer isn't a
+    /// [trusted proxy](crate::http::MiddlewareConfig::trust_proxies). It's empty for a request
+    /// from a trusted proxy and for a request that had none.
+    ///
+    /// A request that lost forwarded headers came through a proxy the application doesn't trust,
+    /// so it's a sign that the trusted proxies aren't set.
+    pub fn removed_forwarded_headers(&self) -> &[header::HeaderName] {
+        self.extension::<crate::http::middleware::RemovedForwardedHeaders>()
+            .map_or(&[], |removed| &removed.0)
     }
 
     /// The client's IP address. Behind a [trusted proxy](crate::http::MiddlewareConfig::trust_proxies),
@@ -1169,6 +1181,37 @@ pub fn origin(headers: &HeaderMap, uri: &Uri) -> String {
     lazy_origin(headers, uri).into_string()
 }
 
+/// The scheme and host a request was made to, as [`lazy_origin`] finds them, with the port a
+/// trusted proxy reported in `X-Forwarded-Port` when the application
+/// [reads it](crate::http::MiddlewareConfig::trust_forwarded_port).
+///
+/// As PHP Laravel does, the reported port replaces the host's own, and the scheme's default port
+/// is left out.
+pub fn lazy_origin_in(headers: &HeaderMap, uri: &Uri, extensions: &http::Extensions) -> LazyOrigin {
+    let origin = lazy_origin(headers, uri);
+    let Some(port) = extensions.get::<crate::http::middleware::ForwardedPort>() else {
+        return origin;
+    };
+
+    let scheme = origin.scheme_str().to_owned();
+    let host = origin.host_str();
+    let name = match host.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((ip, _)) => &host[..ip.len() + 2],
+        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+    };
+    let default_port = match scheme.as_str() {
+        "https" => 443,
+        _ => 80,
+    };
+    let host = if port.0 == default_port {
+        name.to_owned()
+    } else {
+        format!("{name}:{}", port.0)
+    };
+
+    LazyOrigin::from_owned_host(&scheme, host)
+}
+
 /// The scheme and host a request was made to, without allocating `scheme://host` until needed.
 pub fn lazy_origin(headers: &HeaderMap, uri: &Uri) -> LazyOrigin {
     const X_FORWARDED_PROTO: header::HeaderName = header::HeaderName::from_static("x-forwarded-proto");
@@ -1246,6 +1289,33 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case::replaces_the_hosts_port("https", "example.com:9000", 8443, "https://example.com:8443")]
+    #[case::adds_a_port("https", "example.com", 8443, "https://example.com:8443")]
+    #[case::leaves_out_https_default("https", "example.com:8443", 443, "https://example.com")]
+    #[case::leaves_out_http_default("http", "example.com", 80, "http://example.com")]
+    #[case::ipv6("http", "[::1]:8000", 9000, "http://[::1]:9000")]
+    fn a_forwarded_port_sets_the_origins_port(
+        #[case] scheme: &str,
+        #[case] host: &str,
+        #[case] port: u16,
+        #[case] expected: &str,
+    ) {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-proto", scheme.parse().unwrap());
+        headers.insert("x-forwarded-host", host.parse().unwrap());
+        let uri = Uri::from_static("/");
+
+        let mut extensions = http::Extensions::new();
+        assert_eq!(
+            lazy_origin_in(&headers, &uri, &extensions).as_str(),
+            format!("{scheme}://{host}")
+        );
+
+        extensions.insert(crate::http::middleware::ForwardedPort(port));
+        assert_eq!(lazy_origin_in(&headers, &uri, &extensions).as_str(), expected);
+    }
 
     #[rstest]
     #[case::name("example.com", true)]

@@ -1,5 +1,8 @@
 //! The middleware that rejects requests for hosts the application doesn't serve.
 
+use std::fmt;
+use std::sync::Arc;
+
 use crate::config::Config;
 use crate::config::app::Environment;
 use crate::error::Result;
@@ -28,14 +31,27 @@ use crate::http::{Request, Response};
 #[derive(Debug, Clone, Default)]
 pub struct TrustHosts {
     hosts: Hosts,
+    not_found: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 enum Hosts {
     #[default]
     AppUrl,
     Only(Vec<String>),
     Any,
+    Asked(Arc<dyn Fn(&Config) -> Vec<String> + Send + Sync>),
+}
+
+impl fmt::Debug for Hosts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AppUrl => f.write_str("AppUrl"),
+            Self::Only(hosts) => f.debug_tuple("Only").field(hosts).finish(),
+            Self::Any => f.write_str("Any"),
+            Self::Asked(_) => f.write_str("Asked"),
+        }
+    }
 }
 
 impl TrustHosts {
@@ -57,18 +73,64 @@ impl TrustHosts {
         let hosts: Vec<String> = hosts.into_iter().map(Into::into).collect();
 
         if hosts.iter().any(|host| host == "*") {
-            return Self { hosts: Hosts::Any };
+            return Self {
+                hosts: Hosts::Any,
+                not_found: false,
+            };
         }
 
         Self {
             hosts: Hosts::Only(hosts.into_iter().map(|host| host.to_ascii_lowercase()).collect()),
+            not_found: false,
         }
+    }
+
+    /// Trust the hosts that `hosts` returns, asking it on every request, as PHP Laravel's
+    /// `trustHosts(at: fn () => [...])` does. The hosts are read as [`only`](Self::only) reads
+    /// them, so a `*` among them trusts any host. Use it when the hosts come from a setting that
+    /// may change while the application runs.
+    ///
+    /// `hosts` receives the application's configuration. It isn't asked in the `local` and
+    /// `testing` environments, which check nothing.
+    ///
+    /// ```
+    /// use laravel::http::MiddlewareConfig;
+    /// use laravel::http::middleware::TrustHosts;
+    ///
+    /// fn configure(middleware: &mut MiddlewareConfig) {
+    ///     middleware.replace(TrustHosts::asking(|config| {
+    ///         vec![laravel::http::middleware::TrustHosts::host_of(&config.app.url).to_owned()]
+    ///     }));
+    /// }
+    /// ```
+    pub fn asking(hosts: impl Fn(&Config) -> Vec<String> + Send + Sync + 'static) -> Self {
+        Self {
+            hosts: Hosts::Asked(Arc::new(hosts)),
+            not_found: false,
+        }
+    }
+
+    /// Reject an untrusted host with a `404 Not Found` whose message is
+    /// `Bad hostname provided.`, as PHP Laravel does, instead of a `400 Bad Request`.
+    #[must_use]
+    pub fn rejecting_as_not_found(mut self) -> Self {
+        self.not_found = true;
+        self
+    }
+
+    /// The host of a URL, without its scheme or port, to compare with a request's host. For
+    /// example, the host of `https://example.com:8443/path` is `example.com`.
+    #[must_use]
+    pub fn host_of(url: &str) -> &str {
+        host_of(url)
     }
 
     fn trusts(&self, host: &str, app_url: &str) -> bool {
         match &self.hosts {
             Hosts::Any => true,
             Hosts::Only(hosts) => hosts.iter().any(|pattern| matches(pattern, host)),
+            // `check_host` asks for the hosts before it calls `trusts`.
+            Hosts::Asked(_) => false,
             Hosts::AppUrl => {
                 let app_host = host_of(app_url);
                 host.eq_ignore_ascii_case(app_host) || is_subdomain(host, app_host)
@@ -85,10 +147,12 @@ impl TrustHosts {
                 return Ok(());
             }
             match context.request() {
-                Some(state) => self.check_host(host_of(state.origin_host()), &config.app.url),
+                Some(state) => self.check_host(host_of(state.origin_host()), config),
                 None => self.check_host(
-                    host_of(&crate::http::request::origin(&parts.headers, &parts.uri)),
-                    &config.app.url,
+                    host_of(
+                        crate::http::request::lazy_origin_in(&parts.headers, &parts.uri, &parts.extensions).as_str(),
+                    ),
+                    config,
                 ),
             }
         });
@@ -101,8 +165,8 @@ impl TrustHosts {
             return Ok(());
         }
         self.check_host(
-            host_of(&crate::http::request::origin(&parts.headers, &parts.uri)),
-            &config.app.url,
+            host_of(crate::http::request::lazy_origin_in(&parts.headers, &parts.uri, &parts.extensions).as_str()),
+            &config,
         )
     }
 
@@ -113,7 +177,7 @@ impl TrustHosts {
 
         match self.hosts {
             Hosts::Any => true,
-            Hosts::Only(_) => false,
+            Hosts::Only(_) | Hosts::Asked(_) => false,
             // Laravel Cloud routes only the environment's own domains here, but the visitor may
             // still forge X-Forwarded-Host.
             Hosts::AppUrl => {
@@ -122,12 +186,21 @@ impl TrustHosts {
         }
     }
 
-    fn check_host(&self, host: &str, app_url: &str) -> Result<()> {
-        if self.trusts(host, app_url) {
+    fn check_host(&self, host: &str, config: &Config) -> Result<()> {
+        let trusted = match &self.hosts {
+            Hosts::Asked(ask) => Self::only(ask(config)).trusts(host, &config.app.url),
+            _ => self.trusts(host, &config.app.url),
+        };
+        if trusted {
             return Ok(());
         }
         let host = host.to_ascii_lowercase();
-        Err(crate::abort_with(400, "Bad request.").context(format!("the host `{host}` isn't trusted")))
+        let refusal = if self.not_found {
+            crate::abort_with(404, "Bad hostname provided.")
+        } else {
+            crate::abort_with(400, "Bad request.")
+        };
+        Err(refusal.context(format!("the host `{host}` isn't trusted")))
     }
 }
 
