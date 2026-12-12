@@ -10,10 +10,12 @@ pub use jiff::{
 
 mod dates;
 mod exact;
+mod identifiers;
 mod moment;
 mod zone;
 
 pub use self::dates::{Dates, today};
 pub use self::exact::ExactDuration;
+pub use self::identifiers::{time_zone_abbreviation, time_zone_identifiers};
 pub use self::moment::{Moment, MomentInternals};
 pub use self::zone::time_zone;

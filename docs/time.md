@@ -63,6 +63,19 @@ let zone = laravel::time::time_zone(request.header("x-timezone").unwrap_or("UTC"
 let local = laravel::now().with_time_zone(zone);
 ```
 
+To offer people a time zone to choose, `laravel::time::time_zone_identifiers` lists the canonical names, such as `Asia/Kolkata` but not its older name `Asia/Calcutta`, as PHP's `DateTimeZone::listIdentifiers()` does. PHP also reads abbreviations such as `EST` and `CEST` as fixed offsets. To read a stored value or input that PHP accepted, `time_zone_abbreviation` returns the offset PHP gives an abbreviation, which for a shared abbreviation may be a historical one: `KST` is `+08:30`.
+
+```rust
+use laravel::time::tz::TimeZone;
+use laravel::time::{time_zone, time_zone_abbreviation, time_zone_identifiers};
+
+let names = time_zone_identifiers();
+let zone = match time_zone_abbreviation(input) {
+    Some(offset) => TimeZone::fixed(offset),
+    None => time_zone(input)?,
+};
+```
+
 <a name="formatting-dates"></a>
 ## Formatting dates
 
