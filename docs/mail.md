@@ -119,6 +119,8 @@ SES_CONFIGURATION_SET=transactional
 <a name="failing-over"></a>
 ### Failing over
 
+To change the default mailer while your application runs, such as after an administrator chooses a provider, call `laravel::mail::manager().set_default_mailer("ses")?`. Email sent afterwards in that process uses it, and the call fails for a mailer that isn't defined.
+
 When your provider has an outage, a failover mailer sends through a backup. The built-in `failover` mailer tries `resend`, then `ses`, and logs a warning when one fails before moving on to the next. To use it, select it as your default mailer:
 
 ```ini

@@ -1309,6 +1309,24 @@ async fn broadcast_connections_can_change_while_the_application_runs() {
         );
         assert!(manager.set_default_connection("missing").is_err());
         assert_eq!(manager.default_connection(), "audit");
+
+        // A connection that's switched off is kept as it is, and checked once it's used.
+        manager
+            .set_unused_connection("realtime", Reverb::new("app", "", ""))
+            .unwrap();
+        assert!(manager.connection_config("realtime").is_some());
+        let error = manager.set_default_connection("realtime").unwrap_err();
+        assert!(error.to_string().contains("key and secret"), "{error}");
+        assert_eq!(manager.default_connection(), "audit");
+        manager
+            .set_unused_connection("realtime", Reverb::new("app", "key", "secret"))
+            .unwrap();
+        manager.set_default_connection("realtime").unwrap();
+        let error = manager
+            .set_unused_connection("realtime", Reverb::new("app", "", ""))
+            .unwrap_err();
+        assert!(error.to_string().contains("key and secret"), "{error}");
+        manager.set_default_connection("audit").unwrap();
     })
     .await;
 

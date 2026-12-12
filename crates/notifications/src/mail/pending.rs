@@ -205,9 +205,8 @@ impl PendingMail {
     /// least one recipient.
     pub(crate) fn render<M: Mailable>(self, context: &Context, mailable: M) -> Result<Rendered> {
         let manager = MailManager::of(context);
-        let mailer = manager
-            .mailer(self.mailer.as_deref().unwrap_or(&manager.default))?
-            .clone();
+        let default = manager.default_mailer();
+        let mailer = manager.mailer(self.mailer.as_deref().unwrap_or(&default))?.clone();
         let email = render(context, &mailable, self.envelope)?;
         if email.recipient_count() == 0 {
             return Err(crate::error::fail("the email has no recipients"));

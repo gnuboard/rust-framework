@@ -7,6 +7,7 @@
     - [Reading environment variables](#reading-environment-variables)
     - [Accessing configuration values](#accessing-configuration-values)
 - [Your own configuration sections](#your-own-config-sections)
+    - [Replacing a section while the application runs](#replacing-a-section-while-the-application-runs)
 - [Debug mode](#debug-mode)
 - [The base path](#the-base-path)
 - [Configuration in tests](#configuration-in-tests)
@@ -239,6 +240,21 @@ Elsewhere, like in a job or a console command, read it from the configuration wi
 ```rust
 let key = &laravel::config().section::<Stripe>().key;
 ```
+
+<a name="replacing-a-section-while-the-application-runs"></a>
+### Replacing a section while the application runs
+
+The configuration is read once, when your application starts. When one of your own sections holds a setting that someone may save while the application runs, such as a time zone an administrator picks, replace the section with `config::replace_section` and read it with `config::current_section`, which returns the replacement or else the configuration's section:
+
+```rust
+use laravel::config;
+
+config::replace_section(Site { schedule_time_zone: saved });
+
+let site = config::current_section::<Site>();
+```
+
+The replacement applies in that process. `laravel::config()` keeps returning the section your application started with, and replacing a framework section changes nothing Laravel does: to change Laravel's own settings while the application runs, use their managers, such as [`cache::manager()`](cache.md) or [`trusted_proxies()`](middleware.md#trusting-proxies).
 
 <a name="debug-mode"></a>
 ## Debug mode

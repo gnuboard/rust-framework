@@ -46,8 +46,8 @@ pub use laravel_core::config::{__Builtin, __Minutes, __Registration, __Seconds, 
 #[doc(inline)]
 pub use laravel_core::config::{
     Config, DriverSettings, Env, EnvValue, InvalidEnv, Section, UnknownValue, app, broadcasting, cache, cloud, config,
-    cors, features, filesystems, hashing, logging, mail, queue, redis, reverb, section, server, session, slack, sms,
-    social, workflow,
+    cors, current_section, features, filesystems, hashing, logging, mail, queue, redis, replace_section,
+    restore_section, reverb, section, server, session, slack, sms, social, workflow,
 };
 #[cfg(feature = "search")]
 #[doc(inline)]

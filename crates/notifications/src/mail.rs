@@ -219,13 +219,32 @@ fn check_token(value: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// The application's mailers by name, built at startup.
+/// The application's mailers by name, built at startup. Get it from [`manager`].
 ///
 /// A custom driver's factory runs on the first send through its mailer.
 pub struct MailManager {
-    default: String,
+    default: std::sync::RwLock<String>,
     mailers: BTreeMap<String, Mailer>,
     fakes: Arc<fake::Fakes>,
+}
+
+/// The application's [`MailManager`], to read or change the default mailer while the application
+/// runs.
+///
+/// ```no_run
+/// # fn example() -> laravel::Result<()> {
+/// laravel::mail::manager().set_default_mailer("ses")?;
+/// # Ok(()) }
+/// ```
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](crate::Application::scope).
+#[must_use]
+#[track_caller]
+pub fn manager() -> Inject<MailManager> {
+    MailManager::of(&Context::expect("laravel::mail::manager()"))
 }
 
 impl MailManager {
@@ -236,10 +255,38 @@ impl MailManager {
         }
 
         Self {
-            default: config.default.clone(),
+            default: std::sync::RwLock::new(config.default.clone()),
             mailers,
             fakes: Arc::default(),
         }
+    }
+
+    /// The name of the mailer that sends email that names no mailer.
+    #[must_use]
+    pub fn default_mailer(&self) -> String {
+        self.default
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Makes another defined mailer the default, for the email sent afterwards in this process,
+    /// such as after an administrator chooses a provider. Email already queued keeps the mailer
+    /// it was queued with.
+    ///
+    /// # Errors
+    ///
+    /// Fails when no mailer has the name. The default stays as it was then.
+    pub fn set_default_mailer(&self, name: &str) -> Result<()> {
+        self.mailer(name)?;
+        name.clone_into(&mut self.default.write().unwrap_or_else(std::sync::PoisonError::into_inner));
+
+        Ok(())
+    }
+
+    /// The names of the mailers the configuration defines, in order.
+    pub fn mailers(&self) -> impl Iterator<Item = &str> {
+        self.mailers.keys().map(String::as_str)
     }
 
     fn of(context: &Context) -> Inject<Self> {
@@ -312,7 +359,7 @@ fn build(
 impl fmt::Debug for MailManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MailManager")
-            .field("default", &self.default)
+            .field("default", &self.default_mailer())
             .field("mailers", &self.mailers.keys().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }

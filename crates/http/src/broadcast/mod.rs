@@ -369,6 +369,35 @@ impl BroadcastManager {
         })
     }
 
+    /// Replaces a connection's configuration, or adds a connection, without checking it, as the
+    /// configuration takes a connection that the application doesn't use. Use it to keep a
+    /// connection that's switched off, such as Reverb settings whose key is empty until someone
+    /// turns broadcasting on.
+    ///
+    /// The connection is checked when it's used: a broadcast through it, or
+    /// [`set_default_connection`](Self::set_default_connection) with its name, fails while its
+    /// Reverb settings are invalid.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `name` is the default connection and its Reverb settings are invalid. The
+    /// connection keeps its old configuration then.
+    pub fn set_unused_connection(
+        &self,
+        name: &str,
+        config: impl Into<crate::config::broadcasting::ConnectionConfig>,
+    ) -> Result<()> {
+        let config = config.into();
+        self.change(|settings| {
+            settings.connections.insert(name.to_owned(), config);
+            if settings.default == name {
+                connection(settings, name).map(drop)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
     /// Sends queued deliveries to this queue connection and queue, or to the default ones for
     /// `None`, as `BROADCAST_QUEUE_CONNECTION` and `BROADCAST_QUEUE` set them.
     pub fn set_queue(&self, connection: Option<String>, queue: Option<String>) {

@@ -931,6 +931,43 @@ fn startup_rejects_invalid_mailers() {
     }
 }
 
+#[tokio::test]
+async fn the_default_mailer_changes_while_the_application_runs() {
+    let configure = || {
+        Application::configure()
+            .replace_env(Env::default())
+            .with_config(|config, _| {
+                config.mail.add_mailer("backup", MailerConfig::failover(["log"]));
+            })
+            .create()
+    };
+    let app = configure();
+
+    app.scope(async || {
+        let manager = mail::manager();
+        assert_eq!(manager.default_mailer(), "log");
+        assert!(manager.mailers().any(|name| name == "backup"));
+
+        manager.set_default_mailer("backup").unwrap();
+        assert_eq!(manager.default_mailer(), "backup");
+        mail::to("taylor@laravel.com")
+            .send(Message::new().text("Hi"))
+            .await
+            .expect("the new default mailer sends");
+
+        let error = manager.set_default_mailer("missing").unwrap_err();
+        assert!(error.to_string().contains("mailer `missing` isn't defined"), "{error}");
+        assert_eq!(manager.default_mailer(), "backup");
+    })
+    .await;
+
+    app.scope(async || assert_eq!(mail::manager().default_mailer(), "backup"))
+        .await;
+    configure()
+        .scope(async || assert_eq!(mail::manager().default_mailer(), "log"))
+        .await;
+}
+
 #[cfg(not(feature = "ses"))]
 #[tokio::test]
 async fn failover_skips_ses_mailers_without_the_ses_feature() {

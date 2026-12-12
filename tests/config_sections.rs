@@ -277,3 +277,58 @@ async fn framework_sections_are_read_and_set_like_the_application_s_own() {
     );
     app.get("/name").await.assert_ok().assert_see("Shop Admin");
 }
+
+#[tokio::test]
+async fn an_applications_section_can_be_replaced_while_it_runs() {
+    use laravel::config::{current_section, replace_section, restore_section};
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Site {
+        schedule_time_zone: String,
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    struct Unset;
+
+    let configure = || {
+        laravel::Application::configure()
+            .replace_env(laravel::config::Env::default())
+            .with_config(|config, _| {
+                config.set(Site {
+                    schedule_time_zone: "UTC".into(),
+                });
+            })
+            .create()
+    };
+    let app = configure();
+
+    app.scope(async || {
+        assert_eq!(current_section::<Site>().unwrap().schedule_time_zone, "UTC");
+        assert!(current_section::<Unset>().is_none());
+
+        replace_section(Site {
+            schedule_time_zone: "Asia/Seoul".into(),
+        });
+        replace_section(Unset);
+        assert_eq!(current_section::<Site>().unwrap().schedule_time_zone, "Asia/Seoul");
+        assert!(current_section::<Unset>().is_some());
+        assert_eq!(
+            laravel::config().section::<Site>().schedule_time_zone,
+            "UTC",
+            "the configuration keeps the section the application started with"
+        );
+    })
+    .await;
+
+    // Later work in the same application sees the replacement, and another application doesn't.
+    app.scope(async || assert_eq!(current_section::<Site>().unwrap().schedule_time_zone, "Asia/Seoul"))
+        .await;
+    configure()
+        .scope(async || assert_eq!(current_section::<Site>().unwrap().schedule_time_zone, "UTC"))
+        .await;
+
+    app.scope(async || {
+        restore_section::<Site>();
+        assert_eq!(current_section::<Site>().unwrap().schedule_time_zone, "UTC");
+    })
+    .await;
+}

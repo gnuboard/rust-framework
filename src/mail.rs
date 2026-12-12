@@ -48,7 +48,7 @@
 pub(crate) use laravel_notifications::mail::*;
 #[doc(inline)]
 pub use laravel_notifications::mail::{
-    Address, Attachment, Body, Drivers, Email, MailFake, Mailable, MailerDefinition, Message, PendingMail,
+    Address, Attachment, Body, Drivers, Email, MailFake, MailManager, Mailable, MailerDefinition, Message, PendingMail,
     PendingQueue, PendingSend, QueuedEmail, Recipients, SentEmail, SentMessage, Transport, TransportOption, fake,
-    mailer, queue, render, resend, send, send_background, to,
+    mailer, manager, queue, render, resend, send, send_background, to,
 };

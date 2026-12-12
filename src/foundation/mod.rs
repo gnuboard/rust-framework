@@ -1226,6 +1226,7 @@ fn assemble(
     let proxies = laravel_http::http::middleware::trusted_proxies_of(&middleware, config.app.laravel_cloud);
     let shared = Arc::new_cyclic(|shared| {
         parts.insert(proxies.clone());
+        parts.insert(laravel_core::config::ReplacedSections::default());
         parts.insert(commands);
         parts.insert(table);
         parts.insert(Boot::new(Weak::clone(shared), providers, booted));

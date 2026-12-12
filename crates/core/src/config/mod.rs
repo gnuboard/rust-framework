@@ -27,6 +27,7 @@ pub mod mail;
 pub mod opentelemetry;
 pub mod queue;
 pub mod redis;
+mod replaced;
 pub mod reverb;
 mod section;
 pub mod server;
@@ -40,6 +41,7 @@ pub mod workflow;
 pub use self::driver_settings::{DriverSettings, driver_settings};
 use self::env::Problems;
 pub use self::env::{Env, EnvInternals, EnvValue, InvalidEnv};
+pub use self::replaced::{ReplacedSections, current_section, replace_section, restore_section};
 use self::section::Sections;
 #[doc(hidden)]
 pub use self::section::{__Builtin, __Minutes, __Registration, __Seconds, __configure, __split};
