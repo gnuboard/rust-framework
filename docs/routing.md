@@ -761,6 +761,22 @@ fn cors() -> Cors {
 | `max_age` | How long browsers may cache a preflight's answer | none |
 | `credentials` | Whether requests may carry cookies | `false` |
 
+An application ported from PHP Laravel may have clients or tests that expect PHP Laravel's exact answers. To answer with the same status and headers as PHP Laravel's `HandleCors` middleware, replace the middleware with `HandleCors::like_php_laravel()` in your [middleware configuration](middleware.md):
+
+```rust
+use laravel::http::middleware::HandleCors;
+
+middleware.replace(HandleCors::like_php_laravel());
+```
+
+| | `HandleCors::default()` | `HandleCors::like_php_laravel()` |
+| --- | --- | --- |
+| A preflight's status | `200` | `204` |
+| `Access-Control-Allow-Headers` when any header is allowed and the preflight asks for none | absent | present and empty |
+| `Vary` by `Access-Control-Request-Method` and `Access-Control-Request-Headers` | every response, when any method or header is allowed | only responses to `OPTIONS` requests |
+| Exactly one allowed origin | named when the request's origin matches | named on every response |
+| `Access-Control-Allow-Credentials` and `Access-Control-Expose-Headers` | every response | only beside `Access-Control-Allow-Origin` |
+
 <a name="the-health-route"></a>
 ## The health route
 

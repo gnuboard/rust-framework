@@ -23,9 +23,13 @@ use crate::http::{Request, Response};
 /// When the config allows any method or header, the response allows the methods and headers that
 /// the preflight asks for. With `credentials`, an allowed origin of "any" becomes the request's own
 /// origin, because browsers refuse `*` with credentials.
+///
+/// [`HandleCors::like_php_laravel`] answers with the same status and headers as PHP Laravel's
+/// `HandleCors` middleware.
 #[derive(Debug, Default)]
 pub struct HandleCors {
     prepared: OnceLock<PreparedCors>,
+    php: bool,
 }
 
 #[derive(Debug)]
@@ -33,6 +37,8 @@ struct PreparedCors {
     origin: OriginPolicy,
     allow_credentials: Option<HeaderValue>,
     expose_headers: Option<HeaderValue>,
+    /// The exposed headers as PHP Laravel lists them, which keeps a `*` beside credentials.
+    php_expose_headers: Option<HeaderValue>,
     vary: Option<HeaderValue>,
     preflight: CorsLayer,
 }
@@ -86,6 +92,18 @@ impl OriginPolicy {
         }
     }
 
+    /// The allowed origin as `fruitcake/php-cors` chooses it, and whether the response varies by
+    /// `Origin`. A single allowed origin is the answer to every request.
+    fn php_allow_origin(&self, origin: Option<&HeaderValue>) -> (Option<HeaderValue>, bool) {
+        match self {
+            Self::Any => (Some(HeaderValue::from_static("*")), false),
+            Self::List { exact, patterns } if patterns.is_empty() && exact.len() == 1 => {
+                (Some(exact[0].clone()), false)
+            }
+            Self::Mirror | Self::List { .. } => (self.allow_origin(origin), true),
+        }
+    }
+
     fn to_layer(&self) -> AllowOrigin {
         match self {
             Self::Any => AllowOrigin::any(),
@@ -122,11 +140,16 @@ impl PreparedCors {
         let expose_headers =
             (!exposed.is_empty()).then(|| HeaderValue::from_str(&exposed.join(", ")).expect("header names are ASCII"));
 
+        let all_exposed: Vec<&str> = config.exposed_headers.iter().map(http::HeaderName::as_str).collect();
+        let php_expose_headers = (!all_exposed.is_empty())
+            .then(|| HeaderValue::from_str(&all_exposed.join(", ")).expect("header names are ASCII"));
+
         Self {
             preflight: layer(config, &origin),
             origin,
             allow_credentials,
             expose_headers,
+            php_expose_headers,
             vary,
         }
     }
@@ -147,13 +170,176 @@ impl PreparedCors {
     }
 }
 
+impl PreparedCors {
+    /// The headers PHP Laravel adds to a response that isn't a preflight's.
+    fn apply_php_response_headers(&self, actual: CorsActual, headers: &mut HeaderMap) {
+        if actual.options {
+            php_vary(headers, "Access-Control-Request-Method");
+        }
+        let allowed = actual.allow_origin.is_some();
+        if let Some(origin) = actual.allow_origin {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        }
+        if actual.vary_origin {
+            php_vary(headers, "Origin");
+        }
+        if !allowed {
+            return;
+        }
+        if let Some(credentials) = &self.allow_credentials {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, credentials.clone());
+        }
+        if let Some(expose) = &self.php_expose_headers {
+            headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, expose.clone());
+        }
+    }
+
+    /// The response PHP Laravel gives a preflight.
+    fn php_preflight(&self, config: &Cors, parts: &http::request::Parts) -> axum::response::Response {
+        let mut response = axum::response::Response::new(axum::body::Body::empty());
+        *response.status_mut() = http::StatusCode::NO_CONTENT;
+        let headers = response.headers_mut();
+
+        let (allow_origin, vary_origin) = self.origin.php_allow_origin(parts.headers.get(header::ORIGIN));
+        let allowed = allow_origin.is_some();
+        if let Some(origin) = allow_origin {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        }
+        if vary_origin {
+            php_vary(headers, "Origin");
+        }
+
+        if allowed {
+            if let Some(credentials) = &self.allow_credentials {
+                headers.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, credentials.clone());
+            }
+
+            let methods = match listed(&config.methods) {
+                Some(methods) => {
+                    let methods: Vec<String> = methods
+                        .iter()
+                        .map(|method| method.as_str().to_ascii_uppercase())
+                        .collect();
+                    HeaderValue::from_str(&methods.join(", ")).ok()
+                }
+                None => {
+                    php_vary(headers, "Access-Control-Request-Method");
+                    parts
+                        .headers
+                        .get(header::ACCESS_CONTROL_REQUEST_METHOD)
+                        .and_then(|method| HeaderValue::from_bytes(&method.as_bytes().to_ascii_uppercase()).ok())
+                }
+            };
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                methods.unwrap_or_else(|| HeaderValue::from_static("")),
+            );
+
+            let allow_headers = match listed(&config.headers) {
+                Some(names) => {
+                    let names: Vec<&str> = names.iter().map(http::HeaderName::as_str).collect();
+                    HeaderValue::from_str(&names.join(", ")).ok()
+                }
+                None => {
+                    php_vary(headers, "Access-Control-Request-Headers");
+                    parts.headers.get(header::ACCESS_CONTROL_REQUEST_HEADERS).cloned()
+                }
+            };
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                allow_headers.unwrap_or_else(|| HeaderValue::from_static("")),
+            );
+
+            if let Some(max_age) = config.max_age {
+                headers.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from(max_age.as_secs()));
+            }
+        }
+
+        php_vary(headers, "Access-Control-Request-Method");
+        response
+    }
+}
+
+/// Adds a name to `Vary` as `fruitcake/php-cors` does: a response without the header gets it, a
+/// response with one `Vary` header has the name added to its list, and a response with several
+/// gets one more. A name the response already varies by isn't added again.
+fn php_vary(headers: &mut HeaderMap, name: &'static str) {
+    let mut lines = headers.get_all(header::VARY).iter();
+    let Some(first) = lines.next() else {
+        headers.insert(header::VARY, HeaderValue::from_static(name));
+        return;
+    };
+    let several = lines.next().is_some();
+
+    let named = headers
+        .get_all(header::VARY)
+        .iter()
+        .filter_map(|line| line.to_str().ok())
+        .flat_map(|line| line.split([',', ' ', '\t']))
+        .any(|existing| existing == name);
+    if named {
+        return;
+    }
+
+    if several {
+        headers.append(header::VARY, HeaderValue::from_static(name));
+        return;
+    }
+    let mut list = first.as_bytes().to_vec();
+    list.extend_from_slice(b", ");
+    list.extend_from_slice(name.as_bytes());
+    if let Ok(list) = HeaderValue::from_bytes(&list) {
+        headers.insert(header::VARY, list);
+    }
+}
+
 pub(crate) enum CorsSync {
     Skip,
-    Apply(Option<HeaderValue>),
+    Apply(CorsActual),
     Preflight,
 }
 
+/// What a request that isn't a preflight decided about its response's headers.
+pub(crate) struct CorsActual {
+    allow_origin: Option<HeaderValue>,
+    /// In PHP Laravel's form, whether the response varies by `Origin`.
+    vary_origin: bool,
+    /// Whether the request's method is `OPTIONS`.
+    options: bool,
+}
+
 impl HandleCors {
+    /// Answers with the status and headers of PHP Laravel's `HandleCors` middleware, which is
+    /// the `fruitcake/php-cors` package, so an application ported from PHP Laravel keeps its
+    /// responses:
+    ///
+    /// - A preflight's response is a `204 No Content`. When the config allows any header, the
+    ///   response has an `Access-Control-Allow-Headers` header even when the preflight asks for
+    ///   none, with an empty value.
+    /// - `Vary` names `Access-Control-Request-Method` and `Access-Control-Request-Headers` only
+    ///   on the response to an `OPTIONS` request, and `Origin` only when the allowed origin
+    ///   depends on the request's.
+    /// - When the config allows exactly one origin, every response names that origin, whichever
+    ///   origin the request has.
+    /// - The other CORS headers appear only on a response that has an
+    ///   `Access-Control-Allow-Origin` header.
+    ///
+    /// ```
+    /// use laravel::http::MiddlewareConfig;
+    /// use laravel::http::middleware::HandleCors;
+    ///
+    /// fn configure(middleware: &mut MiddlewareConfig) {
+    ///     middleware.replace(HandleCors::like_php_laravel());
+    /// }
+    /// ```
+    #[must_use]
+    pub fn like_php_laravel() -> Self {
+        Self {
+            prepared: OnceLock::new(),
+            php: true,
+        }
+    }
+
     fn prepared(&self, config: &Cors) -> &PreparedCors {
         self.prepared.get_or_init(|| PreparedCors::new(config))
     }
@@ -178,8 +364,7 @@ impl HandleCors {
             if is_preflight(parts) {
                 return CorsSync::Preflight;
             }
-            let prepared = self.prepared(config);
-            CorsSync::Apply(prepared.origin.allow_origin(parts.headers.get(header::ORIGIN)))
+            CorsSync::Apply(self.actual(self.prepared(config), parts))
         };
 
         if let Some(sync) = crate::context::Context::with_current(|ctx| check(&ctx.config().cors)) {
@@ -189,9 +374,28 @@ impl HandleCors {
         check(&shared.cors)
     }
 
-    pub(crate) fn apply_after(&self, allow_origin: Option<HeaderValue>, headers: &mut HeaderMap) {
-        if let Some(prepared) = self.prepared.get() {
-            prepared.apply_response_headers(allow_origin, headers);
+    fn actual(&self, prepared: &PreparedCors, parts: &http::request::Parts) -> CorsActual {
+        let origin = parts.headers.get(header::ORIGIN);
+        let (allow_origin, vary_origin) = if self.php {
+            prepared.origin.php_allow_origin(origin)
+        } else {
+            (prepared.origin.allow_origin(origin), false)
+        };
+        CorsActual {
+            allow_origin,
+            vary_origin,
+            options: parts.method == Method::OPTIONS,
+        }
+    }
+
+    pub(crate) fn apply_after(&self, actual: CorsActual, headers: &mut HeaderMap) {
+        let Some(prepared) = self.prepared.get() else {
+            return;
+        };
+        if self.php {
+            prepared.apply_php_response_headers(actual, headers);
+        } else {
+            prepared.apply_response_headers(actual.allow_origin, headers);
         }
     }
 }
@@ -206,10 +410,14 @@ impl Middleware for HandleCors {
 
         let prepared = self.prepared(config);
         if !is_preflight(request.parts()) {
-            let allow_origin = prepared.origin.allow_origin(request.headers().get(header::ORIGIN));
+            let actual = self.actual(prepared, request.parts());
             let mut response = next.run(request).await;
-            prepared.apply_response_headers(allow_origin, response.headers_mut());
+            self.apply_after(actual, response.headers_mut());
             return Ok(response);
+        }
+
+        if self.php {
+            return Ok(Response::from_http(prepared.php_preflight(config, request.parts())));
         }
 
         let request = request.into_http();

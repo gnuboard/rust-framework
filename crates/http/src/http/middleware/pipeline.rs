@@ -172,7 +172,7 @@ enum AfterHook {
     SecurityHeaders,
     Cors {
         cors: Arc<HandleCors>,
-        allow_origin: Option<http::HeaderValue>,
+        actual: super::cors::CorsActual,
     },
 }
 
@@ -180,7 +180,7 @@ impl AfterHook {
     fn apply(self, headers: &mut http::HeaderMap) {
         match self {
             Self::SecurityHeaders => SecurityHeaders::apply(headers),
-            Self::Cors { cors, allow_origin } => cors.apply_after(allow_origin, headers),
+            Self::Cors { cors, actual } => cors.apply_after(actual, headers),
         }
     }
 }
@@ -288,11 +288,11 @@ impl Chained for BuiltinSync {
                 let request = axum::extract::Request::from_parts(parts, body);
                 match sync {
                     CorsSync::Skip => SyncStep::Continue { request, after: None },
-                    CorsSync::Apply(allow_origin) => SyncStep::Continue {
+                    CorsSync::Apply(actual) => SyncStep::Continue {
                         request,
                         after: Some(AfterHook::Cors {
                             cors: Arc::clone(cors),
-                            allow_origin,
+                            actual,
                         }),
                     },
                     CorsSync::Preflight => SyncStep::Async(request),
