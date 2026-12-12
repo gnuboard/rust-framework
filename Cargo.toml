@@ -197,6 +197,7 @@ laravel_workflow = { workspace = true, features = ["testing"] }
 async-stream.workspace = true
 async-trait.workspace = true
 axum = { workspace = true, features = ["multipart"] }
+flate2.workspace = true
 hex.workspace = true
 hmac.workspace = true
 md-5.workspace = true
@@ -279,6 +280,7 @@ deunicode = "1"
 dotenvy = "0.15"
 email_address = { version = "0.2.9", default-features = false }
 fake = "5.1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 hex = "0.4"

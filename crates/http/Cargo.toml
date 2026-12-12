@@ -57,6 +57,7 @@ infer.workspace = true
 inertia-laravel-rust = { workspace = true, optional = true, features = ["axum", "ssr"] }
 inventory.workspace = true
 ipnet.workspace = true
+flate2.workspace = true
 jiff.workspace = true
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.
 matchit.workspace = true

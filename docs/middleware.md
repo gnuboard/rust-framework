@@ -16,6 +16,7 @@
     - [Customizing the defaults](#customizing-the-defaults)
     - [Trusting proxies](#trusting-proxies)
     - [Trusting hosts](#trusting-hosts)
+    - [Compressing responses](#compressing-responses)
     - [Security headers](#security-headers)
 - [Limits](#limits)
     - [Body size](#body-size)
@@ -375,6 +376,21 @@ middleware.replace(
     TrustHosts::asking(|config| vec![TrustHosts::host_of(&config.app.url).to_owned()]).rejecting_as_not_found(),
 );
 ```
+
+<a name="compressing-responses"></a>
+### Compressing responses
+
+Most applications run behind a web server, load balancer, or CDN that compresses responses. When yours doesn't, add `CompressResponses` to the global middleware. It compresses JSON, HTML, text, CSS, JavaScript, XML, and SVG responses of at least a kilobyte with gzip, for clients whose `Accept-Encoding` accepts it:
+
+```rust
+use laravel::http::middleware::CompressResponses;
+
+.with_middleware(|middleware, _| {
+    middleware.append(CompressResponses::new());
+})
+```
+
+`min_size`, `max_file_size`, `level`, and `types` change what it compresses and how. It leaves alone a response that's already encoded, a partial or `304` response, a streamed response of unknown length such as server-sent events, and a file larger than 8 MB, since it reads the whole body to compress it. To keep one response uncompressed, such as a file a user uploaded, return `CompressResponses::skip(response)`. Every response of a compressible type has `Vary: Accept-Encoding`, so shared caches keep the compressed and plain responses apart.
 
 <a name="security-headers"></a>
 ### Security headers

@@ -6,6 +6,7 @@ mod authentication;
 mod authorization;
 mod broadcast;
 mod broadcast_channels;
+mod compress_responses;
 mod cookies;
 mod cors_php_laravel;
 mod files;

@@ -2,6 +2,7 @@
 //! `laravel::http::middleware` and adds the session and routing middleware to it.
 
 pub(crate) mod cache;
+mod compress;
 mod cors;
 pub(crate) mod hosts;
 mod input;
@@ -13,6 +14,7 @@ mod spoofing;
 mod throttle;
 
 pub use self::cache::{CacheHeaders, NormalizeCacheControl};
+pub use self::compress::CompressResponses;
 pub use self::cors::HandleCors;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};

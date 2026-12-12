@@ -16,9 +16,9 @@ mod prevent_stale_database_reads;
 pub use self::prevent_stale_database_reads::PreventStaleDatabaseReads;
 #[doc(inline)]
 pub use laravel_http::http::middleware::{
-    CacheHeaders, ConvertEmptyStringsToNull, HandleCors, InvalidProxy, LimitBody, LimitUploads, NormalizeCacheControl,
-    SecurityHeaders, SpoofMethods, Throttle, TimedOut, Timeout, TrimStrings, TrustHosts, TrustedProxies,
-    trusted_proxies,
+    CacheHeaders, CompressResponses, ConvertEmptyStringsToNull, HandleCors, InvalidProxy, LimitBody, LimitUploads,
+    NormalizeCacheControl, SecurityHeaders, SpoofMethods, Throttle, TimedOut, Timeout, TrimStrings, TrustHosts,
+    TrustedProxies, trusted_proxies,
 };
 #[doc(inline)]
 pub use laravel_http::routing::{ValidateSignature, ValidateSignatureIgnoring};
