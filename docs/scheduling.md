@@ -269,6 +269,8 @@ expression.is_due(laravel::now().timestamp(), &chicago); // true at 8:00 on week
 expression.next_due(laravel::now().timestamp(), &chicago); // the next such minute
 ```
 
+`CronExpression::parse` also reads the aliases PHP Laravel's cron expressions take: `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@midnight`, and `@hourly`.
+
 <a name="preventing-overlap"></a>
 ## Preventing overlap
 

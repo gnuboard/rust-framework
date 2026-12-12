@@ -72,6 +72,24 @@ pub struct CronExpression {
 impl CronExpression {
     /// Reads an expression of five fields: minute, hour, day of month, month, and day of week.
     ///
+    /// It also reads the aliases that PHP Laravel's cron expressions take, in any letter case,
+    /// as the expressions they stand for:
+    ///
+    /// | Alias | Expression |
+    /// | --- | --- |
+    /// | `@yearly`, `@annually` | `0 0 1 1 *` |
+    /// | `@monthly` | `0 0 1 * *` |
+    /// | `@weekly` | `0 0 * * 0` |
+    /// | `@daily`, `@midnight` | `0 0 * * *` |
+    /// | `@hourly` | `0 * * * *` |
+    ///
+    /// ```
+    /// use laravel::schedule::CronExpression;
+    ///
+    /// assert_eq!(CronExpression::parse("@daily")?.as_str(), "0 0 * * *");
+    /// # Ok::<(), laravel::schedule::InvalidCronExpression>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// Fails when the expression doesn't have five fields, or a field isn't valid.
@@ -80,7 +98,8 @@ impl CronExpression {
             expression: expression.to_owned(),
             reason,
         };
-        let fields: Vec<String> = expression.split_whitespace().map(str::to_owned).collect();
+        let aliased = alias(expression.trim()).unwrap_or(expression);
+        let fields: Vec<String> = aliased.split_whitespace().map(str::to_owned).collect();
         let fields: [String; 5] = fields
             .try_into()
             .map_err(|fields: Vec<String>| invalid(format!("it has {} fields, not 5", fields.len())))?;
@@ -111,6 +130,25 @@ impl CronExpression {
 
         next.to_zoned_datetime(zone.clone()).ok()
     }
+}
+
+/// The expression an alias such as `@daily` stands for, as `dragonmantank/cron-expression` maps
+/// them for PHP Laravel.
+fn alias(expression: &str) -> Option<&'static str> {
+    const ALIASES: [(&str, &str); 7] = [
+        ("@yearly", "0 0 1 1 *"),
+        ("@annually", "0 0 1 1 *"),
+        ("@monthly", "0 0 1 * *"),
+        ("@weekly", "0 0 * * 0"),
+        ("@daily", "0 0 * * *"),
+        ("@midnight", "0 0 * * *"),
+        ("@hourly", "0 * * * *"),
+    ];
+
+    ALIASES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(expression))
+        .map(|(_, expression)| *expression)
 }
 
 impl std::fmt::Debug for CronExpression {
@@ -144,6 +182,40 @@ fn on_clock(at: Timestamp, zone: &TimeZone) -> Timestamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aliases_read_as_the_expressions_they_stand_for() {
+        for (alias, expression) in [
+            ("@yearly", "0 0 1 1 *"),
+            ("@annually", "0 0 1 1 *"),
+            ("@monthly", "0 0 1 * *"),
+            ("@weekly", "0 0 * * 0"),
+            ("@daily", "0 0 * * *"),
+            ("@midnight", "0 0 * * *"),
+            ("@hourly", "0 * * * *"),
+            (" @Daily ", "0 0 * * *"),
+        ] {
+            assert_eq!(CronExpression::parse(alias).unwrap().as_str(), expression, "{alias}");
+        }
+
+        let sunday_midnight: Timestamp = "2026-12-13T00:00:00Z".parse().unwrap();
+        assert!(
+            CronExpression::parse("@weekly")
+                .unwrap()
+                .is_due(sunday_midnight, &TimeZone::UTC)
+        );
+        assert!(
+            !CronExpression::parse("@monthly")
+                .unwrap()
+                .is_due(sunday_midnight, &TimeZone::UTC)
+        );
+
+        let error = CronExpression::parse("@fortnightly").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "`@fortnightly` isn't a cron expression: it has 1 fields, not 5"
+        );
+    }
 
     #[test]
     fn expressions_match_the_clock_of_a_time_zone() {
