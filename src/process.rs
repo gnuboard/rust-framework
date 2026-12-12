@@ -48,10 +48,12 @@
 //! [`Process::on_output`] and [`RunningProcess::chunks`] right away. A chunk can end mid-word, so
 //! [`RunningProcess::wait_until`] can miss text split across two chunks. A started fake has already
 //! finished when `start` returns.
+//!
+//! [`memory_usage`] and [`peak_memory_usage`] report how much memory this process itself holds.
 
 pub(crate) use laravel_schedule::process::*;
 #[doc(inline)]
 pub use laravel_schedule::process::{
     Chunks, FakeHandler, FakeResult, FakeSequence, Invocation, Output, OutputKind, Process, ProcessFailed, ProcessFake,
-    ProcessResult, ProcessTimedOut, RunningProcess, fake, result, run, sequence,
+    ProcessResult, ProcessTimedOut, RunningProcess, fake, memory_usage, peak_memory_usage, result, run, sequence,
 };

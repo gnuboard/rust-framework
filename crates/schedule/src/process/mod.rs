@@ -2,12 +2,14 @@
 
 mod driver;
 mod fake;
+mod memory;
 mod result;
 mod running;
 
 #[doc(hidden)]
 pub use fake::Fakes;
 pub use fake::{FakeHandler, FakeResult, FakeSequence, ProcessFake, fake, result, sequence};
+pub use memory::{memory_usage, peak_memory_usage};
 pub use result::{ProcessFailed, ProcessResult, ProcessTimedOut};
 pub use running::{Chunks, RunningProcess};
 

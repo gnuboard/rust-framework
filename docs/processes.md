@@ -15,6 +15,7 @@
     - [Waiting for output](#waiting-for-output)
     - [Signals and stopping](#signals-and-stopping)
 - [Concurrent processes](#concurrent-processes)
+- [This process's memory](#this-process)
 - [Testing](#testing)
     - [Faking results](#faking-results)
     - [Faking failures](#faking-failures)
@@ -349,6 +350,23 @@ let (users, posts) = task::try_join!(
 )?;
 
 println!("{}", users.output());
+```
+
+<a name="this-process"></a>
+## This process's memory
+
+To record how much memory a long task took, as PHP's `memory_get_usage()` measures a script, read the memory your own process holds before and after it. `process::memory_usage` returns the process's resident memory in bytes on Linux, and `None` elsewhere. `process::peak_memory_usage` returns the most it has held, on any Unix system:
+
+```rust
+use laravel::process;
+
+let before = process::memory_usage();
+
+reports::build().await?;
+
+let grown = process::memory_usage()
+    .zip(before)
+    .map(|(after, before)| after.saturating_sub(before));
 ```
 
 <a name="testing"></a>
