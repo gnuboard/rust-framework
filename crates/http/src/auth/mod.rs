@@ -1,6 +1,7 @@
 //! `laravel::auth`, which the `laravel-rust` package documents.
 
 pub mod current;
+pub mod events;
 mod guard;
 mod middleware;
 #[doc(hidden)]
@@ -14,15 +15,17 @@ use std::any::{Any, type_name};
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use jiff::ZonedDateTimeArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use self::guard::ErasedRequestUser;
 pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
 #[doc(hidden)]
 pub use self::guard::{AuthCache, RequestUser};
+use self::guard::{ErasedGuestUser, ErasedRequestUser};
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;
 pub use self::middleware::{
@@ -36,9 +39,9 @@ pub use self::pages::{__Page, __PageKind};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
-pub use self::verification::MustVerifyEmail;
 #[doc(hidden)]
 pub use self::verification::verify_of;
+pub use self::verification::{MustVerifyEmail, has_verified_email};
 use crate::container::{Container, Services};
 use crate::context::Internals;
 use crate::crypt::{Encrypter, hmac};
@@ -511,7 +514,7 @@ pub trait UserProvider: Send + Sync + 'static {
 /// impl RequestGuard for ApiKeys {
 ///     type User = User;
 ///
-///     async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+///     async fn user(&self, request: &mut Request) -> laravel::Result<Option<User>> {
 ///         let Some(key) = request.bearer_token() else {
 ///             return Ok(None);
 ///         };
@@ -526,10 +529,14 @@ pub trait RequestGuard: Send + Sync + 'static {
 
     /// The user the request authenticates as, or `None` when it doesn't authenticate anyone.
     ///
+    /// Add verified credentials such as token scopes to [`Request::extensions_mut`] only when
+    /// returning `Some`. A fallback guard may authenticate a different user after `None`.
+    ///
     /// # Errors
     ///
-    /// Fails when the user can't be looked up, such as when the database is down.
-    fn user(&self, request: &Request) -> impl Future<Output = Result<Option<Self::User>>> + Send;
+    /// Return an error to reject the request or report a failed lookup. An error stops
+    /// authentication without trying fallback guards, even on routes that allow guests.
+    fn user(&self, request: &mut Request) -> impl Future<Output = Result<Option<Self::User>>> + Send;
 }
 
 /// The application's session guard and its pages, which
@@ -542,6 +549,7 @@ pub struct AuthConfig {
     guard: Option<Arc<dyn ErasedGuard>>,
     marks: pages::Marks,
     shares_user: bool,
+    remember_for: Option<Duration>,
 }
 
 /// Resolves a guard's provider from the container.
@@ -570,6 +578,33 @@ impl AuthConfig {
             id_column: P::__id_column(),
             verified: verification::verified_of::<P::User>(),
         }));
+        self
+    }
+
+    /// Sets how long the session guard's remember cookie lasts, such as `30.days()`. The default is
+    /// 400 days, the longest that browsers allow. Once the lifetime passes, the cookie expires and
+    /// the guard no longer accepts it, so a remembered user whose session has ended has to log in
+    /// again.
+    ///
+    /// ```no_run
+    /// use laravel::time::ToSpan;
+    ///
+    /// laravel::Application::configure().with_auth(|auth, _| {
+    ///     auth.remember_for(30.days());
+    /// });
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when `lifetime` is shorter than one second.
+    #[track_caller]
+    pub fn remember_for(&mut self, lifetime: impl Into<ZonedDateTimeArithmetic>) -> &mut Self {
+        let lifetime = crate::clock::exact_duration(lifetime);
+        assert!(
+            lifetime.as_secs() > 0,
+            "the remember cookie's lifetime must be at least a second"
+        );
+        self.remember_for = Some(lifetime);
         self
     }
 
@@ -641,6 +676,7 @@ impl AuthConfigInternals for AuthConfig {
             guard: self.guard,
             pages: self.marks.pages,
             shares_user: self.shares_user,
+            remember_for: self.remember_for.unwrap_or(guard::DEFAULT_REMEMBER_LIFETIME),
         };
 
         Ok((registry, problems))
@@ -652,6 +688,7 @@ impl fmt::Debug for AuthConfig {
         f.debug_struct("AuthConfig")
             .field("session", &self.guard.as_ref().map(|guard| guard.user_type()))
             .field("pages", &self.marks.pages)
+            .field("remember_for", &self.remember_for)
             .finish()
     }
 }
@@ -662,6 +699,7 @@ pub struct Registry {
     pub pages: Pages,
     /// Whether guards set the context's current user.
     shares_user: bool,
+    remember_for: Duration,
 }
 
 impl fmt::Debug for Registry {
@@ -694,6 +732,11 @@ impl Registry {
             .as_ref()
             .ok_or_else(|| crate::error::fail("there's no session guard: register one with `with_auth`"))
     }
+
+    fn session_guard(&self, request: &Request) -> Option<&Arc<dyn ErasedGuard>> {
+        request.extension::<crate::session::Session>()?;
+        self.guard.as_ref()
+    }
 }
 
 /// The request's user is the one a request guard authenticated, or else the session guard's.
@@ -705,10 +748,7 @@ impl Identify for Registry {
             if let Some(user) = request.extension::<ErasedRequestUser>() {
                 return Ok(Some(format!("{}:{}", user.user_type, user.id)));
             }
-            if request.extension::<crate::session::Session>().is_none() {
-                return Ok(None);
-            }
-            let Some(guard) = &self.guard else {
+            let Some(guard) = self.session_guard(request) else {
                 return Ok(None);
             };
 
@@ -725,6 +765,12 @@ impl Identify for Registry {
                     Some(stored) => hash::check(password, stored).await,
                     None => false,
                 });
+            }
+            if let Some(guard) = self.session_guard(request) {
+                return guard.check_password(request, password).await;
+            }
+            if request.extension::<ErasedGuestUser>().is_some() {
+                return Ok(false);
             }
 
             self.guard()?.check_password(request, password).await
@@ -773,12 +819,13 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 
 /// The ID of the request's user, as JSON, and the column that holds it, for code that doesn't know
 /// the user type, such as the `unique` validation rule. The user is the one that a request guard
-/// authenticated, or else the session guard's user. When a request guard's user has the session
+/// authenticated, or else the session guard's. When a request guard's user has the session
 /// guard's user type, its ID is in that type's ID column. Other users' IDs are in `id`.
 ///
 /// # Errors
 ///
-/// Fails when no session guard is registered or resolving the authenticated user fails.
+/// Fails when neither a session guard nor an optional request guard is available, or resolving the
+/// authenticated user fails.
 #[cfg(feature = "database")]
 pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'static str)>> {
     let registry = services(&request.parts().extensions)?.resolve::<Registry>().await?;
@@ -790,6 +837,12 @@ pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'s
         };
 
         return Ok(Some((user.id.clone(), column)));
+    }
+    if let Some(guard) = registry.session_guard(request) {
+        return Ok(guard.user_id(request).await?.map(|id| (id, guard.id_column())));
+    }
+    if request.extension::<ErasedGuestUser>().is_some() {
+        return Ok(None);
     }
 
     let guard = registry.guard()?;

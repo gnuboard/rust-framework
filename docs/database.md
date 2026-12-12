@@ -8,6 +8,7 @@
     - [Time precision](#time-precision)
     - [Table prefixes](#table-prefixes)
     - [Connection options and session initialization](#typed-options-and-session-policy)
+    - [Short-lived passwords](#short-lived-passwords)
 - [Running queries](#raw-queries)
     - [Running a select query](#running-a-select-query)
     - [Running insert, update, and delete statements](#running-insert-update-and-delete-statements)
@@ -234,6 +235,52 @@ let name = db.database_name()?; // Some("shop"), or the file's path on SQLite
 ```
 
 PostgreSQL keeps its default `plan_cache_mode` (`auto`), which uses custom plans for the first five runs of a prepared statement and switches to a generic plan when PostgreSQL estimates it is as cheap. That default is right for most applications. If a query on a heavily skewed column, a partial index, or a `LIKE` prefix degrades after repeated executions, you may force custom plans per connection with `initialize("SET plan_cache_mode = 'force_custom_plan'")`. When connecting through a transaction-mode pooler such as PgBouncer, add `statement_cache_capacity=0` to the connection URL (or call `.statement_cache_capacity(0)` on `PostgresOptions`) so Laravel uses unnamed statements.
+
+<a name="short-lived-passwords"></a>
+### Short-lived passwords
+
+Some databases log in with a password that expires, such as an [IAM authentication token](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html) for Amazon RDS or Aurora, which is valid for 15 minutes, or a password that a secrets manager rotates. Instead of putting the password in `DATABASE_URL`, give the connection a `password_provider`. The pool calls it each time it opens a physical connection, with the host, port, and user that connection logs in to, and logs in with the password it returns:
+
+```rust
+use laravel::config::database::{ConnectionConfig, Database};
+use laravel::config::{self, Env};
+
+#[config::section]
+fn database(env: &Env) -> Database {
+    let mut database = Database::from_env(env);
+
+    let postgres = ConnectionConfig::new(env.require::<String>("DATABASE_URL"))
+        .password_provider(|request| async move {
+            // Retrieve the password from AWS RDS IAM auth, a secrets manager, etc...
+            let password = fetch_password(
+                &request.host,
+                request.port,
+                &request.username,
+            )
+            .await?;
+
+            Ok(password)
+        });
+
+    database.add_connection("postgres", postgres).apply_env(env);
+
+    database
+}
+```
+
+The provider only runs when a connection opens, so a connection that has logged in keeps working after its password expires. The connection's `max_lifetime`, 30 minutes by default, still replaces connections as usual, and each replacement asks for a new password. The provider runs within the connection's `acquire_timeout`, and when it returns an error, acquiring the connection fails with that error. Each reader and writer host gets its own request, so a token that's signed for one host isn't used for another. Schema dumps and loads pass the provider's password to `pg_dump`, `psql`, `mysqldump`, and `mysql` as well. SQLite connections don't have a password and refuse a provider.
+
+For RDS and Aurora IAM authentication, sign tokens inside the provider (for example with `aws-sdk-rds`), leave the password out of `DATABASE_URL`, and require TLS:
+
+```ini
+DATABASE_URL=postgres://app@my-db.abc123.us-east-1.rds.amazonaws.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/rds-global-bundle.pem
+```
+
+For MySQL or Aurora MySQL IAM authentication, add `enable_cleartext_plugin=true` to the connection URL alongside a TLS mode that encrypts the connection (`ssl-mode=require`, `verify-ca`, or `verify-full`), or call `.enable_cleartext_plugin(true)` on `MySqlOptions`:
+
+```ini
+DATABASE_URL=mysql://app@my-db.abc123.us-east-1.rds.amazonaws.com/app?ssl-mode=verify-full&ssl-ca=/etc/ssl/rds-global-bundle.pem&enable_cleartext_plugin=true
+```
 
 <a name="raw-queries"></a>
 ## Running queries

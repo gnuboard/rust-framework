@@ -440,6 +440,42 @@ impl Disk {
         crate::error::returned_here(async move { Ok(!self.exists(path).await?) })
     }
 
+    /// The filesystem path of `path` on a local disk, for a tool that needs a real file, such as
+    /// an image library or a command-line program. An empty `path` is the disk's root. Returns
+    /// `None` for a disk that isn't local, such as an S3 bucket. A read-through disk gives its
+    /// primary's path, even for a file that so far exists only on its fallback. The file and its
+    /// parent directories don't have to exist yet.
+    ///
+    /// ```no_run
+    /// # fn example() -> laravel::Result<()> {
+    /// use laravel::storage;
+    ///
+    /// if let Some(path) = storage::disk("local")?.path("imports/orders.csv")? {
+    ///     // Hand `path` to a program that reads files...
+    /// #   let _ = path;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`InvalidPath`](super::InvalidPath) for an invalid path.
+    #[track_caller]
+    pub fn path(&self, path: &str) -> Result<Option<PathBuf>> {
+        let path = normalize(path, true)?;
+
+        Ok(match self.write_store() {
+            Store::Local(local) => Some(if path.is_empty() {
+                local.root.clone()
+            } else {
+                local.root.join(path)
+            }),
+            #[cfg(feature = "s3")]
+            Store::S3(_) => None,
+            Store::LaravelCloud(_) => None,
+        })
+    }
+
     /// Returns a file's size in bytes, from [`metadata`](Self::metadata).
     ///
     /// # Errors
@@ -816,29 +852,6 @@ impl Disk {
                 }
             }
         })
-    }
-
-    /// Returns where a file of a local disk is on the server, such as for a library that only
-    /// opens paths. The file doesn't need to exist, and an empty path returns the disk's root. A
-    /// read-through disk returns the path on its primary.
-    ///
-    /// ```no_run
-    /// # fn example() -> laravel::Result<()> {
-    /// let path = laravel::storage::disk("local")?.path("reports/2026.csv")?;
-    /// # Ok(()) }
-    /// ```
-    ///
-    /// # Errors
-    ///
-    /// Fails when the path is invalid, or when the disk doesn't keep its files on the server, such
-    /// as an S3 disk.
-    pub fn path(&self, path: &str) -> Result<PathBuf> {
-        let path = normalize(path, true)?;
-        match self.write_store() {
-            Store::Local(local) if path.is_empty() => Ok(local.root.clone()),
-            Store::Local(local) => Ok(local.root.join(path)),
-            _ => Err(error::unsupported("only local disks keep their files on the server")),
-        }
     }
 
     pub(crate) fn write_store(&self) -> &Store {

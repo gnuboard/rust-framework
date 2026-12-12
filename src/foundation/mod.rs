@@ -270,7 +270,9 @@ impl Application {
         }
     }
 
-    /// The service providers the application registered, in order, without the framework's internal providers.
+    /// The service providers the application registered, in order, excluding the framework's internal providers.
+    ///
+    /// Each provider is followed by any providers it registers through [`ServiceProvider::providers`].
     #[must_use]
     pub const fn providers(&self) -> &Providers {
         &self.providers
@@ -314,6 +316,11 @@ impl Application {
     #[cfg(test)]
     pub(crate) fn cut_off_requests(&self) {
         self.shared.shutdown.cut_off();
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn background_finished(&self) {
+        self.shared.shutdown.background_finished().await;
     }
 
     /// The application's encrypter, built from `APP_KEY`, `APP_CIPHER`, and `APP_PREVIOUS_KEYS`.
@@ -1004,6 +1011,7 @@ impl ApplicationBuilder {
             providers: application_providers,
             framework_providers: mut providers,
         } = self;
+        let application_providers = application_providers.expand();
         providers.extend(application_providers.clone());
 
         let mut env = env.unwrap_or_else(Env::from_process);
@@ -1061,6 +1069,7 @@ fn register(
     for register in registrations {
         register(&mut registrar, config);
     }
+    registrar.bind_builders();
     if !registrar.services.conflicts.is_empty() {
         return Err(StartupError::Services(std::mem::take(
             &mut registrar.services.conflicts,
@@ -1295,6 +1304,8 @@ fn assemble(
         app: Arc::clone(&shared),
         proxies,
         health: health_path,
+        #[cfg(feature = "opentelemetry")]
+        continue_incoming_traces: log_layers.continues_incoming_traces(),
     };
     let router = kernel::wrap(router, kernel, boundary, global_chain);
 

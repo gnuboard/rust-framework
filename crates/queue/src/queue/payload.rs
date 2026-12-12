@@ -241,7 +241,7 @@ impl Payload {
         async {
             let started = std::time::Instant::now();
             if events {
-                super::worker::emit(super::events::JobProcessing {
+                crate::event::emit(super::events::JobProcessing {
                     job: super::worker::info(self, place),
                 })
                 .await;
@@ -254,6 +254,10 @@ impl Payload {
             } = self.attempt(place).await;
             let finished = self.finish(&outcome, chain, batch, context.as_ref()).await;
             if events {
+                let error = match &outcome {
+                    Outcome::Failed { error, .. } => Some(error.clone()),
+                    _ => None,
+                };
                 let outcome = match &outcome {
                     Outcome::Failed { .. } => super::events::JobOutcome::Failed,
                     Outcome::Released(_) => super::events::JobOutcome::Released,
@@ -263,10 +267,11 @@ impl Payload {
                     Outcome::Succeeded | Outcome::Settled(_) => super::events::JobOutcome::Succeeded,
                 };
                 self.in_context_with(context.as_ref(), async {
-                    super::worker::emit(super::events::JobProcessed {
+                    crate::event::emit(super::events::JobProcessed {
                         job: super::worker::info(self, place),
                         outcome,
                         duration: started.elapsed().into(),
+                        error,
                     })
                     .await;
                 })
@@ -282,7 +287,7 @@ impl Payload {
                     self.run_failed_hook(place, &error, context.as_ref()).await;
                     if events {
                         self.in_context_with(context.as_ref(), async {
-                            super::worker::emit(super::events::JobFailed {
+                            crate::event::emit(super::events::JobFailed {
                                 job: super::worker::info(self, place),
                                 error: error.clone(),
                             })

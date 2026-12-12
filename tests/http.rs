@@ -68,6 +68,18 @@ async fn show_user(Params(user): Params<u64>) -> laravel::Result<String> {
     Ok(format!("User {}", name.or_abort(404)?))
 }
 
+struct PreviousPage;
+
+impl Middleware for PreviousPage {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let mut request = request.into_http();
+        request
+            .headers_mut()
+            .insert("referer", laravel::http::HeaderValue::from_static("/users/2"));
+        Ok(next.run(Request::from_http(request)).await)
+    }
+}
+
 struct LowercaseNames;
 
 impl Middleware for LowercaseNames {
@@ -154,6 +166,9 @@ fn app(debug: bool, trace: &Trace) -> Application {
                     route.get("/urls", urls);
                     route.get("/invoices/invoice-{invoice}", show_invoice);
                     route.post("/back", || async { Redirect::back() });
+                    route
+                        .post("/back/previous", || async { Redirect::back() })
+                        .middleware(PreviousPage);
                     route.post("/comments", || async {
                         Redirect::route(show_user, 2).with_fragment("comment-3")
                     });
@@ -249,45 +264,39 @@ async fn redirect_routes_fill_in_their_parameters() {
 async fn options_requests_are_answered_with_the_routes_methods() {
     let app = app(false, &Trace::default());
 
-    let allow = |response: &laravel::testing::TestResponse| {
-        let mut methods: Vec<String> = response
-            .header("allow")
-            .unwrap_or_default()
-            .split(',')
-            .map(|method| method.trim().to_owned())
-            .collect();
-        methods.sort();
-        methods
-    };
-
-    let options = app.request(laravel::http::Method::OPTIONS, "/users/1").await;
-    options.assert_ok();
-    assert_eq!(allow(&options), ["GET", "HEAD"]);
-
-    let wrong = app.delete("/users/1").await;
-    wrong.assert_status(405);
-    assert_eq!(allow(&wrong), ["GET", "HEAD"]);
+    app.request(Method::OPTIONS, "/users/1")
+        .await
+        .assert_ok()
+        .assert_header("allow", "GET, HEAD");
+    app.delete("/users/1")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, HEAD");
 }
 
 #[tokio::test]
-async fn routes_api_requests_under_the_api_prefix() {
-    let app = app(false, &Trace::default());
+async fn api_routes_use_the_api_prefix_without_the_web_group() {
+    let trace = Trace::default();
+    let app = app(false, &trace);
 
     app.get("/api/status")
         .await
         .assert_ok()
         .assert_json(json!({ "ok": true }));
+    assert_eq!(trace.take(), ["global (-)"]);
 }
 
 #[tokio::test]
-async fn unmatched_requests_render_a_not_found_page() {
-    let app = app(false, &Trace::default());
+async fn unmatched_requests_run_global_middleware_and_render_a_not_found_page() {
+    let trace = Trace::default();
+    let app = app(false, &trace);
 
     app.get("/nope")
         .await
         .assert_not_found()
         .assert_see("404")
         .assert_see("Not Found");
+    assert_eq!(trace.take(), ["global (-)"]);
 }
 
 #[tokio::test]
@@ -298,26 +307,6 @@ async fn middleware_runs_global_then_group_then_route() {
     app.get("/admin/open").await.assert_ok();
 
     assert_eq!(trace.take(), ["global (-)", "web (/admin/open)", "admin (/admin/open)"]);
-}
-
-#[tokio::test]
-async fn global_middleware_run_for_requests_no_route_matches() {
-    let trace = Trace::default();
-    let app = app(false, &trace);
-
-    app.get("/nope").await.assert_not_found();
-
-    assert_eq!(trace.take(), ["global (-)"]);
-}
-
-#[tokio::test]
-async fn api_routes_dont_get_the_web_group() {
-    let trace = Trace::default();
-    let app = app(false, &trace);
-
-    app.get("/api/status").await.assert_ok();
-
-    assert_eq!(trace.take(), ["global (-)"]);
 }
 
 #[tokio::test]
@@ -479,6 +468,127 @@ async fn redirects_back_home_from_other_sites(#[case] referer: &str) {
         .header("referer", referer)
         .await
         .assert_redirect_to("/");
+}
+
+#[tokio::test]
+async fn redirects_back_to_the_referer_middleware_set() {
+    let app = app(false, &Trace::default());
+
+    app.post("/back/previous")
+        .header("referer", "/users/1")
+        .await
+        .assert_redirect_to("/users/2");
+}
+
+#[tokio::test]
+async fn redirects_back_across_chained_global_middleware_and_tower_layers() {
+    struct RedirectBack;
+
+    impl Middleware for RedirectBack {
+        async fn handle(&self, _request: Request, _next: Next) -> laravel::Result<Response> {
+            Ok(Redirect::back().into_response())
+        }
+    }
+
+    struct ClearReferer;
+
+    impl Middleware for ClearReferer {
+        async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+            request.headers_mut().remove("referer");
+            Ok(next.run(request).await)
+        }
+    }
+
+    let set_referer_layer = || {
+        laravel::http::layer(axum::middleware::from_fn(
+            |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+                request
+                    .headers_mut()
+                    .insert("referer", laravel::http::HeaderValue::from_static("/users/3"));
+                next.run(request).await
+            },
+        ))
+    };
+
+    let chained_global = Application::configure()
+        .replace_env(Env::default())
+        .with_middleware(|middleware, _| {
+            middleware.append(PreviousPage).append(RedirectBack);
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/back", || async { "ok" });
+            });
+        })
+        .create();
+
+    chained_global
+        .post("/api/back")
+        .header("referer", "/users/1")
+        .await
+        .assert_redirect_to("/users/2");
+
+    let route_layer = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.api(move |route: &mut Router| {
+                route
+                    .post("/back", || async { Redirect::back() })
+                    .middleware(set_referer_layer());
+                route
+                    .post("/back/cleared", || async { Redirect::back() })
+                    .middleware(ClearReferer);
+            });
+        })
+        .create();
+
+    route_layer
+        .post("/api/back")
+        .header("referer", "/users/1")
+        .await
+        .assert_redirect_to("/users/3");
+
+    route_layer
+        .post("/api/back/cleared")
+        .header("referer", "/users/1")
+        .await
+        .assert_redirect_to("/");
+
+    let global_layer = Application::configure()
+        .replace_env(Env::default())
+        .with_middleware(move |middleware, _| {
+            middleware.append(set_referer_layer());
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/back", || async { Redirect::back() });
+            });
+        })
+        .create();
+
+    global_layer
+        .post("/api/back")
+        .header("referer", "/users/1")
+        .await
+        .assert_redirect_to("/users/3");
+
+    let global_layer_before_middleware = Application::configure()
+        .replace_env(Env::default())
+        .with_middleware(move |middleware, _| {
+            middleware.append(set_referer_layer()).append(RedirectBack);
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/back", || async { "ok" });
+            });
+        })
+        .create();
+
+    global_layer_before_middleware
+        .post("/api/back")
+        .header("referer", "/users/1")
+        .await
+        .assert_redirect_to("/users/3");
 }
 
 #[tokio::test]

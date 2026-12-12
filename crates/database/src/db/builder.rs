@@ -19,8 +19,8 @@ pub(crate) use self::compile::{Fragment, Parameters, render, search_language, sq
 pub use self::execute::{IntoRows, IntoUpdates, MultipleRecordsFound, RecordNotFound};
 pub use self::expr::{
     Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoSelections,
-    Operator, Order, OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, col, excluded, exists,
-    expr, random, search, vector,
+    Operator, Order, OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, any_present, col, excluded,
+    exists, expr, random, search, vector,
 };
 pub use self::internals::{BuilderInternals, ColumnTest, ConditionInternals, ExprInternals, OrderInternals, Test};
 pub(crate) use self::model::{Creates, Entries, InlineColumn, Loader, Timestamps};
@@ -416,6 +416,41 @@ impl<M> Builder<M> {
         }
     }
 
+    /// Consumes this query into an untyped `Builder<()>` without cloning `on` or `select`.
+    pub(crate) fn into_untyped(self) -> Builder {
+        Builder {
+            on: self.on,
+            select: self.select,
+            use_write_connection: self.use_write_connection,
+            called_at: self.called_at,
+            eager: Vec::new(),
+            creates: Creates::default(),
+            timestamps: Timestamps::default(),
+            model_table: None,
+            model: PhantomData,
+        }
+    }
+
+    /// Transforms this query's `Select` using an untyped `Builder` helper without cloning `on` or `Select`.
+    pub(crate) fn map_select(mut self, f: impl FnOnce(Builder) -> Builder) -> Self {
+        let placeholder = Select::new(Source::from(""));
+        let untyped = Builder {
+            on: std::mem::replace(&mut self.on, On::Default),
+            select: std::mem::replace(&mut self.select, placeholder),
+            use_write_connection: self.use_write_connection,
+            called_at: self.called_at,
+            eager: Vec::new(),
+            creates: Creates::default(),
+            timestamps: Timestamps::default(),
+            model_table: None,
+            model: PhantomData,
+        };
+        let result = f(untyped);
+        self.on = result.on;
+        self.select = result.select;
+        self
+    }
+
     /// A query of `from` on this query's connection, with none of this query's clauses.
     pub(crate) fn reading(&self, from: impl Into<Source>) -> Self {
         let mut query = self.clone();
@@ -645,6 +680,27 @@ impl<M> Builder<M> {
         self
     }
 
+    /// Remove the limit, so that the query returns every row after its offset, if it has one.
+    /// [`without_offset`](Self::without_offset) removes the offset. A later `limit` call sets a
+    /// new limit.
+    ///
+    /// ```
+    /// use laravel::db;
+    ///
+    /// let first_page = db::table("posts").order_by("id").for_page(1, 15);
+    /// let every_post = first_page.without_limit().without_offset();
+    /// ```
+    pub const fn without_limit(mut self) -> Self {
+        self.select.limit = None;
+        self
+    }
+
+    /// Remove the offset, so that the query starts at the first row again.
+    pub const fn without_offset(mut self) -> Self {
+        self.select.offset = None;
+        self
+    }
+
     /// Return page `page`, with `per_page` rows on each page. Pages start at 1, and page 0 returns
     /// the same rows as page 1.
     pub const fn for_page(self, page: u64, per_page: u64) -> Self {
@@ -788,6 +844,11 @@ impl<M> Builder<M> {
     pub const fn use_write_connection(mut self) -> Self {
         self.use_write_connection = true;
         self
+    }
+
+    /// Whether this query routes reads to the write connection.
+    pub(crate) const fn uses_write_connection(&self) -> bool {
+        self.use_write_connection || self.select.lock.is_some()
     }
 }
 

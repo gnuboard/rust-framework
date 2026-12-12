@@ -237,6 +237,22 @@ fn conditions_group_with_sql_precedence() {
     );
     assert_sql(
         &users()
+            .filter(a())
+            .filter(db::any_present([None, None::<db::Condition>])),
+        r#"select * from `users` where `a` = ?"#,
+        &[value(1)],
+    );
+    assert_sql(
+        &users().filter(a()).filter(db::any_present([
+            col("b").eq_if_some(Some(0)),
+            col("c").eq_if_some(None::<i32>),
+            col("d").eq_if_some(Some(false)),
+        ])),
+        r#"select * from `users` where `a` = ? and (`b` = ? or `d` = ?)"#,
+        &[value(1), value(0), value(false)],
+    );
+    assert_sql(
+        &users()
             .filter(None::<db::Condition>)
             .filter(db::all([None::<db::Condition>])),
         r#"select * from `users` where 1 = 1"#,
@@ -492,6 +508,32 @@ fn offsets_without_limits_and_pages_compile_for_sqlite() {
     assert_sql(
         &sqlite().table("users").for_page(3, 15),
         r#"select * from `users` limit 15 offset 30"#,
+        &[],
+    );
+}
+
+#[test]
+fn limits_and_offsets_can_be_removed() {
+    let page = || sqlite().table("users").order_by("id").for_page(3, 15);
+
+    assert_sql(
+        &page().without_limit(),
+        r#"select * from `users` order by `id` asc limit -1 offset 30"#,
+        &[],
+    );
+    assert_sql(
+        &page().without_offset(),
+        r#"select * from `users` order by `id` asc limit 15"#,
+        &[],
+    );
+    assert_sql(
+        &page().without_limit().without_offset(),
+        r#"select * from `users` order by `id` asc"#,
+        &[],
+    );
+    assert_sql(
+        &page().without_limit().limit(5),
+        r#"select * from `users` order by `id` asc limit 5 offset 30"#,
         &[],
     );
 }
@@ -1180,6 +1222,20 @@ async fn writes_and_retrieval() -> laravel::Result<()> {
         })
     );
     assert_eq!(users().find::<User>(99).await?, None);
+    assert_eq!(users().find_or_fail::<User>(taylor).await?.name, "Taylor");
+    let inactive = users().filter(col("active").eq(false));
+    assert_eq!(inactive.first_or_fail::<User>().await?.name, "James");
+    for missing in [
+        inactive.find_or_fail::<User>(taylor).await.unwrap_err(),
+        users()
+            .filter(col("id").eq(99))
+            .first_or_fail::<User>()
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(missing.status().as_u16(), 404);
+        assert!(missing.is::<db::RecordNotFound>());
+    }
     let first: Option<User> = users().order_by(col("votes").desc()).first().await?;
     assert_eq!(first.map(|user| user.name), Some("Taylor".into()));
     let james: User = users().filter(col("name").eq("James")).sole().await?;
@@ -1569,7 +1625,7 @@ async fn json_paths() -> laravel::Result<()> {
 async fn json_checks() -> laravel::Result<()> {
     db::table("qb_users")
         .insert([
-            values! { name: "Ada", email: "ada@json.test", options: json!({ "languages": ["en", "de"], "theme": null }) },
+            values! { name: "Ada", email: "ada@json.test", options: json!({ "languages": ["en", "de"], "theme": null, "size": null }) },
             values! { name: "Bo", email: "bo@json.test", options: json!({ "languages": ["fr"], "size": 2 }) },
             values! { name: "Cy", email: "cy@json.test", options: json!({ "languages": [], "theme": "dark" }) },
             values! { name: "Di", email: "di@json.test", options: json!({ "theme": "light" }) },
@@ -1629,6 +1685,9 @@ async fn json_checks() -> laravel::Result<()> {
         [None, None, Some("dark".to_owned()), Some("light".to_owned())]
     );
     assert_eq!(names(col("options->theme").ne("dark")).await?, ["Di"]);
+    assert_eq!(names(col("options->size").ne(3)).await?, ["Bo"]);
+    assert_eq!(names(col("options->size").lt(3)).await?, ["Bo"]);
+    assert_eq!(names(col("options->size").is_not_in([3])).await?, ["Bo"]);
     assert_eq!(names(col("options->theme").like("DARK")).await?, ["Cy"]);
     assert_eq!(
         names(col("options->theme").like_case_sensitive("DARK")).await?,
@@ -2454,6 +2513,24 @@ async fn expr_starts_with_ends_with_and_contains_escape_wildcards() -> laravel::
         .pluck("title")
         .await?;
     assert_eq!(contains, vec!["100% pure_rust"]);
+
+    let search = Some(String::from("% pure_"));
+    let posts = conn.table("posts");
+    assert_eq!(
+        posts
+            .clone()
+            .filter(col("title").contains_if_some(&search))
+            .count()
+            .await?,
+        1
+    );
+    assert_eq!(
+        posts
+            .filter(col("title").contains_if_some(None::<String>))
+            .count()
+            .await?,
+        3
+    );
 
     Ok(())
 }

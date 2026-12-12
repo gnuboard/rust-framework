@@ -159,7 +159,7 @@ impl Work {
             queues: queues.clone(),
         };
         loop {
-            super::worker::emit(looping.clone()).await;
+            crate::event::emit(looping.clone()).await;
             if *stop.borrow()
                 || lost.is_some()
                 || max_jobs.is_some_and(|max| taken >= max)
@@ -252,7 +252,7 @@ impl Work {
             running => console.info(format!("Waiting for {running} running jobs to finish.")),
         }
         let lost = lost.or(drain(&mut running, console).await);
-        super::worker::emit(super::events::WorkerStopping { connection, queues }).await;
+        crate::event::emit(super::events::WorkerStopping { connection, queues }).await;
         lost.map_or(Ok(()), Err)
     }
 }
@@ -358,12 +358,18 @@ struct Clear {
     /// The queue to clear, instead of the connection's.
     #[arg(long, value_name = "QUEUE")]
     queue: Option<String>,
+    /// Clear without asking for confirmation in production.
+    #[arg(long)]
+    force: bool,
 }
 
 #[crate::console::command]
 impl Clear {
-    async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<()> {
+    async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<u8> {
         let (connection, queue) = manager.route(self.connection.as_deref(), self.queue.as_deref())?;
+        if !console.confirm_to_proceed(self.force).await? {
+            return Ok(1);
+        }
         let deleted = manager.driver(&connection).await?.clear(&queue).await?;
 
         match deleted {
@@ -371,6 +377,6 @@ impl Clear {
             1 => console.success(format!("1 job cleared from `{connection}:{queue}`.")),
             deleted => console.success(format!("{deleted} jobs cleared from `{connection}:{queue}`.")),
         }
-        Ok(())
+        Ok(0)
     }
 }

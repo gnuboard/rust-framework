@@ -441,12 +441,12 @@ Verify redirect responses and their target URLs or routes:
 app.post("/posts")
     .form([("title", "Hello")])
     .await
-    .assert_redirect_to(route!(posts::index)?);
+    .assert_redirect_to_route(posts::index, ());
 
 app.post("/orders")
     .form([("plan", "pro")])
     .await
-    .assert_redirect_to(route!(orders::show, &order)?);
+    .assert_redirect_to_route(orders::show, &order);
 
 app.post("/invitations")
     .form([("email", "abigail@laravel.com")])
@@ -506,6 +506,8 @@ app.get("/posts")
 | --- | --- |
 | `assert_see(text)`, `assert_dont_see(text)` | That the body contains the text (or doesn't), matching both plain and HTML-escaped text |
 | `assert_see_in_order(&[..])` | That the body contains each string in sequence |
+| `assert_see_text(text)`, `assert_dont_see_text(text)` | That the body's text contains the text (or doesn't), ignoring tags, decoding character references, and collapsing whitespace. Since tags are removed first, use `assert_dont_see_html` to assert that markup is absent |
+| `assert_see_text_in_order(&[..])` | That the body's text contains each string in sequence |
 | `assert_see_html(markup)`, `assert_dont_see_html(markup)` | That the body contains the raw HTML markup verbatim (or doesn't) |
 
 <a name="validation-assertions"></a>

@@ -1,6 +1,7 @@
 use std::any::TypeId;
 use std::fmt;
 use std::panic::Location;
+use std::sync::Arc;
 
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
@@ -392,8 +393,10 @@ impl Router {
         H: Handler<T>,
         T: 'static,
     {
-        let handler =
-            method_filter(methods).map_or_else(MethodRouter::new, |filter| handler.into_method_router(filter));
+        let (handler, extractors) = method_filter(methods).map_or_else(
+            || (MethodRouter::new(), Arc::from([])),
+            |filter| handler.into_method_router(filter),
+        );
 
         let name_prefix = self.attributes.name.clone();
 
@@ -411,6 +414,7 @@ impl Router {
             target,
             problem: None,
             handler,
+            extractors,
             location: Location::caller(),
         }
     }
@@ -587,6 +591,7 @@ pub struct Route {
     pub(crate) target: Target,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
+    pub(crate) extractors: Arc<[TypeId]>,
     pub(crate) location: &'static Location<'static>,
 }
 

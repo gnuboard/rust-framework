@@ -282,7 +282,11 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
                 },
             );
             events.listen(|event: Event<JobProcessed>, seen: Inject<Seen>| async move {
-                seen.0.push(format!("{} {}", event.job.name, event.outcome));
+                let line = format!("{} {}", event.job.name, event.outcome);
+                seen.0.push(match &event.error {
+                    Some(error) => format!("{line}: {error}"),
+                    None => line,
+                });
             });
             events.listen(|event: Event<JobFailed>, seen: Inject<Seen>| async move {
                 seen.0
@@ -453,13 +457,13 @@ async fn worker_contract(app: &Application) {
     assert_eq!(
         seen(app).await,
         [
-            format!("{flaky} retrying"),
-            format!("{flaky} retrying"),
-            format!("{flaky} retrying"),
-            format!("{flaky} retrying"),
+            format!("{flaky} retrying: flaky 1 broke"),
+            format!("{flaky} retrying: flaky 2 broke"),
+            format!("{flaky} retrying: flaky 1 broke"),
+            format!("{flaky} retrying: flaky 2 broke"),
             format!("{flaky} succeeded"),
             format!("{flaky} failed for good: flaky 2 broke"),
-            format!("{flaky} failed"),
+            format!("{flaky} failed: flaky 2 broke"),
         ]
     );
     let failures = failed(app).await;
@@ -486,7 +490,7 @@ async fn worker_contract(app: &Application) {
         .assert_error_output_contains("` retried.");
     assert!(failed(app).await.is_empty());
     assert_eq!(rows(app).await, [row("default", 0, 70)], "a retried job starts over");
-    app.command("queue:clear").await.assert_successful();
+    app.command("queue:clear --force").await.assert_successful();
 
     dispatch(app, Flaky { id: 3, failures: 0 }).await;
     dispatch(app, Poll).await;
@@ -912,6 +916,7 @@ mod sqlite {
             .await
             .assert_error_output_contains(" released  ");
         assert_eq!(rows(&app).await, [row("polls", 1, 30)], "the job keeps its row");
+        assert_eq!(seen(&app).await, ["queue::queue_worker::Poll released"]);
         app.travel(30.seconds());
         work(&app, "--queue=polls")
             .await
@@ -964,6 +969,14 @@ mod sqlite {
                      the payment gateway is down";
         assert_eq!(failures[0].error, error);
         assert_eq!(reported(&app).await, [format!("{error} with step None")]);
+        assert_eq!(
+            seen(&app).await,
+            [
+                "queue::queue_worker::ChargeCard retrying: the payment gateway is down".to_owned(),
+                format!("queue::queue_worker::ChargeCard failed for good: {error}"),
+                format!("queue::queue_worker::ChargeCard failed: {error}"),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -986,6 +999,13 @@ mod sqlite {
         assert_eq!(records(&app).await, ["newsletter sent"]);
         assert!(rows(&app).await.is_empty());
         assert!(failed(&app).await.is_empty());
+        assert_eq!(
+            seen(&app).await,
+            [
+                "queue::queue_worker::SendNewsletter released: Too Many Attempts.",
+                "queue::queue_worker::SendNewsletter succeeded",
+            ]
+        );
     }
 
     #[tokio::test]
@@ -1312,12 +1332,35 @@ mod sqlite {
             .assert_exit_code(1)
             .assert_error_output_contains("no failed job has the ID `nonsense`");
 
-        app.command("queue:clear")
+        app.command("queue:clear --force")
             .await
             .assert_successful()
             .assert_error_output_contains("1 job cleared from `database:default`.");
         assert!(rows(&app).await.is_empty());
         app.command("queue:flush").await.assert_successful();
+    }
+
+    #[tokio::test]
+    async fn clearing_in_production_asks_first_unless_forced() {
+        let (_directory, url) = sqlite("queue-clear-production");
+        let app = application_with(url, |config| {
+            config.app.env = laravel::config::app::Environment::Production;
+        })
+        .await;
+        dispatch(&app, Flaky { id: 1, failures: 0 }).await;
+
+        app.command("queue:clear")
+            .expects_confirmation("Are you sure you want to run this command?", false)
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("Command cancelled.");
+        assert_eq!(rows(&app).await.len(), 1);
+
+        app.command("queue:clear --force")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("1 job cleared from `database:default`.");
+        assert!(rows(&app).await.is_empty());
     }
 
     #[tokio::test]

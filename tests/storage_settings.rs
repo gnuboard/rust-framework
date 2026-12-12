@@ -44,14 +44,14 @@ async fn disks_return_where_their_files_are_on_the_server(_app: Application) {
     let (root, manager) = fixture();
 
     let primary = manager.disk("primary").unwrap();
-    assert_eq!(primary.path("").unwrap(), root.path().join("primary"));
+    assert_eq!(primary.path("").unwrap(), Some(root.path().join("primary")));
     assert_eq!(
         primary.path("reports/./2026.csv").unwrap(),
-        root.path().join("primary/reports/2026.csv")
+        Some(root.path().join("primary/reports/2026.csv"))
     );
     assert_eq!(
         manager.disk("through").unwrap().path("a.txt").unwrap(),
-        root.path().join("primary/a.txt")
+        Some(root.path().join("primary/a.txt"))
     );
     assert!(primary.path("../outside").is_err());
 
@@ -63,11 +63,7 @@ async fn disks_return_where_their_files_are_on_the_server(_app: Application) {
             "secret",
         ))
         .unwrap();
-    let error = cloud.path("a.txt").unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "unsupported storage operation: only local disks keep their files on the server"
-    );
+    assert_eq!(cloud.path("a.txt").unwrap(), None);
 }
 
 #[laravel::test(app = crate::storage_settings::application)]
@@ -149,17 +145,17 @@ async fn replaced_disks_are_used_from_the_next_lookup(_app: Application) {
     manager.disk("primary").unwrap().put("new.txt", "new").await.unwrap();
     assert!(root.path().join("primary/old.txt").exists());
     assert!(root.path().join("moved/new.txt").exists());
-    assert_eq!(through.path("a").unwrap(), root.path().join("primary/a"));
+    assert_eq!(through.path("a").unwrap(), Some(root.path().join("primary/a")));
     assert_eq!(
         manager.disk("through").unwrap().path("a").unwrap(),
-        root.path().join("moved/a")
+        Some(root.path().join("moved/a"))
     );
 
     manager.set_disk("archive", LocalDisk::new("archive")).unwrap();
     manager.set_default_disk("archive").unwrap();
     assert_eq!(
         manager.default_disk().unwrap().path("").unwrap(),
-        root.path().join("archive")
+        Some(root.path().join("archive"))
     );
     assert_eq!(
         manager.set_default_disk("missing").unwrap_err().to_string(),
@@ -191,14 +187,14 @@ async fn a_replacement_that_fails_keeps_the_disk(_app: Application) {
 
     assert_eq!(
         manager.disk("primary").unwrap().path("").unwrap(),
-        root.path().join("primary")
+        Some(root.path().join("primary"))
     );
     manager
         .set_disk("public", LocalDisk::new("elsewhere").mount("/storage").public())
         .unwrap();
     assert_eq!(
         manager.disk("public").unwrap().path("").unwrap(),
-        root.path().join("elsewhere")
+        Some(root.path().join("elsewhere"))
     );
 }
 
