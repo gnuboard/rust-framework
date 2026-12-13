@@ -14,6 +14,7 @@
 - [Eager loading](#eager-loading)
     - [Nested eager loading](#nested-eager-loading)
     - [Constraining eager loads](#constraining-eager-loads)
+    - [Loading only some columns](#loading-only-some-columns)
     - [Counting related rows](#counting-related-rows)
     - [Sums, extremes, averages, and existence](#other-aggregate-functions)
     - [Loading into models you already have](#loading-into-models-you-already-have)
@@ -700,6 +701,44 @@ let users = User::query()
     .await?;
 ```
 
+<a name="loading-only-some-columns"></a>
+### Loading only some columns
+
+An eager load reads every column of the related rows. When the related table has wide columns that the code never looks at, such as a long body or a JSON document, you may name the columns to read with `only`:
+
+```rust
+use crate::models::{Post, User};
+
+let users = User::query()
+    .with(User::posts.only((Post::title, Post::published_at)))
+    .get()
+    .await?;
+```
+
+Pass a tuple of columns, or an array when the columns share a type, such as `only([Post::title])`. You may chain `only` with `with` and `query` in any order, and pass the result to [`load`](#loading-into-models-you-already-have) as well. PHP Laravel writes the same load as `with('posts:id,title,published_at')`.
+
+You don't have to name the columns that Laravel matches rows by. The load always reads the related model's key, its `deleted_at` column, the columns of its [embedded structs](models.md), and the columns that the relationships nested inside the load match by, such as `posts.user_id` for `Post::user`. A `#[belongs_to_many]` load still reads its whole join row.
+
+A model is a struct that has a field for every column, so the fields of the columns you left out hold a placeholder in place of the row's value:
+
+| Field type | Placeholder |
+| --- | --- |
+| `Option<T>` | `None` |
+| Integers, floats, and `Decimal` | zero |
+| `bool` | `false` |
+| `String` and `Vec<u8>` | empty |
+| `serde_json::Value` | `null` |
+| `Uuid` | the nil UUID |
+| `Timestamp` | the Unix epoch |
+| `Date`, `Time`, and `DateTime` | the earliest value |
+
+A column of any other type, such as an enum, a `Json<T>`, or an `Encrypted<T>`, has no placeholder. Leaving such a column out fails the load with an error that names the column, so add it to `only`.
+
+> [!WARNING]
+> Nothing on the model records which fields hold placeholders, so only read the columns you named. Saving such a model is safe, because `save` and `update` write only the fields whose values changed.
+
+When a query mentions the same relationship more than once, the single load reads the columns of every mention, and every column when one mention names none. `only` applies to eager loads alone: a model query itself, and a `#[morph_to]` relationship, always read every column.
+
 <a name="counting-related-rows"></a>
 ### Counting related rows
 
@@ -772,7 +811,7 @@ let writers = users
 
 Constrained relationships work with every aggregate method, and you may also aggregate [join-row columns](#defining-join-row-models) like `with_max(User::roles, Membership::expires_at)`. A single relationship field can store multiple computed aggregates simultaneously (for example, both `with_count(User::posts)` and `with_sum(User::posts, Post::votes)`).
 
-Because model queries hydrate every column of the model, they do not expose `select` or `add_select`. These relationship aggregate methods cover most summary views; for arbitrary custom projections, query [`db::table`](queries.md#retrieving-rows) into a struct deriving `db::FromRow`.
+Because model queries hydrate every column of the model, they do not expose `select` or `add_select`, though an eager load may [read only some columns](#loading-only-some-columns). These relationship aggregate methods cover most summary views; for arbitrary custom projections, query [`db::table`](queries.md#retrieving-rows) into a struct deriving `db::FromRow`.
 
 <a name="loading-into-models-you-already-have"></a>
 ### Loading into models you already have

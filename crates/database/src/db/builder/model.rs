@@ -53,6 +53,13 @@ pub(crate) trait Loader<M>: Send + Sync {
     /// One loader that does what this loader and `later` do, when both load the same relation.
     fn merge(&self, later: &dyn Loader<M>) -> Option<Arc<dyn Loader<M>>>;
 
+    /// The columns of `M` that the loader matches its rows by, which a load of `M` that names
+    /// its columns must still read. `None` when the loader can't tell, so the load reads every
+    /// column.
+    fn parent_columns(&self) -> Option<Vec<&'static str>> {
+        None
+    }
+
     /// Returns a `SELECT` expression and decoder to compute this loader inline on `query`, or
     /// `None` when it must run as a separate query after the models are fetched.
     fn inline(

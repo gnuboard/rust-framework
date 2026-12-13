@@ -539,6 +539,36 @@ impl<M: Model> Builder<M> {
     pub(super) fn model_rows(&self) -> Builder {
         with_model_columns::<M>(self.retyped::<()>())
     }
+
+    /// Returns the query of the rows that the model query reads, selecting only the model's
+    /// columns that `chosen` names, for [`Model::__from_chosen`] to read.
+    pub(super) fn chosen_rows(&self, chosen: &[&'static str]) -> Builder {
+        let mut query = self.retyped::<()>();
+        let table = M::META.table;
+        let columns = chosen.iter().map(|name| Expr::qualified(table, *name).into());
+        query.select.columns.splice(0..0, columns);
+        query
+    }
+}
+
+/// Reads `column` from `row` as `#[model]` reads it when a load names its columns: decoded when
+/// `chosen` holds the column, and as the type's placeholder otherwise.
+///
+/// # Errors
+///
+/// Returns an error when the column can't be decoded, or when it was left out and its type has no
+/// placeholder.
+#[doc(hidden)]
+pub fn __chosen<T: Decode>(row: &Row, column: &'static str, chosen: &[&'static str]) -> Result<T> {
+    if chosen.contains(&column) {
+        return row.try_get(column);
+    }
+
+    T::__placeholder().ok_or_else(|| {
+        crate::error::fail(format!(
+            "the `{column}` column can't be left out of a load, because its type has no empty value"
+        ))
+    })
 }
 
 /// What a prepared model query needs after reading rows: decoders for inlined aggregate columns

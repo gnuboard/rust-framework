@@ -40,7 +40,16 @@ pub trait FromRow: Sized {
 
 /// `T` from `row`, read from the connection named `connection`.
 pub(crate) fn read<T: FromRow>(row: &Row, connection: Option<&Arc<str>>) -> Result<T> {
-    let mut value = T::from_row(row)?;
+    read_with(row, connection, T::from_row)
+}
+
+/// What `make` builds from `row`, read from the connection named `connection`.
+pub(crate) fn read_with<T: FromRow>(
+    row: &Row,
+    connection: Option<&Arc<str>>,
+    make: impl FnOnce(&Row) -> Result<T>,
+) -> Result<T> {
+    let mut value = make(row)?;
     if let Some(connection) = connection {
         value.__read_from(connection);
     }
@@ -261,6 +270,18 @@ pub trait Decode: Sized {
     ///
     /// Returns an error when the column's value can't be converted into this type.
     fn decode(row: &Row, index: usize) -> Result<Self>;
+
+    /// The value a model's field holds for a column that an eager load left out with
+    /// [`only`](crate::model::Relation::only), or `None` when the type has no such value, so the
+    /// column can't be left out.
+    ///
+    /// `Option` holds `None`, numbers hold zero, `bool` holds `false`, strings and bytes are
+    /// empty, a JSON value is `null`, a UUID is nil, and dates and times hold their earliest
+    /// value or the Unix epoch.
+    #[doc(hidden)]
+    fn __placeholder() -> Option<Self> {
+        None
+    }
 }
 
 #[doc(hidden)]
@@ -270,28 +291,32 @@ pub fn __decode_enum<T: serde::de::DeserializeOwned>(row: &Row, index: usize) ->
 }
 
 macro_rules! decode_driver {
-    ($($type:ty => $method:ident),+ $(,)?) => { $(
+    ($($type:ty => $method:ident, $placeholder:expr),+ $(,)?) => { $(
         impl Decode for $type {
             fn decode(row: &Row, index: usize) -> Result<Self> {
                 dispatch_row!(row.0, inner => inner.$method(index))
+            }
+
+            fn __placeholder() -> Option<Self> {
+                Some($placeholder)
             }
         }
     )+ };
 }
 
 decode_driver!(
-    bool => decode_bool,
-    i64 => decode_i64,
-    f32 => decode_f32,
-    f64 => decode_f64,
-    String => decode_string,
-    Vec<u8> => decode_bytes,
-    Uuid => decode_uuid,
-    Decimal => decode_decimal,
-    Date => decode_date,
-    Time => decode_time,
-    DateTime => decode_datetime,
-    Timestamp => decode_timestamp,
+    bool => decode_bool, false,
+    i64 => decode_i64, 0,
+    f32 => decode_f32, 0.0,
+    f64 => decode_f64, 0.0,
+    String => decode_string, String::new(),
+    Vec<u8> => decode_bytes, Vec::new(),
+    Uuid => decode_uuid, Uuid::nil(),
+    Decimal => decode_decimal, Decimal::default(),
+    Date => decode_date, Date::MIN,
+    Time => decode_time, Time::MIN,
+    DateTime => decode_datetime, DateTime::MIN,
+    Timestamp => decode_timestamp, Timestamp::UNIX_EPOCH,
 );
 
 macro_rules! integer {
@@ -299,6 +324,10 @@ macro_rules! integer {
         impl Decode for $type {
             fn decode(row: &Row, index: usize) -> Result<Self> {
                 Ok(Self::try_from(i64::decode(row, index)?)?)
+            }
+
+            fn __placeholder() -> Option<Self> {
+                Some(0)
             }
         }
     )+ };
@@ -315,6 +344,10 @@ impl Decode for u64 {
             _ => Ok(Self::try_from(i64::decode(row, index)?)?),
         }
     }
+
+    fn __placeholder() -> Option<Self> {
+        Some(0)
+    }
 }
 
 macro_rules! unsigned {
@@ -322,6 +355,10 @@ macro_rules! unsigned {
         impl Decode for $type {
             fn decode(row: &Row, index: usize) -> Result<Self> {
                 Ok(Self::try_from(u64::decode(row, index)?)?)
+            }
+
+            fn __placeholder() -> Option<Self> {
+                Some(0)
             }
         }
     )+ };
@@ -351,6 +388,10 @@ impl Decode for serde_json::Value {
     fn decode(row: &Row, index: usize) -> Result<Self> {
         Json::<Self>::decode(row, index).map(|value| value.0)
     }
+
+    fn __placeholder() -> Option<Self> {
+        Some(Self::Null)
+    }
 }
 
 impl Decode for crate::db::Vector {
@@ -375,5 +416,9 @@ impl<T: Decode> Decode for Option<T> {
             return Ok(None);
         }
         T::decode(row, index).map(Some)
+    }
+
+    fn __placeholder() -> Option<Self> {
+        Some(None)
     }
 }

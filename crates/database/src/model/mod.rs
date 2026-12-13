@@ -74,7 +74,7 @@ pub use self::morph::{
     MorphTo, MorphType,
 };
 #[doc(hidden)]
-pub use self::query::{__Connection, __is, __query};
+pub use self::query::{__Connection, __chosen, __is, __query};
 #[doc(hidden)]
 pub use self::queued::{__Models, QueuedKey};
 #[doc(hidden)]
@@ -147,6 +147,20 @@ pub trait Model:
     /// Returns the connection the model was read from.
     #[doc(hidden)]
     fn __connection(&self) -> &__Connection;
+
+    /// The column names of each `#[embed]` field, which a load that names its columns always
+    /// reads.
+    #[doc(hidden)]
+    const __EMBEDDED: &'static [&'static [&'static str]] = &[];
+
+    /// Builds the model from a row that holds only the columns `chosen` names. The fields of the
+    /// other columns hold their types' placeholders.
+    #[doc(hidden)]
+    fn __from_chosen(row: &crate::db::Row, chosen: &[&'static str]) -> crate::Result<Self>;
+
+    /// Whether the type of `column` has no placeholder, so a load can't leave the column out.
+    #[doc(hidden)]
+    fn __lacks_placeholder(column: &str) -> bool;
 
     /// Calls the model's `without_relations`, for code that only knows `M: Model`.
     #[doc(hidden)]

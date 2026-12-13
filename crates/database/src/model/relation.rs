@@ -21,7 +21,8 @@ use super::morph::{JoinMorphPath, MorphPair, MorphType, Variant, fill_morph};
 use super::query::{__query, with_trashed};
 use super::write::attributes;
 use super::{
-    Column, CreateBuilder, Creates, Entries, InlineColumn, Loader, ManyToMany, Model, ModelKey, Parent, QueryTable,
+    Column, Columns, CreateBuilder, Creates, Entries, InlineColumn, Loader, ManyToMany, Model, ModelKey, Parent,
+    QueryTable,
 };
 use crate::Result;
 use crate::db::identifier::TableName;
@@ -156,6 +157,28 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     #[track_caller]
     fn query(self, clauses: impl FnOnce(Builder<Self::Related>) -> Builder<Self::Related>) -> Eager<M, Self::Related> {
         Eager::of::<Self>().query(clauses)
+    }
+
+    /// Loads this relation, reading only `columns` of each related row.
+    ///
+    /// The `columns` are an array of columns of one type, or a tuple of columns, such as
+    /// `User::posts.only((Post::id, Post::title))`. The load also reads the related model's key,
+    /// its `deleted_at` column, the columns of its `#[embed]` fields, and the columns that the
+    /// relations nested with [`with`](Self::with) match by, whether or not you name them. A
+    /// `#[belongs_to_many]` relation still reads its whole join row.
+    ///
+    /// The field of a column that the load leaves out holds a placeholder in place of the row's
+    /// value: `None`, zero, `false`, an empty string, empty bytes, JSON `null`, the nil UUID, or
+    /// the earliest date or time. A column of any other type, such as an enum, has no
+    /// placeholder, and leaving it out fails the load. A model's `save` writes only the fields
+    /// that changed, so saving a model loaded this way doesn't write the placeholders.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `self` isn't a relation method that `#[model]` generated.
+    #[track_caller]
+    fn only(self, columns: impl Columns<Self::Related>) -> Eager<M, Self::Related> {
+        Eager::of::<Self>().only(columns)
     }
 
     /// Returns the condition that a model has at least one related row, as a correlated `exists`
@@ -415,8 +438,20 @@ impl<M: Model, N: Model> Eager<M, N> {
 
     /// Adds clauses to the related query, like [`Relation::query`].
     pub fn query(mut self, clauses: impl FnOnce(Builder<N>) -> Builder<N>) -> Self {
+        let only = self.related.query.only.take();
         self.related.query = clauses(self.related.query);
+        self.related.query.only = only;
         self.related.has_clauses = true;
+        self
+    }
+
+    /// Reads only `columns` of each related row, like [`Relation::only`]. A later call replaces
+    /// the columns of an earlier one.
+    ///
+    /// When a query names the relation more than once, the one load reads the columns of every
+    /// mention, and every column when one mention names none.
+    pub fn only(mut self, columns: impl Columns<N>) -> Self {
+        self.related.query.only = Some(columns.names());
         self
     }
 }
@@ -444,6 +479,15 @@ impl<N> RelatedQuery<N> {
         for nested in &later.query.eager {
             add(&mut query.eager, Arc::clone(nested));
         }
+        // One mention that reads every column needs every column...
+        query.only = match (&self.query.only, &later.query.only) {
+            (Some(earlier), Some(later)) => {
+                let mut columns = earlier.clone();
+                columns.extend(later.iter().filter(|column| !earlier.contains(column)));
+                Some(columns)
+            }
+            _ => None,
+        };
 
         Self {
             query,
@@ -628,6 +672,10 @@ impl<M: Model, N: Model> Loader<M> for Eager<M, N> {
         }))
     }
 
+    fn parent_columns(&self) -> Option<Vec<&'static str>> {
+        Some(vec![self.relation.parent_column()])
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -694,6 +742,10 @@ impl<M: Model, N: Model> Loader<M> for Aggregated<M, N> {
             alias,
             location,
         )
+    }
+
+    fn parent_columns(&self) -> Option<Vec<&'static str>> {
+        Some(vec![self.eager.relation.parent_column()])
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -1278,6 +1330,9 @@ pub fn __method_id<F: 'static>(_: &F) -> TypeId {
 pub trait AnyRelation<P: Model, N: Model>: Send + Sync + 'static {
     /// Returns the relation's name, such as `User::posts`.
     fn name(&self) -> &'static str;
+
+    /// The column of the parent's table that the relation matches its rows by.
+    fn parent_column(&self) -> &'static str;
 
     /// Returns a query of the related rows of one parent.
     fn query(&self, parent: &P) -> Builder<N>;
@@ -2559,6 +2614,10 @@ where
         self.name
     }
 
+    fn parent_column(&self) -> &'static str {
+        self.parent_column
+    }
+
     fn query(&self, parent: &P) -> Builder<N> {
         let plan = self.plan();
         let mut query = parent
@@ -2772,12 +2831,17 @@ async fn related_rows<N: Model, K, J: JoinItem<N>>(
 where
     K: Clone + Decode + IntoExpr + Send + 'static,
 {
+    let chosen = chosen_columns(&query).map_err(|error| error.at(location))?;
     if keys.is_empty() {
         return Ok(Vec::new());
     }
     let use_write_connection = query.uses_write_connection();
     let loaders = query.eager.clone();
-    let mut rows = query.model_rows().called_at(location);
+    let mut rows = match &chosen {
+        Some(chosen) => query.chosen_rows(chosen),
+        None => query.model_rows(),
+    }
+    .called_at(location);
     rows.select.columns.push(plan.through_column().alias(THROUGH));
     J::__select(&mut rows.select.columns);
     let per_parent = rows.select.limit.is_some() || rows.select.offset.is_some();
@@ -2787,7 +2851,16 @@ where
     let mut related = Vec::new();
     for (batch, reader) in batches {
         for row in &batch {
-            related.push(reader.read::<Related<K, N, J>>(row)?);
+            related.push(match &chosen {
+                Some(chosen) => reader.read_with(row, |row| {
+                    Ok(Related(
+                        row.try_get(THROUGH)?,
+                        N::__from_chosen(row, chosen)?,
+                        J::__decode(row)?,
+                    ))
+                })?,
+                None => reader.read::<Related<K, N, J>>(row)?,
+            });
         }
     }
 
@@ -2802,6 +2875,49 @@ where
         .zip(models)
         .map(|((key, join), model)| (key, model, join))
         .collect())
+}
+
+/// Returns the columns of `N` that `query` reads when [`Eager::only`] named some, in the model's
+/// field order, or `None` when it reads every column.
+///
+/// Besides the named columns, the query reads the columns the model can't do without: its key,
+/// its `deleted_at` column, the columns of its `#[embed]` fields, and the columns that the
+/// query's own loaders match by. A loader that can't name its columns makes the query read
+/// every column.
+///
+/// # Errors
+///
+/// Returns an error when a column that the query leaves out has a type without a placeholder.
+fn chosen_columns<N: Model>(query: &Builder<N>) -> Result<Option<Vec<&'static str>>> {
+    let Some(only) = &query.only else {
+        return Ok(None);
+    };
+    let mut kept: Vec<&'static str> = only.clone();
+    kept.push(N::META.key.name());
+    kept.extend(N::SOFT_DELETES.map(|deleted_at| deleted_at.name));
+    kept.extend(N::__EMBEDDED.iter().flat_map(|names| names.iter().copied()));
+    for loader in &query.eager {
+        let Some(columns) = loader.parent_columns() else {
+            return Ok(None);
+        };
+        kept.extend(columns);
+    }
+
+    let mut chosen = Vec::new();
+    for field in N::META.columns {
+        if kept.contains(&field.name) {
+            chosen.push(field.name);
+        } else if N::__lacks_placeholder(field.name) {
+            return Err(crate::error::fail(format!(
+                "`only` can't leave out `{}::{}`, because the column's type has no empty value to stand in for it; \
+                 add the column to `only`",
+                N::META.name,
+                field.field,
+            )));
+        }
+    }
+
+    Ok(Some(chosen))
 }
 
 /// Applies `query`'s limit and offset to each parent's rows.

@@ -172,6 +172,9 @@ pub struct Builder<M = ()> {
     pub(crate) timestamps: Timestamps,
     /// The table whose columns a model query returns, which its aggregates count distinct rows of.
     pub(crate) model_table: Option<&'static str>,
+    /// The model's columns that an eager load reads, when [`only`](crate::model::Eager::only)
+    /// names them. `None` reads every column.
+    pub(crate) only: Option<Vec<&'static str>>,
     model: PhantomData<fn() -> M>,
 }
 
@@ -182,6 +185,7 @@ impl<M> Clone for Builder<M> {
             creates: self.creates.clone(),
             timestamps: self.timestamps,
             model_table: self.model_table,
+            only: self.only.clone(),
             ..self.retyped()
         }
     }
@@ -396,6 +400,7 @@ impl<M> Builder<M> {
             creates: Creates::default(),
             timestamps: Timestamps::default(),
             model_table: None,
+            only: None,
             model: PhantomData,
         }
     }
@@ -412,6 +417,7 @@ impl<M> Builder<M> {
             creates: Creates::default(),
             timestamps: Timestamps::default(),
             model_table: None,
+            only: None,
             model: PhantomData,
         }
     }
@@ -427,6 +433,7 @@ impl<M> Builder<M> {
             creates: Creates::default(),
             timestamps: Timestamps::default(),
             model_table: None,
+            only: None,
             model: PhantomData,
         }
     }
@@ -443,6 +450,7 @@ impl<M> Builder<M> {
             creates: Creates::default(),
             timestamps: Timestamps::default(),
             model_table: None,
+            only: None,
             model: PhantomData,
         };
         let result = f(untyped);

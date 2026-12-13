@@ -325,6 +325,24 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         }))
         .chain(relations.iter().map(|relation| relation.unloaded(name)))
         .chain([quote!(__connection: ::core::default::Default::default())]);
+    let chosen = columns
+        .iter()
+        .map(|Column { ident, ty, name, .. }| {
+            quote_spanned!(ty.span()=> #ident: ::laravel::model::__chosen::<#ty>(__laravel_row, #name, __laravel_chosen)?)
+        })
+        .chain(embeds.iter().map(|embed| {
+            let Embed { ident, ty, .. } = embed;
+            let names = embed.names();
+            quote_spanned!(ty.span()=> #ident: <#ty as ::laravel::model::Embed>::__decode(__laravel_row, Self::#names)?)
+        }))
+        .chain(relations.iter().map(|relation| relation.unloaded(name)))
+        .chain([quote!(__connection: ::core::default::Default::default())]);
+    let embedded_names = embeds.iter().map(Embed::names);
+    let placeholder_checks = columns.iter().map(|Column { ty, name, .. }| {
+        quote_spanned!(ty.span()=> if __laravel_column == #name {
+            return <#ty as ::laravel::db::Decode>::__placeholder().is_none();
+        })
+    });
     let mut definitions = Vec::new();
     let mut methods = Vec::new();
     let mut lookups = Vec::new();
@@ -637,6 +655,20 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
 
             fn __connection(&self) -> &::laravel::model::__Connection {
                 &self.__connection
+            }
+
+            const __EMBEDDED: &'static [&'static [&'static str]] = &[#(Self::#embedded_names),*];
+
+            fn __from_chosen(
+                __laravel_row: &::laravel::db::Row,
+                __laravel_chosen: &[&'static str],
+            ) -> #result<Self> {
+                ::core::result::Result::Ok(Self { #(#chosen),* })
+            }
+
+            fn __lacks_placeholder(__laravel_column: &str) -> bool {
+                #(#placeholder_checks)*
+                false
             }
 
             fn __without_relations(&self) -> Self {

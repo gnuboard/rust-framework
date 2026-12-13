@@ -33,6 +33,8 @@ mod model_columns;
 #[cfg(feature = "database-sqlite")]
 mod model_databases;
 #[cfg(feature = "database-sqlite")]
+mod model_eager_columns;
+#[cfg(feature = "database-sqlite")]
 mod model_factories;
 #[cfg(feature = "database-sqlite")]
 mod model_filters;

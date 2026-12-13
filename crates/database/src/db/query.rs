@@ -228,7 +228,12 @@ pub(crate) struct RowReader {
 
 impl RowReader {
     pub(crate) fn read<T: FromRow>(&self, row: &Row) -> Result<T> {
-        super::row::read(row, self.connection.as_ref()).map_err(|error| match self.location {
+        self.read_with(row, T::from_row)
+    }
+
+    /// Maps `row` with `make` in place of [`FromRow::from_row`].
+    pub(crate) fn read_with<T: FromRow>(&self, row: &Row, make: impl FnOnce(&Row) -> Result<T>) -> Result<T> {
+        super::row::read_with(row, self.connection.as_ref(), make).map_err(|error| match self.location {
             Some(location) => error.at(location),
             None => error,
         })
