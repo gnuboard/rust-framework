@@ -355,7 +355,7 @@ println!("{}", users.output());
 <a name="this-process"></a>
 ## This process's memory
 
-To record how much memory a long task took, as PHP's `memory_get_usage()` measures a script, read the memory your own process holds before and after it. `process::memory_usage` returns the process's resident memory in bytes on Linux, and `None` elsewhere. `process::peak_memory_usage` returns the most it has held, on any Unix system:
+To record how much memory a long task took, as PHP's `memory_get_usage()` measures a script, read the memory your own process holds before and after it. `process::memory_usage` returns the memory the process holds in RAM, in bytes, on Linux, macOS, and Windows, and `None` elsewhere. `process::peak_memory_usage` returns the most it has held, on any Unix system and on Windows:
 
 ```rust
 use laravel::process;

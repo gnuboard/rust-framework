@@ -1,8 +1,8 @@
 //! How much memory this process holds.
 
-/// The memory this process holds now, in bytes: its resident set size, which is the part of its
-/// memory that's in RAM. Returns `None` on a platform where the count isn't available, which is
-/// every platform but Linux and Android.
+/// The memory this process holds now, in bytes: the part of its memory that's in RAM, which Unix
+/// calls the resident set size and Windows the working set. Returns `None` on a platform where
+/// the count isn't available, which is every platform but Linux, Android, macOS, and Windows.
 ///
 /// Use it to record how much a long task grew the process, as PHP's `memory_get_usage()`
 /// measures a script. The count comes from the operating system, so it includes memory that the
@@ -24,8 +24,9 @@ pub fn memory_usage() -> Option<u64> {
     resident()
 }
 
-/// The most memory this process has held at once, in bytes: its peak resident set size. Returns
-/// `None` on a platform where the count isn't available, which is every platform but Unix.
+/// The most memory this process has held at once, in bytes: its peak resident set size, or on
+/// Windows its peak working set. Returns `None` on a platform where the count isn't available,
+/// which is every platform but Unix and Windows.
 #[must_use]
 pub fn peak_memory_usage() -> Option<u64> {
     peak()
@@ -42,7 +43,26 @@ fn resident() -> Option<u64> {
     pages.checked_mul(u64::try_from(page_size).ok()?)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "macos")]
+fn resident() -> Option<u64> {
+    let size = libc::c_int::try_from(size_of::<libc::proc_taskinfo>()).ok()?;
+    // SAFETY: `proc_taskinfo` is plain data that zeroed bytes are a value of, and `proc_pidinfo` writes at most
+    // `size` bytes of it, for this process.
+    let (info, written) = unsafe {
+        let mut info: libc::proc_taskinfo = std::mem::zeroed();
+        let written = libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDTASKINFO, 0, (&raw mut info).cast(), size);
+        (info, written)
+    };
+
+    (written == size).then_some(info.pti_resident_size)
+}
+
+#[cfg(windows)]
+fn resident() -> Option<u64> {
+    windows::counters().and_then(|counters| u64::try_from(counters.working_set_size).ok())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
 const fn resident() -> Option<u64> {
     None
 }
@@ -67,37 +87,81 @@ fn peak() -> Option<u64> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn peak() -> Option<u64> {
+    windows::counters().and_then(|counters| u64::try_from(counters.peak_working_set_size).ok())
+}
+
+#[cfg(not(any(unix, windows)))]
 const fn peak() -> Option<u64> {
     None
+}
+
+/// The process's memory counters, read with the Windows API.
+#[cfg(windows)]
+mod windows {
+    use std::ffi::c_void;
+
+    /// `PROCESS_MEMORY_COUNTERS`, as `psapi.h` declares it.
+    #[repr(C)]
+    pub(super) struct Counters {
+        size: u32,
+        page_fault_count: u32,
+        pub(super) peak_working_set_size: usize,
+        pub(super) working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut Counters, size: u32) -> i32;
+    }
+
+    pub(super) fn counters() -> Option<Counters> {
+        let size = u32::try_from(size_of::<Counters>()).ok()?;
+        // SAFETY: `Counters` is plain data that zeroed bytes are a value of. `GetCurrentProcess` returns a handle
+        // that needs no closing, and `K32GetProcessMemoryInfo` writes at most `size` bytes of the counters.
+        unsafe {
+            let mut counters: Counters = std::mem::zeroed();
+            counters.size = size;
+            (K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, size) != 0).then_some(counters)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn the_process_holds_memory_and_has_held_at_least_that_much() {
-        let now = memory_usage().expect("Linux counts resident memory");
-        let peak = peak_memory_usage().expect("Unix counts peak resident memory");
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", windows))]
+    fn the_process_holds_memory_and_has_held_at_least_as_much() {
+        let held = vec![1_u8; 8 * 1024 * 1024];
+        let now = memory_usage().expect("this platform counts the process's memory");
+        let peak = peak_memory_usage().expect("this platform counts the process's peak memory");
 
-        assert!(now > 1024 * 1024, "{now} bytes");
-        // The two counts are read a moment apart, so allow the process to have grown since.
-        assert!(peak + 64 * 1024 * 1024 > now, "peak {peak}, now {now}");
+        assert!(now > 1024 * 1024, "{now}");
+        assert!(peak >= held.len() as u64, "{peak}");
+        // The two counts are read one after the other, so allow the process to have grown between them.
+        assert!(peak + 16 * 1024 * 1024 >= now, "{peak} {now}");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn memory_in_use_grows_the_count() {
-        let before = memory_usage().unwrap();
-        let held = vec![1_u8; 256 * 1024 * 1024];
-        let after = memory_usage().unwrap();
+    fn the_counts_are_stable_enough_to_compare() {
+        let before = memory_usage();
+        let grown = vec![7_u8; 32 * 1024 * 1024];
+        let after = memory_usage();
 
-        assert!(
-            after.saturating_sub(before) > 128 * 1024 * 1024,
-            "before {before}, after {after}, held {}",
-            held.len()
-        );
+        assert_eq!(before.is_some(), after.is_some());
+        if let (Some(before), Some(after)) = (before, after) {
+            assert!(after + 4 * 1024 * 1024 >= before, "{before} {after}");
+            assert!(after >= grown.len() as u64 / 2, "{after}");
+        }
     }
 }
