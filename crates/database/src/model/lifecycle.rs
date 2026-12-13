@@ -6,7 +6,7 @@ use futures_util::future::BoxFuture;
 
 use super::{Column, Entries, Model};
 use crate::Result;
-use crate::db::{IntoExpr, Value, Values};
+use crate::db::{Decode, IntoExpr, Value, Values};
 
 /// Code that runs before a model's writes.
 ///
@@ -131,6 +131,27 @@ impl<M> Draft<M> {
     pub(crate) fn merge(&mut self, entries: Entries<M>) {
         self.0.extend(entries);
     }
+}
+
+/// Reads `column` from `draft` as `#[model]` reads it to make a model without storing it: the
+/// value the draft holds, or else the placeholder of the column's type.
+///
+/// # Errors
+///
+/// Returns an error when the draft doesn't set the column and its type has no placeholder.
+#[doc(hidden)]
+pub fn __drafted<M, T: Decode + Clone + 'static>(draft: &Draft<M>, column: &'static str) -> Result<T> {
+    draft
+        .0
+        .value::<T>(column)
+        .cloned()
+        .or_else(T::__placeholder)
+        .ok_or_else(|| {
+            crate::error::fail(format!(
+                "a model can't be made without its `{column}` column, because the column's type has no empty value; \
+                 set the column"
+            ))
+        })
 }
 
 impl<M> Default for Draft<M> {

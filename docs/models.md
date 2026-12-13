@@ -1232,6 +1232,8 @@ pub async fn duplicate(flight: Flight) -> laravel::Result<Redirect> {
 }
 ```
 
+To hold a model that has no row at all, such as in a test of a method that reads its fields, build it with [`model::make`](factories.md#making-models-without-storing-them) in place of awaiting the create.
+
 <a name="updating-models"></a>
 ## Updating models
 

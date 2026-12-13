@@ -145,6 +145,15 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #(#idents: __laravel_row.try_get::<#types>(__laravel_names[#indexes])?,)*
                 })
             }
+
+            fn __drafted<M: 'static>(
+                __laravel_draft: &#laravel::Draft<M>,
+                __laravel_names: &'static [&'static str],
+            ) -> ::laravel::Result<Self> {
+                ::core::result::Result::Ok(Self {
+                    #(#idents: #laravel::__drafted::<M, #types>(__laravel_draft, __laravel_names[#indexes])?,)*
+                })
+            }
         }
 
         impl #name {

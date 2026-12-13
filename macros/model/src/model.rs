@@ -338,6 +338,18 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         .chain(relations.iter().map(|relation| relation.unloaded(name)))
         .chain([quote!(__connection: ::core::default::Default::default())]);
     let embedded_names = embeds.iter().map(Embed::names);
+    let drafted = columns
+        .iter()
+        .map(|Column { ident, ty, name, .. }| {
+            quote_spanned!(ty.span()=> #ident: ::laravel::model::__drafted::<Self, #ty>(__laravel_draft, #name)?)
+        })
+        .chain(embeds.iter().map(|embed| {
+            let Embed { ident, ty, .. } = embed;
+            let names = embed.names();
+            quote_spanned!(ty.span()=> #ident: <#ty as ::laravel::model::Embed>::__drafted::<Self>(__laravel_draft, Self::#names)?)
+        }))
+        .chain(relations.iter().map(|relation| relation.unloaded(name)))
+        .chain([quote!(__connection: ::core::default::Default::default())]);
     let placeholder_checks = columns.iter().map(|Column { ty, name, .. }| {
         quote_spanned!(ty.span()=> if __laravel_column == #name {
             return <#ty as ::laravel::db::Decode>::__placeholder().is_none();
@@ -669,6 +681,10 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             fn __lacks_placeholder(__laravel_column: &str) -> bool {
                 #(#placeholder_checks)*
                 false
+            }
+
+            fn __from_draft(__laravel_draft: &::laravel::model::Draft<Self>) -> #result<Self> {
+                ::core::result::Result::Ok(Self { #(#drafted),* })
             }
 
             fn __without_relations(&self) -> Self {

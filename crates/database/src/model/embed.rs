@@ -25,6 +25,11 @@ pub trait Embed: Clone + Send + Sync + Sized + 'static {
     /// Reads the struct from a row whose columns have the given `names`, in field order.
     #[doc(hidden)]
     fn __decode(row: &Row, names: &'static [&'static str]) -> Result<Self>;
+
+    /// Reads the struct from a draft whose columns have the given `names`, in field order, with
+    /// the placeholder of each field that the draft doesn't set.
+    #[doc(hidden)]
+    fn __drafted<M: 'static>(draft: &Draft<M>, names: &'static [&'static str]) -> Result<Self>;
 }
 
 /// The columns that one setter of a create or an update writes.

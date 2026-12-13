@@ -42,14 +42,15 @@ pub(crate) use laravel_database::model::*;
 pub use laravel_database::model::{
     __BelongsTo, __Connection, __Counts, __Date, __Embed, __Embedded, __Has, __HasMany, __Json, __MorphVariant,
     __PicksOrOwns, __Reaches, __ReachesRows, __Related, __RelationMethod, __Text, __Time, __Variant, __Vector,
-    __chosen, __concat_fields, __create_many, __delete, __destroy, __distinct_morphs, __find, __first_or_create,
-    __for_morph, __force_delete, __fresh, __hop, __insert, __is, __key, __load, __method_id, __morph_pair,
-    __prefixed_bytes, __prefixed_len, __prefixed_names, __query, __refresh, __require_columns, __restore, __serde,
-    __stamp, __trashed, __update_or_create, __update_values, __upsert, __value, AnyRelation, Assignments, Children,
-    ColumnsOf, CreateBuilder, Decrement, Definition, Embed, FillRef, FillTarget, Hop, Increment, Inverse, IsMorphQuery,
-    JoinColumn, JoinItem, JoinMorph, JoinMorphField, JoinMorphPath, JoinRows, JoinTable, MassUpdateBuilder, MorphField,
-    MorphPair, MorphParent, MorphShared, MorphSlot, MorphToRelation, Null, OfMany, Parent, ParentQuery, QueryTable,
-    RelationKeys, Scope, SerdeRename, Shared, Slot, UpdateBuilder, Updates, Variant, joined,
+    __chosen, __concat_fields, __create_many, __delete, __destroy, __distinct_morphs, __drafted, __find,
+    __first_or_create, __for_morph, __force_delete, __fresh, __hop, __insert, __is, __key, __load, __method_id,
+    __morph_pair, __prefixed_bytes, __prefixed_len, __prefixed_names, __query, __refresh, __require_columns, __restore,
+    __serde, __stamp, __trashed, __update_or_create, __update_values, __upsert, __value, AnyRelation, Assignments,
+    Children, ColumnsOf, CreateBuilder, Decrement, Definition, Embed, FillRef, FillTarget, Hop, Increment, Inverse,
+    IsMorphQuery, JoinColumn, JoinItem, JoinMorph, JoinMorphField, JoinMorphPath, JoinRows, JoinTable,
+    MassUpdateBuilder, MorphField, MorphPair, MorphParent, MorphShared, MorphSlot, MorphToRelation, Null, OfMany,
+    Parent, ParentQuery, QueryTable, RelationKeys, Scope, SerdeRename, Shared, Slot, UpdateBuilder, Updates, Variant,
+    joined,
 };
 #[doc(inline)]
 pub use laravel_database::model::{
@@ -61,7 +62,7 @@ pub use laravel_database::model::{
     KeySource, Many, ManyToMany, Meta, Model, ModelKey, ModelList, ModelNotFound, Morph, MorphEager, MorphKey,
     MorphMany, MorphOf, MorphOne, MorphQuery, MorphRelation, MorphTo, MorphToMany, MorphType, MorphedByMany, Numeric,
     Ordered, Relation, RelationCount, RelationQuery, Replica, SoftDeletes, Stamp, SyncChanges, Unique, UpdateValue,
-    Updated, without_events,
+    Updated, make, without_events,
 };
 
 /// Derives [`Fill`], which fills a model's columns from a struct's fields of the same names.

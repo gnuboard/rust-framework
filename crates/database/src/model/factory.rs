@@ -197,6 +197,23 @@ impl<M: Model> Factory<M> {
         self.build(&Scope::default(), 0).into()
     }
 
+    /// Builds one model from the definition and the factory's states without storing it, as PHP
+    /// Laravel's `make` does. See [`make`](super::make) for what the model holds.
+    ///
+    /// Nothing is written: a parent that the definition would create is left out, so its foreign
+    /// key holds a placeholder, and neither the factory's children nor its `after_creating`
+    /// callbacks run. To make the model with other columns, pass the create to
+    /// [`make`](super::make), such as `model::make(Post::factory().create().title("Hi"))`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when called outside an application, because the application holds the factory's fake
+    /// data.
+    #[track_caller]
+    pub fn make(self) -> BoxFuture<'static, Result<M>> {
+        self.build(&Scope::default(), 0).make()
+    }
+
     #[doc(hidden)]
     pub fn __parent(self) -> Parent<M> {
         let scope = Scope::current();

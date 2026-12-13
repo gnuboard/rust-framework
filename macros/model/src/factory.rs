@@ -108,6 +108,15 @@ pub(crate) fn expand(model: Path, item: ItemStruct) -> syn::Result<TokenStream> 
             #vis fn create(self) -> #create {
                 self.0.create()
             }
+
+            /// Build one model without storing it, with placeholders in the columns that
+            /// nothing set.
+            #[track_caller]
+            #vis fn make(
+                self,
+            ) -> impl ::core::future::Future<Output = ::laravel::Result<#model>> + ::core::marker::Send + 'static {
+                self.0.make()
+            }
         }
 
         impl #laravel::IntoParent<#model> for #ident {

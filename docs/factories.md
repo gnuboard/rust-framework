@@ -8,6 +8,7 @@
 - [Creating models with factories](#creating-models-with-factories)
     - [Overriding columns](#overriding-columns)
     - [Sequences](#sequences)
+    - [Making models without storing them](#making-models-without-storing-them)
 - [Factory relationships](#factory-relationships)
     - [Has one and has many](#has-one-and-has-many)
     - [Belongs to](#belongs-to)
@@ -260,6 +261,31 @@ let users = User::factory()
     .create()
     .await?;
 ```
+
+<a name="making-models-without-storing-them"></a>
+### Making models without storing them
+
+Sometimes a test needs a model but not its row: to check how a [resource](responses.md) serializes it, or to call one of its methods. `make` builds the model from the definition and the factory's states without touching the database:
+
+```rust
+use app::models::Post;
+
+let post = Post::factory().make().await?;
+```
+
+Nothing is written, so the model holds only what the definition and the states set. The other fields hold a placeholder in place of what the database would give them: `None`, zero, `false`, an empty string, the nil UUID, or the Unix epoch. That includes the key, unless your application generates it as it does a UUID, and the timestamps. A parent that the definition would create, such as `user: User::factory()`, isn't created, so its foreign key holds a placeholder too, and neither [`has`](#has-one-and-has-many) children nor [`after_creating`](#after-creating-callbacks) callbacks run. No model hook runs and no event is dispatched.
+
+To make a model from any create, with or without a factory, pass the create to `model::make`:
+
+```rust
+use laravel::model::{self, create};
+
+let post = model::make(create!(Post { user_id: 7, title: "Hello" })).await?;
+
+let popular = model::make(Post::factory().create().votes(100)).await?;
+```
+
+A column whose type has no placeholder, such as an [enum](models.md#enum-columns), must be set, and `make` returns an error that names the column when it isn't.
 
 <a name="factory-relationships"></a>
 ## Factory relationships

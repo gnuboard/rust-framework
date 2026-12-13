@@ -442,6 +442,66 @@ impl<M: Model> CreateBuilder<M> {
     }
 }
 
+impl<M: Model> CreateBuilder<M> {
+    /// Builds the model from the columns the create sets, without storing it, like [`make`].
+    pub fn make(self) -> BoxFuture<'static, Result<M>> {
+        let Self {
+            attributes,
+            mut values,
+            creates,
+            location,
+            ..
+        } = self;
+
+        Box::pin(async move {
+            values.forget_row_creates();
+            let mut draft = draft(attributes, values, creates, location).await?;
+            if draft.get(M::META.key).is_none()
+                && let KeySource::Generated(key) = M::Key::source()
+            {
+                draft.set(M::META.key, key);
+            }
+
+            M::__from_draft(&draft).map_err(|error| error.at(location))
+        })
+    }
+}
+
+/// Builds a model from `values` without storing it, so a test or a resource can hold a model that
+/// has no row. PHP Laravel's `make` does the same.
+///
+/// The `values` are what a create accepts: a create builder, such as `Post::create().title("Hi")`
+/// or `create!(Post { title: "Hi" })`, or a struct that derives [`Fill`]. A factory makes its
+/// model with [`Factory::make`](super::Factory::make).
+///
+/// The model's fields hold the values that were set. Making a model runs no query, so the other
+/// fields hold placeholders in place of what the database would give them: `None`, zero, `false`,
+/// an empty string, empty bytes, JSON `null`, the nil UUID, the Unix epoch, or the earliest date
+/// or time. That includes the key, unless the application generates it, as it does a UUID, and
+/// the timestamps. The model's relations aren't loaded.
+///
+/// No hook runs and no event is dispatched. A value that would create a related row, such as a
+/// parent from a factory, is left out, and so are the callbacks and the children of a create.
+///
+/// ```no_run
+/// # use laravel::model::{self, model};
+/// # #[model] pub struct Post { pub id: i64, pub title: String, pub votes: i64 }
+/// # async fn example() -> laravel::Result<()> {
+/// let post = model::make(Post::create().title("Hello")).await?;
+///
+/// assert_eq!((post.id, post.title.as_str(), post.votes), (0, "Hello", 0));
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// Returns an error when a value fails to resolve, or when a column that isn't set has a type
+/// without a placeholder, such as an enum. Set such a column.
+#[track_caller]
+pub fn make<M: Model>(values: impl IntoCreate<M>) -> BoxFuture<'static, Result<M>> {
+    values.__into_create(Location::caller()).make()
+}
+
 /// Returns the columns to insert. Values in `values` replace those in `attributes`, and values in
 /// `creates` replace both.
 async fn draft<M: Model>(

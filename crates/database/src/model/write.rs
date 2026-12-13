@@ -459,6 +459,12 @@ impl<M: Model> Assignments<M> {
         self.pending.retain(|value| !replaced(value.column));
     }
 
+    /// Drops the values that create a row when they resolve, such as a parent from a factory,
+    /// without resolving them.
+    pub(super) fn forget_row_creates(&mut self) {
+        self.pending.retain(|value| !value.creates_row);
+    }
+
     /// Returns whether resolving any value creates a row, ignoring the columns that `replaced`
     /// names.
     pub(super) fn creates_rows(&self, replaced: impl Fn(&str) -> bool) -> bool {

@@ -40,7 +40,7 @@ pub use self::column::{__Date, __Json, __Text, __Time, __Vector, QueryTable};
 pub use self::column::{Column, ComparableList, ComparableTo};
 #[doc(hidden)]
 pub use self::create::{__Related, __create_many, __require_columns, CreateBuilder, Parent};
-pub use self::create::{CreateMany, IntoCreate, IntoParent, IntoRow, Replica};
+pub use self::create::{CreateMany, IntoCreate, IntoParent, IntoRow, Replica, make};
 #[doc(hidden)]
 pub use self::embed::{
     __Embed, __Embedded, __concat_fields, __prefixed_bytes, __prefixed_len, __prefixed_names, ColumnsOf, Embed,
@@ -54,7 +54,7 @@ pub use self::faker::{FakeInteger, Faker, Unique};
 pub use self::join_row::{IntoJoinValue, JoinRow, JoinValues, Joined, JoinedQuery};
 #[doc(hidden)]
 pub use self::join_row::{JoinColumn, JoinItem};
-pub use self::lifecycle::{Change, Changes, Created, Deleted, Draft, Hooks, Updated, without_events};
+pub use self::lifecycle::{__drafted, Change, Changes, Created, Deleted, Draft, Hooks, Updated, without_events};
 pub use self::loaded::{
     BelongsTo, BelongsToMany, HasMany, HasManyThrough, HasOne, HasOneThrough, MorphMany, MorphOne, MorphToMany,
     MorphedByMany,
@@ -161,6 +161,11 @@ pub trait Model:
     /// Whether the type of `column` has no placeholder, so a load can't leave the column out.
     #[doc(hidden)]
     fn __lacks_placeholder(column: &str) -> bool;
+
+    /// Builds the model from the columns that `draft` sets. The fields of the other columns hold
+    /// their types' placeholders.
+    #[doc(hidden)]
+    fn __from_draft(draft: &Draft<Self>) -> crate::Result<Self>;
 
     /// Calls the model's `without_relations`, for code that only knows `M: Model`.
     #[doc(hidden)]
