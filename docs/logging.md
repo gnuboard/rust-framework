@@ -8,6 +8,7 @@
     - [Channel levels and formats](#channel-levels-and-formats)
 - [Writing log messages](#writing-log-messages)
     - [Structured fields](#structured-fields)
+- [Named channels](#named-channels)
 - [Request context](#request-context)
     - [Request IDs](#request-ids)
     - [Commands, jobs, and scheduled tasks](#command-context)
@@ -185,6 +186,56 @@ Structured fields accept numbers, strings, and booleans directly. To log another
 ```rust
 tracing::warn!(%user.email, ?user.email_verified_at, "The welcome email bounced");
 ```
+
+<a name="named-channels"></a>
+## Named channels
+
+Some records belong somewhere of their own instead of the application's log, such as an audit trail in a database table. For those, define a named channel, as you would in the `channels` of a PHP Laravel application's `config/logging.php`, and write to it with `laravel::logging::channel`:
+
+```rust
+laravel::logging::channel("audit")
+    .await?
+    .info("order.refunded", serde_json::json!({ "order_id": 42 }))
+    .await?;
+```
+
+A channel's logger has a method for each of Laravel's levels, from `debug` to `emergency`. Its handlers write each record, and its processors may change the record first, as in Monolog. Handlers are asynchronous, and writing a record awaits them, so the code that writes it learns of a handler's error.
+
+Define the channel in your logging configuration, with the name of the driver that creates its logger and, optionally, the lowest level it writes:
+
+```rust
+use laravel::config::logging::NamedChannel;
+use laravel::logging::Level;
+
+logging.add_channel("audit", NamedChannel::custom("audit-table").level(Level::Info));
+```
+
+Then register the driver. Its factory receives the container and the channel's definition, and returns the channel's logger the first time the channel is used:
+
+```rust
+use laravel::logging::{Handler, Logger, Record};
+
+struct WriteToAuditTable;
+
+impl Handler for WriteToAuditTable {
+    async fn handle(&self, record: &Record) -> laravel::Result<bool> {
+        // Insert `record.message` and `record.context` into the table...
+
+        Ok(false)
+    }
+}
+
+.with_services(|app| {
+    app.log_channels().extend("audit-table", async |_app, channel| {
+        let mut logger = Logger::new(channel.name());
+        logger.push_handler(WriteToAuditTable);
+
+        Ok(logger)
+    });
+})
+```
+
+A handler returns `true` to keep a record from the handlers pushed before it. Two drivers are built in: `NamedChannel::stack()` writes each record to the application's log, with the channel's name, and `NamedChannel::null()` drops it. A channel without configuration still resolves when a driver is registered under the channel's own name. In a test, `laravel::logging::manager().set("audit", logger)` puts a logger of your own in a channel's place.
 
 <a name="request-context"></a>
 ## Request context

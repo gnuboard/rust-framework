@@ -1192,6 +1192,7 @@ fn assemble(
         middleware,
         mut routing,
         views,
+        log_channels,
         logging: log_layers,
         errors,
         head,
@@ -1271,6 +1272,8 @@ fn assemble(
     }
     let mail = crate::mail::MailManager::new(&shared.config.mail, &mail, &shared.services.container());
     shared.services.insert(Arc::new(mail));
+    let logs = crate::logging::LogManager::new(&shared.config.logging, log_channels, &shared.services.container());
+    shared.services.insert(Arc::new(logs));
     if !queue_bound {
         let manager = crate::queue::QueueManager::new(
             &shared.config.queue,

@@ -36,6 +36,7 @@ mod feature;
 mod feature_database;
 mod feature_templates;
 mod hashing;
+mod log_channels;
 mod logging;
 mod lottery;
 mod module_layers;

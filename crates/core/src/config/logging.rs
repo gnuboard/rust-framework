@@ -47,6 +47,7 @@
 //! `FORCE_COLOR=1` to keep colors when output is piped. A nonempty `NO_COLOR` turns colors off,
 //! even when `FORCE_COLOR` is set. Files and JSON lines are never colored.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -97,6 +98,76 @@ pub struct Logging {
     /// How many days of files the `daily` channel keeps, or `0` to keep every file.
     #[env("LOG_DAILY_DAYS", default = 14)]
     pub days: usize,
+    /// The named channels that [`laravel::logging::channel`](crate::logging::channel) returns a
+    /// logger for, keyed by name, as the `channels` of PHP Laravel's `config/logging.php` are. Add
+    /// one with [`add_channel`](Self::add_channel).
+    #[section(default = BTreeMap::new())]
+    pub named: BTreeMap<String, NamedChannel>,
+}
+
+impl Logging {
+    /// Defines a named channel, replacing any channel with the same name.
+    ///
+    /// ```
+    /// use laravel::config::logging::{Logging, NamedChannel};
+    /// use laravel::logging::Level;
+    ///
+    /// fn logging(logging: &mut Logging) {
+    ///     logging
+    ///         .add_channel("audit", NamedChannel::custom("audit-table").level(Level::Info))
+    ///         .add_channel("orders", NamedChannel::stack());
+    /// }
+    /// ```
+    pub fn add_channel(&mut self, name: impl Into<String>, channel: NamedChannel) -> &mut Self {
+        self.named.insert(name.into(), channel);
+        self
+    }
+}
+
+/// A named channel: the driver that creates its logger, and the lowest level it writes.
+///
+/// | Driver | The channel's logger |
+/// | --- | --- |
+/// | `stack` | Writes each record to the application's log, with the channel's name |
+/// | `null` | Drops each record |
+/// | Any other name | Is created by the driver registered under that name with [`Channels::extend`](crate::logging::Channels::extend) |
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct NamedChannel {
+    /// The name of the driver that creates the channel's logger, matched case-insensitively.
+    pub driver: String,
+    /// The lowest level the channel writes. The default is `debug`, which is every level.
+    pub level: crate::logging::Level,
+}
+
+impl NamedChannel {
+    /// A channel whose logger a registered driver creates, as a `custom` channel's `via` class
+    /// does in PHP Laravel.
+    pub fn custom(driver: impl Into<String>) -> Self {
+        Self {
+            driver: driver.into(),
+            level: crate::logging::Level::Debug,
+        }
+    }
+
+    /// A channel that writes its records to the application's log.
+    #[must_use]
+    pub fn stack() -> Self {
+        Self::custom(crate::logging::STACK)
+    }
+
+    /// A channel that drops its records.
+    #[must_use]
+    pub fn null() -> Self {
+        Self::custom(crate::logging::NULL)
+    }
+
+    /// Sets the lowest level the channel writes.
+    #[must_use]
+    pub const fn level(mut self, level: crate::logging::Level) -> Self {
+        self.level = level;
+        self
+    }
 }
 
 /// Reads the channels that `LOG_CHANNEL` lists, each with the level from its own variable.

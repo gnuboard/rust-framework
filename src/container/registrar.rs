@@ -70,6 +70,7 @@ pub struct Registrar {
     pub(crate) features: crate::feature::Drivers,
     pub(crate) cache: crate::cache::Drivers,
     pub(crate) mail: crate::mail::Drivers,
+    pub(crate) log_channels: crate::logging::Channels,
     pub(crate) queue: crate::queue::Drivers,
     pub(crate) workflow: crate::workflow::Drivers,
     pub(crate) social: crate::auth::social::Drivers,
@@ -107,6 +108,7 @@ impl Registrar {
             features: crate::feature::Drivers::default(),
             cache: crate::cache::Drivers::default(),
             mail: crate::mail::Drivers::default(),
+            log_channels: crate::logging::Channels::default(),
             queue: crate::queue::Drivers::default(),
             workflow: crate::workflow::Drivers::default(),
             social: crate::auth::social::Drivers::default(),
@@ -338,6 +340,38 @@ impl Registrar {
     /// ```
     pub const fn mail(&mut self) -> &mut crate::mail::Drivers {
         &mut self.mail
+    }
+
+    /// Returns the log channel drivers, to register the driver that creates a named channel's
+    /// logger. The driver's factory runs on the channel's first use.
+    ///
+    /// ```
+    /// use laravel::container::Registrar;
+    /// use laravel::foundation::ServiceProvider;
+    /// use laravel::logging::{Handler, Logger, Record};
+    ///
+    /// struct WriteToAuditTable;
+    ///
+    /// impl Handler for WriteToAuditTable {
+    ///     async fn handle(&self, _record: &Record) -> laravel::Result<bool> {
+    ///         Ok(false)
+    ///     }
+    /// }
+    ///
+    /// struct AuditProvider;
+    ///
+    /// impl ServiceProvider for AuditProvider {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.log_channels().extend("audit", async |_app, channel| {
+    ///             let mut logger = Logger::new(channel.name());
+    ///             logger.push_handler(WriteToAuditTable);
+    ///             Ok(logger)
+    ///         });
+    ///     }
+    /// }
+    /// ```
+    pub const fn log_channels(&mut self) -> &mut crate::logging::Channels {
+        &mut self.log_channels
     }
 
     /// Returns the social login providers, to register a provider under a name, such as `gitlab`.
