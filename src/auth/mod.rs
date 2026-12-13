@@ -64,9 +64,11 @@ pub(crate) use laravel_http::auth::*;
 pub use laravel_http::auth::{__Page, __PageKind, __VerifiedUser, __authenticated, __private};
 #[doc(inline)]
 pub use laravel_http::auth::{
-    Ability, Access, Auth, AuthConfig, Authenticatable, Authenticate, AuthenticateVia, Authenticated, Authorizable,
-    Decision, MustVerifyEmail, PendingAttempt, PendingLogin, RedirectIfAuthenticated, RememberToken, RequestGuard,
-    RequireVerifiedEmail, Unauthenticated, UserProvider, events, has_verified_email, page, policy,
+    Ability, Access, Auth, AuthConfig, Authenticatable, Authenticate, AuthenticateSession, AuthenticateVia,
+    AuthenticateWithBasicAuth, Authenticated, Authorizable, Authorize, Decision, EnsureEmailIsVerified,
+    InvalidBasicCredentials, MustVerifyEmail, PendingAttempt, PendingLogin, RedirectAuthenticatedTo,
+    RedirectIfAuthenticated, RememberToken, RequestGuard, RequirePassword, RequireVerifiedEmail, Unauthenticated,
+    UserProvider, events, has_verified_email, page, policy,
 };
 
 pub use self::passwords::{Passwords, ResetPasswordEmail};

@@ -95,6 +95,31 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
             Ok(user.map(|user| self.verified.is_none_or(|verified| verified(&user))))
         })
     }
+
+    fn attempt<'a>(
+        &'a self,
+        request: &'a Request,
+        login: &'a str,
+        password: &'a Password,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            let auth = Auth::<U>::of(request.parts()).await?;
+            match auth.attempt(login, password).await {
+                Ok(_) => Ok(true),
+                Err(error) if error.is::<InvalidInput>() => Ok(false),
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    fn password_changed<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            let auth = Auth::<U>::of(request.parts()).await?;
+            auth.user().await?;
+
+            Ok(auth.current().password_changed)
+        })
+    }
 }
 
 /// A user that a source other than the session authenticated for this request. The source is
@@ -284,6 +309,9 @@ struct Current<U> {
     user: Loaded<U>,
     remember_token: Option<String>,
     via_remember: bool,
+    /// Whether the session or the remember cookie held a login from before the user's password
+    /// changed, which logged nobody in.
+    password_changed: bool,
 }
 
 /// Whether the request has loaded its user yet. Holding the user in an `Arc` lets `Auth` clone it
@@ -470,6 +498,7 @@ impl<U: Authenticatable> Auth<U> {
                 user,
                 remember_token: None,
                 via_remember: false,
+                password_changed: false,
             }),
             shares_user,
         })))
@@ -826,6 +855,7 @@ impl<U: Authenticatable> Auth<U> {
                 user: Loaded::Guest,
                 remember_token: None,
                 via_remember: false,
+                password_changed: false,
             },
         );
         // Drop the logged-out user after the lock, since the user type's `Drop` is application code...
@@ -849,6 +879,7 @@ impl<U: Authenticatable> Auth<U> {
                     state.session.invalidate()?;
                     self.forget_remember_cookie(state);
                     if let Some(user) = stale {
+                        self.current().password_changed = true;
                         emit(CurrentDeviceLoggedOut { user }).await;
                     }
 
@@ -872,9 +903,15 @@ impl<U: Authenticatable> Auth<U> {
         }
 
         let user = state.provider.find(&remembered.id).await?.filter(|user| {
-            user.remember_token()
-                .is_some_and(|token| bool::from(token.as_bytes().ct_eq(remembered.token.as_bytes())))
-                && fingerprint_matches(state, user, &remembered.fingerprint)
+            let remembered_user = user
+                .remember_token()
+                .is_some_and(|token| bool::from(token.as_bytes().ct_eq(remembered.token.as_bytes())));
+            let unchanged = fingerprint_matches(state, user, &remembered.fingerprint);
+            if remembered_user && !unchanged {
+                self.current().password_changed = true;
+            }
+
+            remembered_user && unchanged
         });
 
         match user {

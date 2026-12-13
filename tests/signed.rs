@@ -269,3 +269,59 @@ async fn urls_cant_be_signed_without_a_key() {
 
     assert!(error.to_string().contains("without an `APP_KEY`"), "{error}");
 }
+
+#[tokio::test]
+async fn relative_signatures_cover_the_path_and_the_query_alone() {
+    let key = Encrypter::generate_key(Cipher::Aes256Cbc);
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config({
+            let key = key.clone();
+            move |config, _| {
+                config.app.key = Some(key);
+                config.session.driver = Driver::Memory;
+            }
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route
+                    .get("/relative/{user}", unsubscribe)
+                    .middleware(ValidateSignature::relative());
+                route
+                    .get("/tracked/{user}", unsubscribe)
+                    .middleware(ValidateSignature::ignore(["utm_source"]).relative());
+                route.get("/absolute/{user}", unsubscribe).middleware(ValidateSignature);
+            });
+        })
+        .create();
+    // PHP Laravel signs a relative URL as the path and the query string, without the scheme and host.
+    let sign = |url: &str| laravel::crypt::hmac::sign(key.as_bytes(), [url]);
+
+    let signature = sign("/relative/1?plan=pro");
+    app.get(format!("/relative/1?plan=pro&signature={signature}"))
+        .await
+        .assert_ok()
+        .assert_see("Unsubscribed 1");
+    // The signature holds whatever host the request arrives at, even one in another case and with its port...
+    app.get(format!("/relative/1?plan=pro&signature={signature}"))
+        .header("host", "LOCALHOST:80")
+        .await
+        .assert_ok();
+    app.get(format!("/relative/2?plan=pro&signature={signature}"))
+        .await
+        .assert_forbidden();
+    app.get(format!("/relative/1?plan=free&signature={signature}"))
+        .await
+        .assert_forbidden();
+
+    let signature = sign("/tracked/1");
+    app.get(format!("/tracked/1?utm_source=mail&signature={signature}"))
+        .await
+        .assert_ok();
+
+    // A route that validates absolute URLs doesn't accept a relative signature...
+    let signature = sign("/absolute/1");
+    app.get(format!("/absolute/1?signature={signature}"))
+        .await
+        .assert_forbidden();
+}

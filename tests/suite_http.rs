@@ -2,6 +2,7 @@
 
 mod support;
 
+mod auth_middleware;
 mod authentication;
 mod authorization;
 mod broadcast;
@@ -19,6 +20,7 @@ mod http_client_retries;
 mod http_client_uploads;
 mod inertia;
 mod middleware_functions;
+mod precognition;
 mod rate_limiting;
 mod rate_limiting_fixed_window;
 mod request_bearer;

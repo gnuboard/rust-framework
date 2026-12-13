@@ -49,6 +49,30 @@ impl ValidateSignature {
     {
         ValidateSignatureIgnoring {
             ignore: parameters.into_iter().map(Into::into).collect(),
+            relative: false,
+        }
+    }
+
+    /// Validate a signature that covers only the path and the query string, not the scheme and
+    /// host, as PHP Laravel's `signed:relative` middleware does. Use it for URLs that PHP Laravel
+    /// signed with `absolute: false`, which stay valid when the application's domain changes.
+    ///
+    /// ```
+    /// # use laravel::routing::Router;
+    /// use laravel::http::middleware::ValidateSignature;
+    ///
+    /// # async fn unsubscribe() {}
+    /// # fn routes(route: &mut Router) {
+    /// route
+    ///     .get("/unsubscribe/{user}", unsubscribe)
+    ///     .middleware(ValidateSignature::relative());
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn relative() -> ValidateSignatureIgnoring {
+        ValidateSignatureIgnoring {
+            ignore: Vec::new(),
+            relative: true,
         }
     }
 }
@@ -68,6 +92,7 @@ impl Middleware for ValidateSignature {
 #[derive(Debug, Clone, Default)]
 pub struct ValidateSignatureIgnoring {
     ignore: Vec<String>,
+    relative: bool,
 }
 
 impl ValidateSignatureIgnoring {
@@ -81,13 +106,24 @@ impl ValidateSignatureIgnoring {
         self.ignore.extend(parameters.into_iter().map(Into::into));
         self
     }
+
+    /// Validate a signature that covers only the path and the query string, as
+    /// [`ValidateSignature::relative`] does.
+    #[must_use]
+    pub const fn relative(mut self) -> Self {
+        self.relative = true;
+        self
+    }
 }
 
 impl Middleware for ValidateSignatureIgnoring {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
-        request
-            .validate_signature(&self.ignore)
-            .map_err(|invalid| Error::new(403, invalid))?;
+        let valid = if self.relative {
+            request.validate_relative_signature(&self.ignore)
+        } else {
+            request.validate_signature(&self.ignore)
+        };
+        valid.map_err(|invalid| Error::new(403, invalid))?;
 
         Ok(next.run(request).await)
     }

@@ -327,6 +327,29 @@ impl Session {
         Ok(())
     }
 
+    /// Records that the user confirmed their password now, as PHP Laravel's
+    /// `$request->session()->passwordConfirmed()` does. Call it after your handler has checked the
+    /// password, such as with [`Auth::check_password`](crate::auth::Auth::check_password). The
+    /// [`RequirePassword`](crate::auth::RequirePassword) middleware then lets the session's
+    /// requests through until the confirmation is too old.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Auth, Authenticatable};
+    /// # use laravel::http::{Redirect, Request};
+    /// # async fn home() {}
+    /// # async fn confirm<U: Authenticatable>(request: Request, auth: Auth<U>, password: laravel::hash::Password) -> laravel::Result<Redirect> {
+    /// if !auth.check_password(&password).await? {
+    ///     laravel::validation::invalid!(password => "The password is incorrect.");
+    /// }
+    /// request.session()?.password_confirmed();
+    ///
+    /// Ok(Redirect::intended(home, ()))
+    /// # }
+    /// ```
+    pub fn password_confirmed(&self) {
+        self.put(PASSWORD_CONFIRMED_AT, crate::clock::system_timestamp().as_second());
+    }
+
     /// The full URL of the last `GET` page this session visited, or `None` before the first visit.
     /// [`StartSession`] records the URL after each routed `GET` request that isn't an
     /// `XMLHttpRequest` or a prefetch.
@@ -570,6 +593,10 @@ pub(crate) fn token_field(token: &str) -> crate::http::html::Html {
 /// The session key that holds the logged-in user's ID. The session guard writes the ID there, and the
 /// `database` session store reads it to record the session's `user_id`.
 pub const USER_ID_KEY: &str = "_auth.web.id";
+
+/// The session key of the time the user last confirmed their password, in seconds since the Unix
+/// epoch, as PHP Laravel keeps it.
+pub(crate) const PASSWORD_CONFIRMED_AT: &str = "auth.password_confirmed_at";
 
 #[cfg(test)]
 mod tests {

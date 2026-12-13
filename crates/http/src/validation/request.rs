@@ -141,6 +141,16 @@ impl Request {
                 validation.reject(conflict);
             }
 
+            // A precognitive request may list the fields to validate, and ends once they pass...
+            if let Some(only) = self.precognition_fields() {
+                validation.errors.retain(|field| only.iter().any(|name| name == field));
+                if validation.errors.is_empty() {
+                    return Err(ValidationError::Failed(
+                        crate::http::middleware::precognition::PrecognitionSucceeded::error(),
+                    ));
+                }
+            }
+
             match outcome.value {
                 Some(value) if !decode_failed && validation.errors.is_empty() => {
                     super::invalid_input::ValidatedForm::set(T::form());

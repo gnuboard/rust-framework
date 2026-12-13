@@ -418,6 +418,52 @@ impl Middleware for RedirectIfAuthenticated {
     }
 }
 
+impl RedirectIfAuthenticated {
+    /// Redirects logged-in users to this path or URL, instead of the handler marked
+    /// [`#[laravel::auth::page(home)]`](macro@super::page), as PHP Laravel's
+    /// `RedirectIfAuthenticated::redirectUsing` chooses the destination. A path is resolved as
+    /// [`url::to`](crate::url::to) resolves it.
+    ///
+    /// ```no_run
+    /// # use laravel::routing::Router;
+    /// # async fn show_login() {}
+    /// use laravel::auth::RedirectIfAuthenticated;
+    ///
+    /// # fn routes(route: &mut Router) {
+    /// route.get("/login", show_login).middleware(RedirectIfAuthenticated::to("/dashboard"));
+    /// # }
+    /// ```
+    pub fn to(path: impl Into<String>) -> RedirectAuthenticatedTo {
+        RedirectAuthenticatedTo { path: path.into() }
+    }
+}
+
+/// Redirects users whom the session guard logged in to a path or URL. See
+/// [`RedirectIfAuthenticated::to`].
+#[derive(Debug, Clone)]
+#[must_use = "the middleware does nothing unless it's added to a route or group"]
+pub struct RedirectAuthenticatedTo {
+    path: String,
+}
+
+impl Middleware for RedirectAuthenticatedTo {
+    async fn handle(&self, request: Request, next: Next) -> Result<Response> {
+        let registry = registry(&request).await?;
+
+        if !registry.guard()?.authenticated(&request).await? {
+            return Ok(next.run(request).await);
+        }
+
+        let destination = if self.path.contains("://") {
+            self.path.clone()
+        } else {
+            crate::url::to(&self.path)
+        };
+
+        Ok(Response::new(Redirect::to(destination)))
+    }
+}
+
 /// Middleware that lets through only users who have verified their email address. Users whose type doesn't
 /// derive [`MustVerifyEmail`](trait@super::MustVerifyEmail) always get through.
 ///
@@ -458,7 +504,64 @@ impl Middleware for RequireVerifiedEmail {
     }
 }
 
-async fn registry(request: &Request) -> Result<Arc<Registry>> {
+impl RequireVerifiedEmail {
+    /// Answers a guest as it answers a user who hasn't verified their email, as PHP Laravel's
+    /// `verified` middleware does, instead of with the response that [`Authenticate`] gives a
+    /// guest. See [`EnsureEmailIsVerified`].
+    pub const fn for_guests_too() -> EnsureEmailIsVerified {
+        EnsureEmailIsVerified { redirect_to: None }
+    }
+}
+
+/// Middleware that lets through only users who have verified their email address, and answers
+/// everyone else the same way, guests included, as PHP Laravel's `verified` middleware does.
+/// Create it with [`RequireVerifiedEmail::for_guests_too`].
+///
+/// A request that expects JSON gets a `403` with "Your email address is not verified." A browser
+/// is redirected to the path that [`redirect_to`](Self::redirect_to) names, or else to the
+/// handler marked [`#[laravel::auth::page(verification_notice)]`](macro@super::page), and the
+/// session remembers a `GET` request's page for [`Redirect::intended`]. Without either page, a
+/// browser gets the `403` too.
+#[derive(Debug, Clone)]
+#[must_use = "the middleware does nothing unless it's added to a route or group"]
+pub struct EnsureEmailIsVerified {
+    redirect_to: Option<String>,
+}
+
+impl EnsureEmailIsVerified {
+    /// Redirects a browser to this path or URL instead of the marked notice page. A path is
+    /// resolved as [`url::to`](crate::url::to) resolves it.
+    pub fn redirect_to(mut self, path: impl Into<String>) -> Self {
+        self.redirect_to = Some(path.into());
+        self
+    }
+}
+
+impl Middleware for EnsureEmailIsVerified {
+    async fn handle(&self, request: Request, next: Next) -> Result<Response> {
+        let registry = registry(&request).await?;
+
+        if registry.guard()?.email_verified(&request).await? == Some(true) {
+            return Ok(next.run(request).await);
+        }
+        let unverified = || crate::abort_with(403, "Your email address is not verified.");
+        if request.expects_json() {
+            return Err(unverified());
+        }
+        let notice = match (&self.redirect_to, registry.pages.verification_notice) {
+            (Some(path), _) if path.contains("://") => path.clone(),
+            (Some(path), _) => crate::url::to(path),
+            (None, Some(notice)) => route_to(notice.handler, ())?,
+            (None, None) => return Err(unverified()),
+        };
+
+        remember_intended(&request);
+
+        Ok(Response::new(Redirect::to(notice)))
+    }
+}
+
+pub(super) async fn registry(request: &Request) -> Result<Arc<Registry>> {
     super::services(&request.parts().extensions)?
         .resolve::<Registry>()
         .await

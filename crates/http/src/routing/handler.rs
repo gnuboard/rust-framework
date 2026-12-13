@@ -9,6 +9,7 @@ use axum::response::{IntoResponse as AxumIntoResponse, Response};
 use axum::routing::{MethodFilter, MethodRouter};
 
 use crate::http::IntoResponse;
+use crate::http::middleware::precognition::{self, Precognitive};
 
 /// A function that identifies the routes it handles, such as `users::show`, so you can link to
 /// those routes with [`url::route`](crate::url::route).
@@ -124,9 +125,14 @@ where
         (
             method_router(
                 filter,
-                Arc::new(move |_request: Request| {
+                Arc::new(move |request: Request| {
                     let handler = self.clone();
-                    Box::pin(async move { handler().await.into_response().into_http() })
+                    Box::pin(async move {
+                        if Precognitive::applies(request.extensions()) {
+                            return precognition::success();
+                        }
+                        handler().await.into_response().into_http()
+                    })
                 }),
             ),
             Arc::from([]),
@@ -150,10 +156,14 @@ macro_rules! handler {
                         Arc::new(move |request: Request| {
                             let handler = self.clone();
                             Box::pin(async move {
+                                let precognitive = Precognitive::applies(request.extensions());
                                 let $last = match $Last::from_request(request, &()).await {
                                     Ok(value) => value,
                                     Err(rejection) => return AxumIntoResponse::into_response(rejection),
                                 };
+                                if precognitive {
+                                    return precognition::success();
+                                }
                                 handler($last).await.into_response().into_http()
                             })
                         }),
@@ -180,6 +190,7 @@ macro_rules! handler {
                             let handler = self.clone();
                             Box::pin(async move {
                                 let (mut parts, body) = request.into_parts();
+                                let precognitive = Precognitive::applies(&parts.extensions);
                                 $(
                                     let $part = match $Part::from_request_parts(&mut parts, &()).await {
                                         Ok(value) => value,
@@ -191,6 +202,9 @@ macro_rules! handler {
                                     Ok(value) => value,
                                     Err(rejection) => return AxumIntoResponse::into_response(rejection),
                                 };
+                                if precognitive {
+                                    return precognition::success();
+                                }
                                 handler($($part,)+ $last).await.into_response().into_http()
                             })
                         }),

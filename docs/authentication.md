@@ -15,9 +15,13 @@
 - [Protecting routes](#protecting-routes)
     - [Redirecting guests](#redirecting-guests)
     - [Pages for guests only](#pages-for-guests-only)
+    - [HTTP Basic authentication](#http-basic-authentication)
+    - [Confirming the password](#confirming-the-password)
+    - [Authorizing in middleware](#authorizing-in-middleware)
 - [Logging out](#logging-out)
     - [Logging out the current device](#logging-out-the-current-device)
     - [Logging out other devices](#logging-out-other-devices)
+    - [Rejecting sessions from before a password change](#rejecting-stale-sessions)
 - [Changing a password](#changing-a-password)
 - [Stateless authentication](#request-guards)
     - [Fallback guards](#fallback-guards)
@@ -425,6 +429,62 @@ route.middleware(RedirectIfAuthenticated).group(|route| {
 });
 ```
 
+To send them somewhere else, name the path or URL with `RedirectIfAuthenticated::to("/dashboard")`.
+
+<a name="http-basic-authentication"></a>
+### HTTP Basic authentication
+
+The `AuthenticateWithBasicAuth` middleware logs a user in from the request's HTTP Basic credentials, without a login page. A request whose session already has a user passes. Any other request must carry an `Authorization: Basic` header, whose login and password the middleware checks as [`attempt`](#attempting-a-login) does, and a match logs the user in to the session:
+
+```rust
+use laravel::auth::AuthenticateWithBasicAuth;
+
+route.get("/reports", reports::index).middleware(AuthenticateWithBasicAuth);
+```
+
+A request without credentials, or with credentials that match no user, receives a `401` with a `WWW-Authenticate: Basic` header, which makes a browser ask for them. The error is an `InvalidBasicCredentials`, with the message "Invalid credentials."
+
+<a name="confirming-the-password"></a>
+### Confirming the password
+
+Before a sensitive action, such as changing a billing address, you may ask a logged-in user to enter their password again. The `RequirePassword` middleware lets a request through only when its session holds a recent confirmation. Otherwise, it redirects a browser to the page you name, remembering the page it asked for, and gives a request expecting JSON a `423` with the message "Password confirmation required.":
+
+```rust
+use laravel::auth::RequirePassword;
+
+route
+    .get("/settings/security", settings::security)
+    .middleware(RequirePassword::new().redirect_to("/confirm-password"));
+```
+
+The handler of that page's form checks the password, records the confirmation in the session, and sends the user back:
+
+```rust
+pub async fn confirm(request: Request, auth: Auth<User>, input: Valid<Confirm>) -> laravel::Result<Redirect> {
+    if !auth.check_password(&input.password).await? {
+        laravel::validation::invalid!(password => "The password is incorrect.");
+    }
+    request.session()?.password_confirmed();
+
+    Ok(Redirect::intended(dashboard::show, ()))
+}
+```
+
+A confirmation lasts three hours. To change that, call `timeout`, as in `RequirePassword::new().timeout(15.minutes())`. Without `redirect_to`, every request without a recent confirmation receives the `423`.
+
+<a name="authorizing-in-middleware"></a>
+### Authorizing in middleware
+
+The `Authorize` middleware lets a request through only when a [policy](authorization.md) allows it, before the handler runs. `Authorize::ability` checks a policy method that takes only the user, and `Authorize::using` decides from the request, such as with the record a route parameter names:
+
+```rust
+use laravel::auth::Authorize;
+
+route.post("/posts", posts::store).middleware(Authorize::ability(PostPolicy::create));
+```
+
+A denied request receives the denial's response, a `403` with "This action is unauthorized." unless the policy method returns an `Access` with another status or message. A guest is denied the same way.
+
 <a name="logging-out"></a>
 ## Logging out
 
@@ -493,6 +553,21 @@ pub async fn logout_other_devices(
 ```
 
 Under the hood, Laravel stores a signed fingerprint of the user's password hash in each session and "remember me" cookie and verifies it on every request. Because Bcrypt generates a new random salt every time it hashes a password, calling `update_password` produces a different stored hash even for the same password. Laravel refreshes the fingerprint on the current device (keeping it signed in), while every other device's session and "remember me" cookie fails the fingerprint check on its next request and is automatically logged out.
+
+<a name="rejecting-stale-sessions"></a>
+### Rejecting sessions from before a password change
+
+A session or remember cookie made before the user's password changed doesn't log the user in, so the request goes on as a guest's. To give such a request the response a guest gets from `Authenticate` instead, even on a page that guests may visit, add the `AuthenticateSession` middleware to the `web` group:
+
+```rust
+use laravel::auth::AuthenticateSession;
+
+Application::configure().with_middleware(|middleware, _| {
+    middleware.web(|web| {
+        web.append(AuthenticateSession);
+    });
+})
+```
 
 <a name="changing-a-password"></a>
 ## Changing a password

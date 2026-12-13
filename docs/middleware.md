@@ -23,6 +23,7 @@
     - [Timeouts](#timeouts)
 - [Rate limiting](#rate-limiting)
 - [Cache headers](#cache-headers)
+- [Precognitive requests](#precognitive-requests)
 - [Tower layers](#tower-layers)
 
 <a name="introduction"></a>
@@ -536,6 +537,21 @@ Application::configure().with_middleware(|middleware, _| {
     middleware.append(NormalizeCacheControl);
 })
 ```
+
+<a name="precognitive-requests"></a>
+## Precognitive requests
+
+A frontend may validate a form while the user fills it in by sending the form's request ahead of time with the header `Precognition: true`. Add `HandlePrecognitiveRequests` to the routes that accept such requests:
+
+```rust
+use laravel::http::middleware::HandlePrecognitiveRequests;
+
+route.post("/users", users::store).middleware(HandlePrecognitiveRequests);
+```
+
+For a precognitive request, Laravel runs the route's middleware and extracts the handler's arguments, so a `Valid<T>` or `ValidRequest<T>` argument validates the input, but the handler itself doesn't run. When every argument extracts, the response is an empty `204` with the header `Precognition-Success: true`. Otherwise, it's the response the request would have received, such as a `422` with the validation errors.
+
+A `Precognition-Validate-Only` header lists the fields to validate, separated by commas. The response then leaves out the other fields' errors, and it's the `204` once the listed fields are valid. Every response of a precognitive request has the header `Precognition: true`, and the middleware adds `Precognition` to the `Vary` header of every response. In later middleware, `request.is_precognitive()` says whether the request is precognitive.
 
 <a name="tower-layers"></a>
 ## Tower layers

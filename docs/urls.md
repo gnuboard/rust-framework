@@ -254,6 +254,8 @@ Because ignored parameters aren't covered by the signature, anyone can modify th
 
 If your application runs behind a load balancer that terminates TLS, [trust the load balancer](middleware.md#trusting-proxies). Otherwise every request appears to arrive over `http`, and a URL signed for `https` fails its signature check.
 
+A URL that PHP Laravel signed with `absolute: false` has a signature that covers only its path and query string. To validate one, use `ValidateSignature::relative()`, or `ValidateSignature::ignore([..]).relative()`.
+
 <a name="responding-to-invalid-signed-routes"></a>
 ### Responding to invalid signed routes
 

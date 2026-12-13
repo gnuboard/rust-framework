@@ -1,5 +1,8 @@
 //! `laravel::auth`, which the `laravel-rust` package documents.
 
+mod authorize;
+mod basic;
+mod confirm;
 pub mod current;
 pub mod events;
 mod guard;
@@ -9,6 +12,7 @@ pub mod pages;
 mod policy;
 mod redirect;
 mod request;
+mod session_check;
 mod verification;
 
 use std::any::{Any, type_name};
@@ -22,6 +26,9 @@ use jiff::ZonedDateTimeArithmetic;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+pub use self::authorize::Authorize;
+pub use self::basic::{AuthenticateWithBasicAuth, InvalidBasicCredentials};
+pub use self::confirm::RequirePassword;
 pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
 #[doc(hidden)]
 pub use self::guard::{AuthCache, RequestUser};
@@ -29,7 +36,8 @@ use self::guard::{ErasedGuestUser, ErasedRequestUser};
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;
 pub use self::middleware::{
-    Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequireVerifiedEmail, Unauthenticated,
+    Authenticate, AuthenticateVia, EnsureEmailIsVerified, RedirectAuthenticatedTo, RedirectIfAuthenticated,
+    RequireVerifiedEmail, Unauthenticated,
 };
 pub(crate) use self::middleware::{GuestRejected, redirect_guest};
 #[doc(hidden)]
@@ -37,6 +45,7 @@ pub use self::pages::Pages;
 #[doc(hidden)]
 pub use self::pages::{__Page, __PageKind};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
+pub use self::session_check::AuthenticateSession;
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
 #[doc(hidden)]
@@ -815,6 +824,19 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
     /// Whether the request's user has verified their email, or `None` for a guest. Users whose type
     /// doesn't derive [`MustVerifyEmail`] count as verified.
     fn email_verified<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<Option<bool>>>;
+
+    /// Logs in the user with this login and password, as [`Auth::attempt`] does, and says whether
+    /// a user matched them.
+    fn attempt<'a>(
+        &'a self,
+        request: &'a Request,
+        login: &'a str,
+        password: &'a Password,
+    ) -> BoxFuture<'a, Result<bool>>;
+
+    /// Whether the request's session or remember cookie logged in a user whose password has
+    /// changed since, so the guard didn't log them in.
+    fn password_changed<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<bool>>;
 }
 
 /// The ID of the request's user, as JSON, and the column that holds it, for code that doesn't know
