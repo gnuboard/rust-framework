@@ -7,6 +7,7 @@ mod cors;
 pub(crate) mod hosts;
 mod input;
 pub(crate) mod limits;
+mod path_encoding;
 pub(super) mod pipeline;
 pub(crate) mod precognition;
 mod proxies;
@@ -20,6 +21,7 @@ pub use self::cors::HandleCors;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};
 pub use self::limits::{LimitBody, LimitUploads, TimedOut, Timeout};
+pub use self::path_encoding::ValidatePathEncoding;
 pub use self::precognition::HandlePrecognitiveRequests;
 pub use self::proxies::InvalidProxy;
 #[doc(hidden)]

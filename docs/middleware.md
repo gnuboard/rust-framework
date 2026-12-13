@@ -18,6 +18,7 @@
     - [Trusting hosts](#trusting-hosts)
     - [Compressing responses](#compressing-responses)
     - [Security headers](#security-headers)
+    - [Malformed paths](#malformed-paths)
 - [Limits](#limits)
     - [Body size](#body-size)
     - [Timeouts](#timeouts)
@@ -454,6 +455,19 @@ route.get("/widget", widget::show).without_middleware::<SecurityHeaders>();
 ```
 
 Keep in mind that moving `SecurityHeaders` out of global middleware means static files from `public/` and `404` responses for unmatched routes will no longer include these headers.
+
+<a name="malformed-paths"></a>
+### Malformed paths
+
+A path such as `/%C0%AF` decodes to bytes that aren't UTF-8. Laravel routes such a request like any other, so it usually receives a `404`. To reject it with a `400` and the message "Malformed URL." before it reaches a route, as a PHP Laravel application does, add `ValidatePathEncoding` to the start of the global middleware:
+
+```rust
+use laravel::http::middleware::ValidatePathEncoding;
+
+Application::configure().with_middleware(|middleware, _| {
+    middleware.prepend(ValidatePathEncoding);
+})
+```
 
 <a name="limits"></a>
 ## Limits

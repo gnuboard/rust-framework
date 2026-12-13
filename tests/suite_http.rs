@@ -20,6 +20,7 @@ mod http_client_retries;
 mod http_client_uploads;
 mod inertia;
 mod middleware_functions;
+mod path_encoding;
 mod precognition;
 mod rate_limiting;
 mod rate_limiting_fixed_window;
