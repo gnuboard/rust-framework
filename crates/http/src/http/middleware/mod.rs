@@ -16,7 +16,7 @@ mod spoofing;
 mod throttle;
 
 pub use self::cache::{CacheHeaders, NormalizeCacheControl};
-pub use self::compress::CompressResponses;
+pub use self::compress::{CompressResponses, TooLargeToCompress};
 pub use self::cors::HandleCors;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};

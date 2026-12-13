@@ -417,6 +417,12 @@ use laravel::http::middleware::CompressResponses;
 
 `min_size`, `max_file_size`, `level`, and `types` change what it compresses and how. It leaves alone a response that's already encoded, a partial or `304` response, a streamed response of unknown length such as server-sent events, and a file larger than 8 MB, since it reads the whole body to compress it. To keep one response uncompressed, such as a file a user uploaded, return `CompressResponses::skip(response)`. Every response of a compressible type has `Vary: Accept-Encoding`, so shared caches keep the compressed and plain responses apart.
 
+Three more methods fit the middleware to an application that has rules of its own:
+
+- `skip_marked_with::<T>()` leaves a response uncompressed when its extensions, or its request's, hold a value of your type `T`, for code that marks responses without naming this middleware.
+- `on_too_large` calls your function for each file that was left uncompressed only because it's larger than `max_file_size`, such as to log it.
+- `literal_vary` adds `Accept-Encoding` to a `Vary` header unless the header has those letters as written, as PHP's `str_contains` finds them, instead of comparing the header's names without case.
+
 <a name="security-headers"></a>
 ### Security headers
 

@@ -18,7 +18,7 @@ pub use self::prevent_stale_database_reads::PreventStaleDatabaseReads;
 pub use laravel_http::http::middleware::{
     CacheHeaders, CompressResponses, ConvertEmptyStringsToNull, HandleCors, HandlePrecognitiveRequests, InvalidProxy,
     LimitBody, LimitUploads, NormalizeCacheControl, SecurityHeaders, SpoofMethods, Throttle, TimedOut, Timeout,
-    TrimStrings, TrustHosts, TrustedProxies, ValidatePathEncoding, trusted_proxies,
+    TooLargeToCompress, TrimStrings, TrustHosts, TrustedProxies, ValidatePathEncoding, trusted_proxies,
 };
 #[doc(inline)]
 pub use laravel_http::routing::{ValidateSignature, ValidateSignatureIgnoring};
