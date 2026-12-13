@@ -48,6 +48,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
                 "error",
                 "errors",
                 "hash",
+                "logging",
                 "lottery",
                 "time",
             ],

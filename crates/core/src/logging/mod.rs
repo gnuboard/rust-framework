@@ -543,8 +543,7 @@ impl fmt::Debug for LogManager {
 
 impl LogManager {
     /// The manager of the channels that `config` defines, with the drivers the application
-    /// registered. Only the framework calls this function.
-    #[doc(hidden)]
+    /// registered. The application creates its own as it boots.
     pub fn new(config: &Logging, channels: Channels, services: &Container) -> Self {
         Self {
             defined: config.named.clone(),

@@ -207,8 +207,7 @@ impl Request {
     }
 
     /// Checks a signature that covers the path and the query string alone.
-    #[doc(hidden)]
-    pub fn validate_relative_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
+    pub(crate) fn validate_relative_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
         signed::verify(
             &config_of(&self.parts().extensions).app,
             "",
