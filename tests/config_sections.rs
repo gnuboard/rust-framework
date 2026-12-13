@@ -332,3 +332,81 @@ async fn an_applications_section_can_be_replaced_while_it_runs() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn the_applications_url_can_be_replaced_while_it_runs() {
+    use laravel::config::{current_app_url, replace_app_url, restore_app_url};
+    use laravel::http::{Request, Response};
+
+    let configure = || {
+        laravel::Application::configure()
+            .replace_env(Env::from_iter([
+                ("APP_ENV", "production"),
+                ("APP_URL", "http://old.example"),
+            ]))
+            .with_routing(|routing, _| {
+                routing.routes(|route| {
+                    route.get("/host", |request: Request| async move { request.host() });
+                    route.get("/cookie", || async {
+                        Response::new("ok").with_cookie(("theme", "dark"))
+                    });
+                });
+            })
+            .create()
+    };
+    let app = configure();
+    let answers = async |app: &Application, host: &str| app.get("/host").header("host", host).await.status().as_u16();
+    let cookie_is_secure = async |app: &Application, host: &str| {
+        let response = app.get("/cookie").header("host", host).await;
+        response.assert_ok();
+        let cookie = response.headers()["set-cookie"].to_str().unwrap().to_ascii_lowercase();
+        cookie.split(';').any(|attribute| attribute.trim() == "secure")
+    };
+
+    // The application starts with `APP_URL`...
+    app.scope(async || {
+        assert_eq!(current_app_url(), "http://old.example");
+        assert_eq!(laravel::url::to("/users"), "http://old.example/users");
+    })
+    .await;
+    assert_eq!(answers(&app, "old.example").await, 200);
+    assert_eq!(answers(&app, "new.example").await, 400);
+    assert!(!cookie_is_secure(&app, "old.example").await);
+
+    // ...and from the replacement on, work that starts uses the new URL: for the URLs generated
+    // outside a request, the host the application answers, and a cookie's `Secure` default.
+    app.scope(async || replace_app_url("https://new.example/")).await;
+    app.scope(async || {
+        assert_eq!(current_app_url(), "https://new.example");
+        assert_eq!(laravel::url::to("/users"), "https://new.example/users");
+        assert_eq!(
+            laravel::config().app.url,
+            "http://old.example",
+            "the configuration keeps the URL the application started with"
+        );
+    })
+    .await;
+    assert_eq!(answers(&app, "new.example").await, 200);
+    assert_eq!(answers(&app, "old.example").await, 400);
+    assert!(cookie_is_secure(&app, "new.example").await);
+
+    // Work that already generated a URL keeps it until it ends.
+    app.scope(async || {
+        assert_eq!(laravel::url::to("/"), "https://new.example");
+        replace_app_url("https://newer.example");
+        assert_eq!(current_app_url(), "https://newer.example");
+        assert_eq!(laravel::url::to("/"), "https://new.example");
+    })
+    .await;
+    app.scope(async || assert_eq!(laravel::url::to("/"), "https://newer.example"))
+        .await;
+
+    // Another application keeps its own, and restoring goes back to `APP_URL`.
+    configure()
+        .scope(async || assert_eq!(laravel::url::to("/"), "http://old.example"))
+        .await;
+    app.scope(async || restore_app_url()).await;
+    app.scope(async || assert_eq!(laravel::url::to("/"), "http://old.example"))
+        .await;
+    assert_eq!(answers(&app, "old.example").await, 200);
+}

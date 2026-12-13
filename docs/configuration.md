@@ -256,6 +256,21 @@ let site = config::current_section::<Site>();
 
 The replacement applies in that process. `laravel::config()` keeps returning the section your application started with, and replacing a framework section changes nothing Laravel does: to change Laravel's own settings while the application runs, use their managers, such as [`cache::manager()`](cache.md) or [`trusted_proxies()`](middleware.md#trusting-proxies).
 
+<a name="replacing-the-applications-url"></a>
+#### Replacing the application's URL
+
+`APP_URL` is such a setting when an administrator may change the site's address. `config::replace_app_url` replaces it for the process, and `config::current_app_url` returns the URL in use:
+
+```rust
+use laravel::config;
+
+config::replace_app_url(saved_address);
+
+let url = config::current_app_url();
+```
+
+From then on Laravel uses the new URL wherever it would read `APP_URL`: for the [URLs it generates](urls.md#configuration) outside a request, for the default of a cookie's [`Secure`](session.md#configuration) attribute, and for the [host it answers](middleware.md#trusting-hosts) by default. `config::restore_app_url` goes back to `APP_URL`. Requests, jobs, and commands that start after the change use the new URL, while one that already generated a URL outside a request keeps the URL it used until it ends. `laravel::config().app.url` and the `app_url` variable of your [templates](templates.md) keep the configured URL.
+
 <a name="debug-mode"></a>
 ## Debug mode
 

@@ -67,6 +67,8 @@ struct ColdState {
     database_routing: crate::db::routing::States,
     values: Mutex<Arc<Values>>,
     locals: Locals,
+    /// The replaced application URL that this context read, which it keeps until it ends.
+    app_url: OnceLock<Arc<str>>,
 }
 
 impl State {
@@ -688,8 +690,12 @@ pub trait Internals: Sized {
     /// The state of the request this context belongs to, or `None` outside a request.
     fn request(&self) -> Option<&RequestState>;
 
-    /// The request's origin, such as `https://example.com`, or the configured `app.url` outside a request.
+    /// The request's origin, such as `https://example.com`, or the application's URL outside a request.
     fn origin(&self) -> &str;
+
+    /// The application's URL: the one `config::replace_app_url` set, or else the configured
+    /// `app.url`. Once a context reads a replaced URL, it keeps that URL until it ends.
+    fn app_url(&self) -> &str;
 
     /// The context's own `T`, created the first time it's asked for. The cache keeps its memoized
     /// values here, for example.
@@ -838,10 +844,27 @@ impl Internals for Context {
     }
 
     fn origin(&self) -> &str {
-        self.state
-            .request
-            .as_ref()
-            .map_or(&self.state.app.config.app.url, RequestState::origin)
+        match &self.state.request {
+            Some(request) => request.origin(),
+            None => self.app_url(),
+        }
+    }
+
+    fn app_url(&self) -> &str {
+        if let Some(kept) = self.state.cold.get().and_then(|cold| cold.app_url.get()) {
+            return kept;
+        }
+        let replaced = self
+            .state
+            .app
+            .parts
+            .get::<crate::config::ReplacedSections>()
+            .and_then(crate::config::ReplacedSections::app_url);
+        match replaced {
+            // The context keeps the URL, so that it can lend it for as long as it lives...
+            Some(url) => self.state.cold().app_url.get_or_init(|| url).as_ref(),
+            None => self.state.app.config.app.url.as_str(),
+        }
     }
 
     fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {

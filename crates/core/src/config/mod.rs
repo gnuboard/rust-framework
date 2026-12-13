@@ -41,7 +41,10 @@ pub mod workflow;
 pub use self::driver_settings::{DriverSettings, driver_settings};
 use self::env::Problems;
 pub use self::env::{Env, EnvInternals, EnvValue, InvalidEnv};
-pub use self::replaced::{ReplacedSections, current_section, replace_section, restore_section};
+pub use self::replaced::{
+    ReplacedSections, current_app_url, current_section, replace_app_url, replace_section, restore_app_url,
+    restore_section,
+};
 use self::section::Sections;
 #[doc(hidden)]
 pub use self::section::{__Builtin, __Minutes, __Registration, __Seconds, __configure, __split};

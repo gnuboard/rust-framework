@@ -29,6 +29,8 @@ During an HTTP request, generated URLs use the scheme and host that the request 
 APP_URL=https://example.com
 ```
 
+When the address is a setting that may change while your application runs, [replace the application's URL](configuration.md#replacing-the-applications-url) with `config::replace_app_url`.
+
 <a name="urls-for-routes"></a>
 ## URLs for routes
 

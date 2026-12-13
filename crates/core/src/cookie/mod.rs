@@ -13,8 +13,9 @@ pub use self::same_site::SameSite;
 /// Whether cookies are sent over HTTPS only, unless a cookie says otherwise.
 ///
 /// `session.secure` decides when it's set. Otherwise [`session.secure_from`] names what does:
-/// `APP_URL`, or the scheme of the request this task answers, for which `APP_URL` stands in
-/// outside a request.
+/// the application's URL, or the scheme of the request this task answers, for which the
+/// application's URL stands in outside a request. The application's URL is `APP_URL`, or the one
+/// that [`replace_app_url`](crate::config::replace_app_url) set.
 ///
 /// [`session.secure_from`]: crate::config::session::Session::secure_from
 pub fn secure(config: &crate::config::Config) -> bool {
@@ -25,14 +26,16 @@ pub fn secure(config: &crate::config::Config) -> bool {
         return secure;
     }
 
-    let from_request = match config.session.secure_from {
-        SecureFrom::AppUrl => None,
-        SecureFrom::Request => {
-            Context::with_current(|context| context.request().map(RequestState::is_secure)).flatten()
-        }
-    };
+    let decided = Context::with_current(|context| {
+        let from_request = match config.session.secure_from {
+            SecureFrom::AppUrl => None,
+            SecureFrom::Request => context.request().map(RequestState::is_secure),
+        };
 
-    from_request.unwrap_or_else(|| config.app.url.starts_with("https://"))
+        from_request.unwrap_or_else(|| context.app_url().starts_with("https://"))
+    });
+
+    decided.unwrap_or_else(|| config.app.url.starts_with("https://"))
 }
 
 /// Give a cookie the configured path, domain, and attributes it doesn't set itself.

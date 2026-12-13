@@ -6,9 +6,20 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::context::{Context, Internals};
 
-/// The sections that [`replace_section`] set, by type. The application keeps one.
+/// The sections that [`replace_section`] set, by type, and the URL that [`replace_app_url`] set.
+/// The application keeps one.
 #[derive(Debug, Default)]
-pub struct ReplacedSections(RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>);
+pub struct ReplacedSections {
+    sections: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
+    app_url: RwLock<Option<Arc<str>>>,
+}
+
+impl ReplacedSections {
+    /// The URL that [`replace_app_url`] set, if it set one.
+    pub(crate) fn app_url(&self) -> Option<Arc<str>> {
+        self.app_url.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
 
 /// Replaces one of the application's own configuration sections while the application runs, such
 /// as after an administrator saves a setting that the section holds. [`current_section`] returns
@@ -19,7 +30,8 @@ pub struct ReplacedSections(RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>)
 /// started with, so code that must see the change reads the section with [`current_section`]. A
 /// replaced framework section, such as `App`, changes nothing the framework does. The framework's
 /// own settings change through their managers instead, such as
-/// [`CacheManager`](https://docs.rs/laravel-rust/latest/laravel/cache/struct.CacheManager.html).
+/// [`CacheManager`](https://docs.rs/laravel-rust/latest/laravel/cache/struct.CacheManager.html),
+/// and the application's URL changes with [`replace_app_url`].
 ///
 /// ```no_run
 /// use laravel::config;
@@ -48,7 +60,7 @@ pub fn replace_section<T: Send + Sync + 'static>(section: T) {
         return;
     };
     replaced
-        .0
+        .sections
         .write()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(TypeId::of::<T>(), Arc::new(section));
@@ -67,7 +79,7 @@ pub fn current_section<T: Clone + Send + Sync + 'static>() -> Option<Arc<T>> {
     let context = Context::expect("laravel::config::current_section()");
     let replaced = context.try_part::<ReplacedSections>().and_then(|replaced| {
         replaced
-            .0
+            .sections
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&TypeId::of::<T>())
@@ -91,9 +103,79 @@ pub fn restore_section<T: Send + Sync + 'static>() {
     let context = Context::expect("laravel::config::restore_section()");
     if let Some(replaced) = context.try_part::<ReplacedSections>() {
         replaced
-            .0
+            .sections
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&TypeId::of::<T>());
+    }
+}
+
+/// Replaces the application's URL, which `APP_URL` set, while the application runs, such as after
+/// an administrator saves the site's address. A trailing slash is trimmed, as it is from
+/// `APP_URL`.
+///
+/// From then on, in this process, the framework uses the new URL wherever it would read
+/// `app.url`: for the URLs it generates outside a request, for the default of a cookie's `Secure`
+/// attribute, and for the host that [`TrustHosts`] answers by default. [`current_app_url`]
+/// returns it too. The configuration itself never changes, so `laravel::config().app.url` keeps
+/// returning the URL the application started with.
+///
+/// A unit of work that already generated a URL outside a request, such as a job that built a
+/// link before it called this, keeps the URL it used until it ends. Requests, jobs, and commands
+/// that start afterwards use the new one. Templates' `app_url` variable keeps the configured URL.
+///
+/// [`TrustHosts`]: https://docs.rs/laravel-rust/latest/laravel/http/middleware/struct.TrustHosts.html
+///
+/// ```no_run
+/// use laravel::config;
+///
+/// # fn example(saved: String) {
+/// config::replace_app_url(saved);
+/// let url = config::current_app_url();
+/// # }
+/// ```
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](https://docs.rs/laravel-rust/latest/laravel/struct.Application.html#method.scope).
+#[track_caller]
+pub fn replace_app_url(url: impl AsRef<str>) {
+    let context = Context::expect("laravel::config::replace_app_url()");
+    if let Some(replaced) = context.try_part::<ReplacedSections>() {
+        let url = Arc::from(url.as_ref().trim_end_matches('/'));
+        *replaced.app_url.write().unwrap_or_else(PoisonError::into_inner) = Some(url);
+    }
+}
+
+/// Returns the URL the application uses now: the one [`replace_app_url`] last set, or else the
+/// configuration's `app.url`.
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](https://docs.rs/laravel-rust/latest/laravel/struct.Application.html#method.scope).
+#[track_caller]
+#[must_use]
+pub fn current_app_url() -> String {
+    let context = Context::expect("laravel::config::current_app_url()");
+    context
+        .try_part::<ReplacedSections>()
+        .and_then(ReplacedSections::app_url)
+        .map_or_else(|| context.config().app.url.clone(), |url| url.to_string())
+}
+
+/// Forgets the URL that [`replace_app_url`] set, so the application uses the configuration's
+/// `app.url` again.
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](https://docs.rs/laravel-rust/latest/laravel/struct.Application.html#method.scope).
+#[track_caller]
+pub fn restore_app_url() {
+    let context = Context::expect("laravel::config::restore_app_url()");
+    if let Some(replaced) = context.try_part::<ReplacedSections>() {
+        *replaced.app_url.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }

@@ -149,13 +149,15 @@ impl TrustHosts {
             if self.is_off(config, &parts.headers) {
                 return Ok(());
             }
+            let app_url = context.app_url();
             match context.request() {
-                Some(state) => self.check_host(host_of(state.origin_host()), config),
+                Some(state) => self.check_host(host_of(state.origin_host()), config, app_url),
                 None => self.check_host(
                     host_of(
                         crate::http::request::lazy_origin_in(&parts.headers, &parts.uri, &parts.extensions).as_str(),
                     ),
                     config,
+                    app_url,
                 ),
             }
         });
@@ -170,6 +172,7 @@ impl TrustHosts {
         self.check_host(
             host_of(crate::http::request::lazy_origin_in(&parts.headers, &parts.uri, &parts.extensions).as_str()),
             &config,
+            &config.app.url,
         )
     }
 
@@ -189,10 +192,11 @@ impl TrustHosts {
         }
     }
 
-    fn check_host(&self, host: &str, config: &Config) -> Result<()> {
+    /// Checks `host` against the trusted hosts, where `app_url` is the application's URL now.
+    fn check_host(&self, host: &str, config: &Config, app_url: &str) -> Result<()> {
         let trusted = match &self.hosts {
-            Hosts::Asked(ask) => Self::only(ask(config)).trusts(host, &config.app.url),
-            _ => self.trusts(host, &config.app.url),
+            Hosts::Asked(ask) => Self::only(ask(config)).trusts(host, app_url),
+            _ => self.trusts(host, app_url),
         };
         if trusted {
             return Ok(());
