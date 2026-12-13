@@ -20,10 +20,12 @@ use crate::time::ExactDuration;
 /// | `queue_connection` | `MAIL_QUEUE_CONNECTION` | The default queue connection |
 /// | `queue` | `MAIL_QUEUE` | The connection's default queue |
 /// | `logo` | `MAIL_LOGO_URL` | None, so the header shows the application's name |
-/// | `mailers` | | `resend`, `ses`, `log`, and a `failover` mailer that tries `resend`, then `ses` |
+/// | `mailers` | | `resend`, `ses`, `smtp`, `mailgun`, `log`, and a `failover` mailer that tries `resend`, then `ses` |
 ///
 /// The `resend` mailer reads `RESEND_API_KEY`. The `ses` mailer reads the AWS variables that
-/// [`Ses::from_env`] lists. Reading the configuration doesn't contact any provider. The default
+/// [`Ses::from_env`] lists, the `smtp` mailer the variables that [`Smtp::from_env`] lists, and the
+/// `mailgun` mailer those that [`Mailgun::from_env`] lists. Reading the configuration doesn't
+/// contact any provider. The default
 /// mailer, and every mailer that a failover mailer names, must exist when the application starts.
 /// A missing Resend key fails when you send an email, not at startup.
 ///
@@ -70,6 +72,8 @@ impl Default for Mail {
         };
         mail.add_mailer("resend", Resend::new(""))
             .add_mailer("ses", Ses::new())
+            .add_mailer("smtp", Smtp::new("127.0.0.1", 2525))
+            .add_mailer("mailgun", Mailgun::new("", ""))
             .add_mailer("log", MailerConfig::Log)
             .add_mailer("failover", MailerConfig::failover(["resend", "ses"]));
 
@@ -98,7 +102,9 @@ impl Mail {
             ..mail
         };
         mail.add_mailer("resend", Resend::from_env(env))
-            .add_mailer("ses", Ses::from_env(env));
+            .add_mailer("ses", Ses::from_env(env))
+            .add_mailer("smtp", Smtp::from_env(env))
+            .add_mailer("mailgun", Mailgun::from_env(env));
 
         mail
     }
@@ -127,6 +133,10 @@ pub enum MailerConfig {
     Resend(Resend),
     /// Sends email through Amazon SES. Needs the `ses` feature.
     Ses(Ses),
+    /// Sends email to an SMTP server.
+    Smtp(Smtp),
+    /// Sends email through Mailgun's HTTP API.
+    Mailgun(Mailgun),
     /// Writes email to the application's log, and sends nothing.
     Log,
     /// Sends email through the first of several other mailers that works. To learn more, read
@@ -180,6 +190,8 @@ impl MailerConfig {
         match self {
             Self::Resend(_) => "resend",
             Self::Ses(_) => "ses",
+            Self::Smtp(_) => "smtp",
+            Self::Mailgun(_) => "mailgun",
             Self::Log => "log",
             Self::Failover(_) => "failover",
             Self::Custom(mailer) => &mailer.driver,
@@ -349,6 +361,282 @@ impl From<Ses> for MailerConfig {
     }
 }
 
+/// A mailer that sends email to an SMTP server, with the `smtp` transport. Its settings are those
+/// of the `smtp` mailer in PHP Laravel's `config/mail.php`.
+///
+/// The connection is encrypted from the start when the [`scheme`](Self::scheme) is `smtps` or the
+/// port is 465. Otherwise it starts plain and switches to TLS with `STARTTLS` when the server
+/// offers it. A mailer with a username logs in with `AUTH LOGIN` or `AUTH PLAIN`, whichever the
+/// server offers. Each email uses a connection of its own.
+///
+/// ```
+/// use laravel::config::mail::Smtp;
+///
+/// let smtp = Smtp::new("smtp.example.com", 587).credentials("mailer", "secret");
+///
+/// assert!(!smtp.uses_implicit_tls());
+/// assert!(Smtp::new("smtp.example.com", 465).uses_implicit_tls());
+/// ```
+#[derive(Clone)]
+pub struct Smtp {
+    /// The server's host name or IP address. The default is `127.0.0.1`.
+    pub host: String,
+    /// The server's port. The default is 2525. Zero stands for the scheme's own port: 465 with
+    /// TLS from the start, and 25 otherwise.
+    pub port: u16,
+    /// The username to log in with, or `None` to send without logging in.
+    pub username: Option<String>,
+    /// The password to log in with. The `Debug` output never includes it.
+    pub password: Option<String>,
+    /// `smtps` to encrypt the connection from the start, or `smtp` to start plain. `None` decides
+    /// from the [`encryption`](Self::encryption) and the port.
+    pub scheme: Option<String>,
+    /// The `encryption` setting of older PHP Laravel configurations. `tls` with port 465 encrypts
+    /// the connection from the start, as the `smtps` scheme does.
+    pub encryption: Option<String>,
+    /// How long connecting, and each of the server's replies, may take. `None` allows a minute.
+    pub timeout: Option<ExactDuration>,
+    /// The domain the mailer names itself with in `EHLO`, or `None` for `[127.0.0.1]`.
+    pub local_domain: Option<String>,
+}
+
+impl Smtp {
+    /// Returns a mailer that sends to the server at `host` and `port`, without logging in.
+    pub fn new(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            username: None,
+            password: None,
+            scheme: None,
+            encryption: None,
+            timeout: None,
+            local_domain: None,
+        }
+    }
+
+    /// Returns a mailer that reads these variables when they're set:
+    ///
+    /// | Variable | Setting | Default |
+    /// | --- | --- | --- |
+    /// | `MAIL_HOST` | `host` | `127.0.0.1` |
+    /// | `MAIL_PORT` | `port` | 2525 |
+    /// | `MAIL_USERNAME`, `MAIL_PASSWORD` | `username`, `password` | None |
+    /// | `MAIL_SCHEME` | `scheme` | None |
+    /// | `MAIL_ENCRYPTION` | `encryption` | None |
+    /// | `MAIL_EHLO_DOMAIN` | `local_domain` | The host of `APP_URL` |
+    pub fn from_env(env: &Env) -> Self {
+        let app_host = env.get::<String>("APP_URL").and_then(|url| host_of(&url));
+
+        Self {
+            host: env.get("MAIL_HOST").unwrap_or_else(|| "127.0.0.1".to_owned()),
+            port: env.get("MAIL_PORT").unwrap_or(2525),
+            username: env.get("MAIL_USERNAME"),
+            password: env.get("MAIL_PASSWORD"),
+            scheme: env.get("MAIL_SCHEME"),
+            encryption: env.get("MAIL_ENCRYPTION"),
+            timeout: None,
+            local_domain: env.get("MAIL_EHLO_DOMAIN").or(app_host),
+        }
+    }
+
+    /// Logs in with a username and password.
+    #[must_use]
+    pub fn credentials(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
+        self.username = Some(username.into());
+        self.password = Some(password.into());
+        self
+    }
+
+    /// Sets the scheme: `smtps` to encrypt the connection from the start, or `smtp`.
+    #[must_use]
+    pub fn scheme(mut self, scheme: impl Into<String>) -> Self {
+        self.scheme = Some(scheme.into());
+        self
+    }
+
+    /// Sets the `encryption` of an older configuration, such as `tls`.
+    #[must_use]
+    pub fn encryption(mut self, encryption: impl Into<String>) -> Self {
+        self.encryption = Some(encryption.into());
+        self
+    }
+
+    /// Sets how long connecting, and each of the server's replies, may take.
+    #[must_use]
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(ExactDuration::new(timeout));
+        self
+    }
+
+    /// Sets the domain the mailer names itself with in `EHLO`.
+    #[must_use]
+    pub fn local_domain(mut self, domain: impl Into<String>) -> Self {
+        self.local_domain = Some(domain.into());
+        self
+    }
+
+    /// Whether the connection is encrypted from the start, as Symfony's mailer decides it: the
+    /// scheme is `smtps`, the port is 465, or the port is unset and the host isn't `localhost`.
+    /// Without a scheme, an `encryption` of `tls` means `smtps` on port 465 alone.
+    #[must_use]
+    pub fn uses_implicit_tls(&self) -> bool {
+        let scheme = match self.scheme.as_deref().filter(|scheme| !scheme.is_empty()) {
+            Some(scheme) => scheme,
+            None if self.encryption.as_deref() == Some("tls") && self.port == 465 => "smtps",
+            None => "",
+        };
+
+        scheme.eq_ignore_ascii_case("smtps") || self.port == 465 || (self.port == 0 && self.host != "localhost")
+    }
+
+    /// The port the mailer connects to: the configured one, or the scheme's own when it's zero.
+    #[must_use]
+    pub fn effective_port(&self) -> u16 {
+        match self.port {
+            0 if self.uses_implicit_tls() => 465,
+            0 => 25,
+            port => port,
+        }
+    }
+
+    /// The name the mailer gives the server in `EHLO`. An IP address is written in brackets, as
+    /// SMTP wants it.
+    #[must_use]
+    pub fn ehlo_domain(&self) -> String {
+        let domain = self.local_domain.as_deref().unwrap_or_default();
+        if domain.is_empty() {
+            return "[127.0.0.1]".to_owned();
+        }
+
+        match domain.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V4(address)) => format!("[{address}]"),
+            Ok(std::net::IpAddr::V6(address)) => format!("[IPv6:{address}]"),
+            Err(_) => domain.to_owned(),
+        }
+    }
+}
+
+/// The host of a URL such as `https://example.com:8080/path`, without its port.
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
+impl fmt::Debug for Smtp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Smtp")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "[redacted]"))
+            .field("scheme", &self.scheme)
+            .field("encryption", &self.encryption)
+            .field("timeout", &self.timeout)
+            .field("local_domain", &self.local_domain)
+            .finish()
+    }
+}
+
+impl From<Smtp> for MailerConfig {
+    fn from(mailer: Smtp) -> Self {
+        Self::Smtp(mailer)
+    }
+}
+
+/// A mailer that sends email through Mailgun's HTTP API, with the `mailgun` transport. Its
+/// settings are those of `mailgun` in PHP Laravel's `config/services.php`.
+///
+/// The mailer posts each email as MIME to `/v3/{domain}/messages.mime`, so attachments, inline
+/// images, and custom headers all arrive, and sends each of the email's tags as an `o:tag`.
+///
+/// ```
+/// use laravel::config::mail::Mailgun;
+///
+/// let mailgun = Mailgun::new("mg.example.com", "key-123").endpoint("api.eu.mailgun.net");
+/// ```
+#[derive(Clone)]
+pub struct Mailgun {
+    /// The sending domain, such as `mg.example.com`.
+    pub domain: String,
+    /// The API key. The `Debug` output never includes it.
+    pub secret: String,
+    /// The API's host. The default is `api.mailgun.net`, and the EU region's is
+    /// `api.eu.mailgun.net`.
+    pub endpoint: String,
+    /// The scheme of the API's URL. The default is `https`.
+    pub scheme: String,
+    /// How long one request may take. The default is ten seconds.
+    pub timeout: ExactDuration,
+}
+
+impl Mailgun {
+    /// Returns a mailer that sends from `domain` with the API key `secret`, to `api.mailgun.net`.
+    pub fn new(domain: impl Into<String>, secret: impl Into<String>) -> Self {
+        Self {
+            domain: domain.into(),
+            secret: secret.into(),
+            endpoint: "api.mailgun.net".into(),
+            scheme: "https".into(),
+            timeout: ExactDuration::new(Duration::from_secs(10)),
+        }
+    }
+
+    /// Returns a mailer that uses the domain in `MAILGUN_DOMAIN`, the key in `MAILGUN_SECRET`,
+    /// and the host in `MAILGUN_ENDPOINT`, or `api.mailgun.net`. Sending without a domain or a
+    /// key fails.
+    pub fn from_env(env: &Env) -> Self {
+        let mailgun = Self::new(
+            env.get::<String>("MAILGUN_DOMAIN").unwrap_or_default(),
+            env.get::<String>("MAILGUN_SECRET").unwrap_or_default(),
+        );
+
+        match env.get::<String>("MAILGUN_ENDPOINT") {
+            Some(endpoint) => mailgun.endpoint(endpoint),
+            None => mailgun,
+        }
+    }
+
+    /// Sends requests to another host, such as `api.eu.mailgun.net`.
+    #[must_use]
+    pub fn endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.endpoint = endpoint.into();
+        self
+    }
+
+    /// Sets the scheme of the API's URL, such as `http` for a server on your own machine.
+    #[must_use]
+    pub fn scheme(mut self, scheme: impl Into<String>) -> Self {
+        self.scheme = scheme.into();
+        self
+    }
+}
+
+impl fmt::Debug for Mailgun {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Mailgun")
+            .field("domain", &self.domain)
+            .field("secret", &"[redacted]")
+            .field("endpoint", &self.endpoint)
+            .field("scheme", &self.scheme)
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+impl From<Mailgun> for MailerConfig {
+    fn from(mailer: Mailgun) -> Self {
+        Self::Mailgun(mailer)
+    }
+}
+
 /// A mailer that uses other mailers in order, with the `failover` transport.
 ///
 /// [`MailerConfig::failover`] describes how the mailer chooses between them.
@@ -426,6 +714,78 @@ mod tests {
         };
         assert_eq!(resend.key, "re_123");
         assert!(!format!("{resend:?}").contains("re_123"));
+    }
+
+    #[test]
+    fn the_smtp_mailer_reads_laravels_variables() {
+        let env = Env::from_iter([
+            ("APP_URL", "https://shop.example.com:8443/store"),
+            ("MAIL_HOST", "smtp.example.com"),
+            ("MAIL_PORT", "587"),
+            ("MAIL_USERNAME", "mailer"),
+            ("MAIL_PASSWORD", "s3cret"),
+        ]);
+        let Some(MailerConfig::Smtp(smtp)) = Mail::from_env(&env).mailers.remove("smtp") else {
+            panic!("the smtp mailer is defined");
+        };
+
+        assert_eq!((smtp.host.as_str(), smtp.port), ("smtp.example.com", 587));
+        assert_eq!(smtp.username.as_deref(), Some("mailer"));
+        assert_eq!(smtp.ehlo_domain(), "shop.example.com");
+        assert!(!format!("{smtp:?}").contains("s3cret"));
+
+        let Some(MailerConfig::Smtp(defaults)) = Mail::from_env(&Env::default()).mailers.remove("smtp") else {
+            panic!("the smtp mailer is defined");
+        };
+        assert_eq!((defaults.host.as_str(), defaults.port), ("127.0.0.1", 2525));
+        assert_eq!(defaults.ehlo_domain(), "[127.0.0.1]");
+    }
+
+    #[test]
+    fn the_scheme_the_encryption_and_the_port_decide_when_tls_starts() {
+        let smtp = |port: u16| Smtp::new("smtp.example.com", port);
+
+        assert!(!smtp(587).uses_implicit_tls());
+        assert!(!smtp(2525).encryption("tls").uses_implicit_tls());
+        assert!(!smtp(587).scheme("smtp").uses_implicit_tls());
+        assert!(smtp(465).uses_implicit_tls());
+        assert!(smtp(465).encryption("tls").uses_implicit_tls());
+        assert!(smtp(2465).scheme("smtps").uses_implicit_tls());
+
+        assert_eq!(smtp(0).effective_port(), 465);
+        assert_eq!(Smtp::new("localhost", 0).effective_port(), 25);
+        assert_eq!(smtp(0).scheme("smtp").effective_port(), 465);
+        assert_eq!(smtp(587).effective_port(), 587);
+    }
+
+    #[test]
+    fn an_ip_address_is_bracketed_in_ehlo() {
+        let ehlo = |domain: &str| Smtp::new("127.0.0.1", 25).local_domain(domain).ehlo_domain();
+
+        assert_eq!(ehlo("mail.example.com"), "mail.example.com");
+        assert_eq!(ehlo("10.0.0.5"), "[10.0.0.5]");
+        assert_eq!(ehlo("::1"), "[IPv6:::1]");
+        assert_eq!(ehlo("[10.0.0.5]"), "[10.0.0.5]");
+        assert_eq!(host_of("http://[::1]:8000/"), Some("::1".to_owned()));
+        assert_eq!(host_of("localhost"), Some("localhost".to_owned()));
+        assert_eq!(host_of("http://"), None);
+    }
+
+    #[test]
+    fn the_mailgun_mailer_reads_its_domain_key_and_endpoint() {
+        let env = Env::from_iter([
+            ("MAILGUN_DOMAIN", "mg.example.com"),
+            ("MAILGUN_SECRET", "key-123"),
+            ("MAILGUN_ENDPOINT", "api.eu.mailgun.net"),
+        ]);
+        let Some(MailerConfig::Mailgun(mailgun)) = Mail::from_env(&env).mailers.remove("mailgun") else {
+            panic!("the mailgun mailer is defined");
+        };
+
+        assert_eq!(mailgun.domain, "mg.example.com");
+        assert_eq!(mailgun.endpoint, "api.eu.mailgun.net");
+        assert_eq!(mailgun.scheme, "https");
+        assert!(!format!("{mailgun:?}").contains("key-123"));
     }
 
     #[test]

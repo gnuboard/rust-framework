@@ -14,7 +14,7 @@ use crate::foundation::telemetry::MAIL_TARGET;
 ///
 /// Every mailer sends its email through a `Transport`.
 ///
-/// Laravel has Resend, SES, log, and failover transports. A package adds another by
+/// Laravel has Resend, SES, SMTP, Mailgun, log, and failover transports. A package adds another by
 /// implementing this trait and registering a named factory with
 /// [`Drivers::extend`](super::Drivers::extend):
 ///

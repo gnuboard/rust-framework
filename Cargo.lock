@@ -2890,15 +2890,18 @@ dependencies = [
  "mime_guess",
  "percent-encoding",
  "rstest",
+ "rustls",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "sha2 0.11.3",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid",
+ "webpki-roots",
 ]
 
 [[package]]

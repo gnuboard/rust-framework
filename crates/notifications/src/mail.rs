@@ -6,6 +6,7 @@ pub mod attachment;
 mod drivers;
 mod email;
 mod fake;
+mod mailgun;
 mod message;
 #[doc(hidden)]
 pub mod pending;
@@ -13,6 +14,7 @@ mod recipients;
 pub mod resend;
 #[cfg(feature = "ses")]
 mod ses;
+mod smtp;
 mod text;
 mod transport;
 
@@ -333,6 +335,8 @@ fn build(
             MailerConfig::Ses(settings) => Arc::new(ses::SesTransport::new(settings.clone())),
             #[cfg(not(feature = "ses"))]
             MailerConfig::Ses(_) => Arc::new(transport::SesUnavailable(name.to_owned())),
+            MailerConfig::Smtp(settings) => Arc::new(smtp::SmtpTransport::new(settings.clone())),
+            MailerConfig::Mailgun(settings) => Arc::new(mailgun::MailgunTransport::new(settings.clone())),
             MailerConfig::Log => Arc::new(LogTransport),
             MailerConfig::Failover(failover) => {
                 let members = failover

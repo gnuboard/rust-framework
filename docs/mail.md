@@ -6,6 +6,8 @@
     - [Resend](#resend)
         - [Templates and topics](#transport-options)
     - [Amazon SES](#amazon-ses)
+    - [SMTP](#smtp)
+    - [Mailgun](#mailgun)
     - [Failing over](#failing-over)
     - [Defining your own mailers](#defining-your-own-mailers)
 - [Writing mailables](#writing-mailables)
@@ -54,6 +56,8 @@ Each mailer sends email through a transport:
 | --- | --- |
 | `resend` | Sends through [Resend's API](#resend). |
 | `ses` | Sends through [Amazon SES](#amazon-ses). Requires the `ses` feature. |
+| `smtp` | Sends to an [SMTP server](#smtp). |
+| `mailgun` | Sends through [Mailgun's API](#mailgun). |
 | `log` | Writes each email to the application log instead of sending. |
 | `failover` | Tries mailers in order until one succeeds when [failing over](#failing-over). |
 
@@ -114,6 +118,33 @@ The `ses` mailer reads `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_AC
 MAIL_MAILER=ses
 AWS_DEFAULT_REGION=us-east-1
 SES_CONFIGURATION_SET=transactional
+```
+
+<a name="smtp"></a>
+### SMTP
+
+The `smtp` mailer sends to any SMTP server. It reads the variables a PHP Laravel application reads:
+
+```ini
+MAIL_MAILER=smtp
+MAIL_HOST=smtp.example.com
+MAIL_PORT=587
+MAIL_USERNAME=mailer
+MAIL_PASSWORD=secret
+```
+
+The connection is encrypted from the start when `MAIL_SCHEME` is `smtps` or the port is 465. Otherwise it starts plain and switches to TLS with `STARTTLS` when the server offers it. With a username, the mailer logs in with `AUTH LOGIN` or `AUTH PLAIN`. `MAIL_EHLO_DOMAIN` sets the domain the mailer names itself with, which defaults to the host of `APP_URL`. To set a timeout, or to define another SMTP mailer, add one in the mail configuration with `Smtp::new("smtp.example.com", 587)`.
+
+<a name="mailgun"></a>
+### Mailgun
+
+The `mailgun` mailer sends through Mailgun's HTTP API. Set your sending domain and API key, and `MAILGUN_ENDPOINT` when your domain is in the EU region:
+
+```ini
+MAIL_MAILER=mailgun
+MAILGUN_DOMAIN=mg.example.com
+MAILGUN_SECRET=key-...
+MAILGUN_ENDPOINT=api.eu.mailgun.net
 ```
 
 <a name="failing-over"></a>
