@@ -545,7 +545,7 @@ impl<M: Model> Builder<M> {
     pub(super) fn chosen_rows(&self, chosen: &[&'static str]) -> Builder {
         let mut query = self.retyped::<()>();
         let table = M::META.table;
-        let columns = chosen.iter().map(|name| Expr::qualified(table, *name).into());
+        let columns = chosen.iter().map(|name| Expr::qualified(table, name).into());
         query.select.columns.splice(0..0, columns);
         query
     }
