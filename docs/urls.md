@@ -261,6 +261,8 @@ A URL that PHP Laravel signed with `absolute: false` has a signature that covers
 
 When someone opens a signed link that has expired or been modified, Laravel responds with a generic `403` error page. The underlying error is an `InvalidSignature`, which distinguishes between `InvalidSignature::Expired` for a temporary link that has run out and `InvalidSignature::Incorrect` for a missing or invalid signature.
 
+PHP Laravel answers both with `Invalid signature.`, which doesn't tell a visitor that an expired link was once valid. To answer an expired link the same way, use `ValidateSignature::hiding_expiry()`, or chain `.hiding_expiry()` after `ignore` or `relative`.
+
 To render a custom response (for instance, offering to send a fresh link when one expires), register an error [renderer](errors.md#rendering-errors) in `src/app.rs`:
 
 ```rust

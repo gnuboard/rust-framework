@@ -1,5 +1,6 @@
 //! The middleware that validates signed URLs.
 
+use super::signed::InvalidSignature;
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
@@ -50,6 +51,7 @@ impl ValidateSignature {
         ValidateSignatureIgnoring {
             ignore: parameters.into_iter().map(Into::into).collect(),
             relative: false,
+            hide_expiry: false,
         }
     }
 
@@ -73,6 +75,32 @@ impl ValidateSignature {
         ValidateSignatureIgnoring {
             ignore: Vec::new(),
             relative: true,
+            hide_expiry: false,
+        }
+    }
+
+    /// Answer a link that has expired as one whose signature is wrong: with
+    /// [`InvalidSignature::Incorrect`](crate::url::InvalidSignature::Incorrect), whose message is
+    /// `Invalid signature.`, as PHP Laravel's `signed` middleware does. The response then doesn't
+    /// tell a visitor that the link was once valid.
+    ///
+    /// ```
+    /// # use laravel::routing::Router;
+    /// use laravel::http::middleware::ValidateSignature;
+    ///
+    /// # async fn unsubscribe() {}
+    /// # fn routes(route: &mut Router) {
+    /// route
+    ///     .get("/unsubscribe/{user}", unsubscribe)
+    ///     .middleware(ValidateSignature::hiding_expiry());
+    /// # }
+    /// ```
+    #[must_use]
+    pub const fn hiding_expiry() -> ValidateSignatureIgnoring {
+        ValidateSignatureIgnoring {
+            ignore: Vec::new(),
+            relative: false,
+            hide_expiry: true,
         }
     }
 }
@@ -93,6 +121,7 @@ impl Middleware for ValidateSignature {
 pub struct ValidateSignatureIgnoring {
     ignore: Vec<String>,
     relative: bool,
+    hide_expiry: bool,
 }
 
 impl ValidateSignatureIgnoring {
@@ -114,6 +143,14 @@ impl ValidateSignatureIgnoring {
         self.relative = true;
         self
     }
+
+    /// Answer an expired link as one whose signature is wrong, as
+    /// [`ValidateSignature::hiding_expiry`] does.
+    #[must_use]
+    pub const fn hiding_expiry(mut self) -> Self {
+        self.hide_expiry = true;
+        self
+    }
 }
 
 impl Middleware for ValidateSignatureIgnoring {
@@ -123,7 +160,15 @@ impl Middleware for ValidateSignatureIgnoring {
         } else {
             request.validate_signature(&self.ignore)
         };
-        valid.map_err(|invalid| Error::new(403, invalid))?;
+        valid.map_err(|invalid| {
+            let invalid = if self.hide_expiry {
+                InvalidSignature::Incorrect
+            } else {
+                invalid
+            };
+
+            Error::new(403, invalid)
+        })?;
 
         Ok(next.run(request).await)
     }

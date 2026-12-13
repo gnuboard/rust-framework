@@ -325,3 +325,66 @@ async fn relative_signatures_cover_the_path_and_the_query_alone() {
         .await
         .assert_forbidden();
 }
+
+async fn hidden(request: Request) -> String {
+    unsubscribe(request).await
+}
+
+async fn tracked(request: Request) -> String {
+    unsubscribe(request).await
+}
+
+#[tokio::test]
+async fn an_expired_link_can_be_answered_as_an_incorrect_one() {
+    use laravel::time::ToSpan as _;
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route
+                    .get("/unsubscribe/{user}", unsubscribe)
+                    .middleware(ValidateSignature);
+                route
+                    .get("/hidden/{user}", hidden)
+                    .middleware(ValidateSignature::hiding_expiry());
+                route
+                    .get("/tracked/{user}", tracked)
+                    .middleware(ValidateSignature::ignore(["utm_source"]).hiding_expiry());
+            });
+        })
+        .create();
+    let (told, expiring) = app
+        .scope(async || {
+            let lifetime = Duration::from_secs(60);
+            (
+                laravel::url::temporary_signed_route(unsubscribe, lifetime, 1).unwrap(),
+                [
+                    laravel::url::temporary_signed_route(hidden, lifetime, 1).unwrap(),
+                    laravel::url::temporary_signed_route(tracked, lifetime, 1).unwrap(),
+                ],
+            )
+        })
+        .await;
+
+    for link in &expiring {
+        app.get(path(link)).await.assert_ok().assert_see("Unsubscribed 1");
+    }
+    app.travel(61.seconds());
+
+    // By default the response says the link expired...
+    app.get(path(&told))
+        .await
+        .assert_forbidden()
+        .assert_see("This link has expired.");
+    // ...and with `hiding_expiry` it says what PHP Laravel says of any invalid signature.
+    for link in &expiring {
+        let response = app.get(path(link)).await;
+        response.assert_forbidden().assert_see("Invalid signature.");
+        assert!(!response.text().contains("expired"), "{}", response.text());
+    }
+}
