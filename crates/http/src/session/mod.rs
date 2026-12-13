@@ -503,6 +503,10 @@ pub(crate) fn session_cookie(app: &Config, name: &str, value: String, lifetime: 
         cookie = cookie.domain(domain.clone());
     }
 
+    if config.partitioned {
+        cookie = cookie.partitioned(true);
+    }
+
     cookie
 }
 

@@ -49,6 +49,7 @@ You may customize the session cookie itself using these environment variables, t
 | `SESSION_DOMAIN` | The cookie's `Domain` | none |
 | `SESSION_SECURE_COOKIE` | Whether the cookie is sent only over HTTPS | when `APP_URL` is `https` |
 | `SESSION_SAME_SITE` | The cookie's `SameSite` | `lax` |
+| `SESSION_PARTITIONED_COOKIE` | Whether the cookie is `Partitioned`, which a browser accepts only on a `Secure` cookie with `SameSite=None` | `false` |
 | `SESSION_EXPIRE_ON_CLOSE` | Whether the session ends when the browser closes | `false` |
 
 The `cookie` driver works well as long as your sessions stay small. Browsers ignore cookies larger than 4 KB, and that limit includes any old input and validation errors flashed after a failed form submission, so a single long text field can overflow the cookie. In debug mode and in tests, a session that exceeds the cookie size limit fails the request. If you run into this limit, store less in the session or switch to the `database` or `redis` driver.
@@ -137,6 +138,8 @@ SESSION_DRIVER=redis
 ```
 
 The driver uses your default [Redis connection](redis.md#configuration), or the connection named by `SESSION_CONNECTION`. Redis expires idle sessions automatically, and sessions use a separate Redis database from your cache by default so clearing your cache doesn't sign users out.
+
+`SESSION_STORE` names the cache store for session drivers built on the cache, as it does in a PHP Laravel application. The `redis` driver only checks that the store it names is a Redis cache store, and a [session store of your own](#session-stores-of-your-own) may read the name from `config().session.store`.
 
 <a name="interacting-with-the-session"></a>
 ## Interacting with the session

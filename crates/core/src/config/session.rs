@@ -36,6 +36,13 @@ pub struct Session {
     /// driver uses. `None` uses the default connection.
     #[env("SESSION_CONNECTION")]
     pub connection: Option<String>,
+    /// The cache store that a session driver built on the cache keeps sessions in, read from
+    /// `SESSION_STORE`, as PHP Laravel's `session.store` names it. The `redis` driver requires the
+    /// store to be a Redis cache store, and still chooses its Redis connection with
+    /// [`connection`](Self::connection). A [driver of your own](crate::session::Drivers) may read
+    /// the name to pick its store.
+    #[env("SESSION_STORE")]
+    pub store: Option<String>,
     /// The table the `database` driver uses, optionally qualified by its schema, such as
     /// `app.sessions`. The name may contain only letters, digits, and underscores, and any other
     /// name stops the application from starting.
@@ -69,6 +76,12 @@ pub struct Session {
     /// The cookie's `SameSite` attribute.
     #[env("SESSION_SAME_SITE", default = SameSite::Lax)]
     pub same_site: SameSite,
+    /// Whether the session cookie and the `XSRF-TOKEN` cookie have the `Partitioned` attribute,
+    /// read from `SESSION_PARTITIONED_COOKIE`. A browser keeps a partitioned cookie apart for each
+    /// site that embeds the application, and accepts one only when it's also `Secure` with
+    /// `SameSite=None`.
+    #[env("SESSION_PARTITIONED_COOKIE", default = false)]
+    pub partitioned: bool,
 }
 
 fn cookie_from_env(env: &Env) -> Option<String> {
@@ -167,6 +180,21 @@ mod tests {
         assert_eq!(session.connection.as_deref(), Some("sessions"));
         assert_eq!(session.table, "app.sessions");
         assert_eq!(Session::from_env(&Env::default()).table, "sessions");
+    }
+
+    #[test]
+    fn the_cache_store_and_the_partitioned_cookie_are_read_from_the_environment() {
+        let session = Session::from_env(&Env::from_iter([
+            ("SESSION_STORE", "sessions"),
+            ("SESSION_PARTITIONED_COOKIE", "true"),
+        ]));
+
+        assert_eq!(session.store.as_deref(), Some("sessions"));
+        assert!(session.partitioned);
+
+        let defaults = Session::from_env(&Env::default());
+        assert_eq!(defaults.store, None);
+        assert!(!defaults.partitioned);
     }
 
     #[test]

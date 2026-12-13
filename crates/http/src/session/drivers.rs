@@ -111,7 +111,10 @@ impl DriversInternals for Drivers {
                 ));
             }
             #[cfg(feature = "redis")]
-            Driver::Redis => super::redis::register(app),
+            Driver::Redis => {
+                super::redis::check_store(config)?;
+                super::redis::register(app);
+            }
             #[cfg(not(feature = "redis"))]
             Driver::Redis => {
                 return Err(crate::Error::msg(

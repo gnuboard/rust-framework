@@ -62,6 +62,14 @@ An HTML form sends the token in a hidden `_token` field. You don't need to write
 
 JavaScript requests usually need no extra work. On every response from a route in the `web` group, the `PreventRequestForgery` middleware puts the CSRF token in an `XSRF-TOKEN` cookie. HTTP clients such as Axios, and the [Inertia](inertia.md) client, read that cookie and automatically send its value back in an `X-XSRF-TOKEN` header.
 
+A single-page application on another origin has no page from your application to receive the cookie with, so give it a route to ask for one before its first request that changes state. Any route in the `web` group sets the cookie, so the route's handler has nothing to do:
+
+```rust
+use laravel::http::NoContent;
+
+route.get("/sanctum/csrf-cookie", || async { NoContent });
+```
+
 Some clients, such as the browser's built-in `fetch`, don't read the cookie. For those, send the token in an `X-CSRF-TOKEN` header instead. First, render the token in a `<meta>` tag in your layout view with `csrf_token()`:
 
 ```html

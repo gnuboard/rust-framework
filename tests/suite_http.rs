@@ -34,6 +34,7 @@ mod route_middleware_priority;
 mod route_names;
 mod routing;
 mod server;
+mod session_cookie_settings;
 #[cfg(feature = "database-sqlite")]
 mod session_database;
 #[cfg(feature = "redis")]
