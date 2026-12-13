@@ -28,7 +28,7 @@ pub use self::proxies::InvalidProxy;
 pub use self::proxies::TrustProxies;
 #[doc(hidden)]
 pub use self::proxies::trusted_proxies_of;
-pub(crate) use self::proxies::{ForwardedPort, RemovedForwardedHeaders, TrustedClient};
+pub(crate) use self::proxies::{AskProxies, ForwardedPort, RemovedForwardedHeaders, TrustedClient};
 pub use self::proxies::{TrustedProxies, trusted_proxies};
 pub use self::security::SecurityHeaders;
 pub use self::spoofing::SpoofMethods;

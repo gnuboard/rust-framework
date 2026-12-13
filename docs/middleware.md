@@ -379,6 +379,14 @@ trusted_proxies().trust(["10.0.0.0/8", "192.168.0.10"])?;
 
 Laravel removes the forwarded headers of a request that didn't come through a trusted proxy. `request.removed_forwarded_headers()` names the ones it removed, such as `x-forwarded-for`. A request that lost headers came through a proxy you don't trust, so you may use it to warn an administrator that the trusted proxies aren't set.
 
+When the proxies come from a setting that may change while the application runs, `trust_proxies_asking` asks your function for them on every request, so the first request after a change already sees the new proxies. The kernel calls the function before any middleware runs, outside the request's context, so give it what it reads:
+
+```rust
+.with_middleware(move |middleware, _| {
+    middleware.trust_proxies_asking(move |_config| saved_proxies.read().unwrap().clone());
+})
+```
+
 <a name="trusting-hosts"></a>
 ### Trusting hosts
 

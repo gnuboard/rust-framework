@@ -27,6 +27,7 @@ impl Default for MiddlewareConfig {
             priority: Vec::new(),
             proxies: TrustProxies::default(),
             forwarded_port: false,
+            asked_proxies: None,
         }
     }
 }

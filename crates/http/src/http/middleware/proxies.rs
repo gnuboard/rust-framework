@@ -1,12 +1,15 @@
 //! Which proxies' forwarded headers the kernel trusts.
 
+use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use axum::extract::ConnectInfo;
 use http::HeaderName;
 use ipnet::IpNet;
+
+use crate::config::Config;
 
 /// Which proxies' `X-Forwarded-*` headers to believe.
 ///
@@ -62,6 +65,60 @@ struct Trust {
     proxies: TrustProxies,
     laravel_cloud: bool,
     port: bool,
+    asked: Option<AskProxies>,
+}
+
+/// A function that names the trusted proxies, which the kernel asks on every request. See
+/// [`MiddlewareConfig::trust_proxies_asking`](super::MiddlewareConfig::trust_proxies_asking).
+#[derive(Clone)]
+pub(crate) struct AskProxies {
+    ask: Ask,
+    /// The last answer and the proxies it named, so an unchanged answer isn't parsed again.
+    last: Arc<Mutex<Option<Answer>>>,
+}
+
+type Ask = Arc<dyn Fn(&Config) -> Vec<String> + Send + Sync>;
+
+/// What the function answered, and the proxies the answer names.
+type Answer = (Vec<String>, TrustProxies);
+
+impl fmt::Debug for AskProxies {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AskProxies").finish_non_exhaustive()
+    }
+}
+
+impl AskProxies {
+    pub(crate) fn new(ask: impl Fn(&Config) -> Vec<String> + Send + Sync + 'static) -> Self {
+        Self {
+            ask: Arc::new(ask),
+            last: Arc::default(),
+        }
+    }
+
+    /// The proxies the function names now.
+    fn proxies(&self, config: &Config) -> TrustProxies {
+        let answer = (self.ask)(config);
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((asked, proxies)) = &*last
+            && *asked == answer
+        {
+            return proxies.clone();
+        }
+
+        let proxies = TrustProxies::lenient(&answer);
+        *last = Some((answer, proxies.clone()));
+        proxies
+    }
+
+    /// The proxies of the function's last answer, where there's no configuration to ask with.
+    fn last(&self) -> Option<TrustProxies> {
+        self.last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(_, proxies)| proxies.clone())
+    }
 }
 
 /// The trusted proxies an application starts with. Only the framework calls this function.
@@ -71,6 +128,7 @@ pub fn trusted_proxies_of(middleware: &crate::http::MiddlewareConfig, laravel_cl
         proxies: middleware.proxies.clone(),
         laravel_cloud,
         port: middleware.forwarded_port,
+        asked: middleware.asked_proxies.clone(),
     })))
 }
 
@@ -119,13 +177,14 @@ impl TrustedProxies {
         self.0.write().unwrap_or_else(PoisonError::into_inner).port = trust;
     }
 
-    /// Whether a request whose peer has this address is trusted to send forwarded headers.
+    /// Whether a request whose peer has this address is trusted to send forwarded headers. When
+    /// the application [asks for its proxies](crate::http::MiddlewareConfig::trust_proxies_asking)
+    /// on every request, this is by the answer the last request got.
     #[must_use]
     pub fn trusts(&self, peer: IpAddr) -> bool {
         let trust = self.0.read().unwrap_or_else(PoisonError::into_inner);
         trust
-            .proxies
-            .clone()
+            .current()
             .on_laravel_cloud(trust.laravel_cloud)
             .trust(peer.to_canonical())
     }
@@ -134,7 +193,7 @@ impl TrustedProxies {
     #[must_use]
     pub fn trusts_any(&self) -> bool {
         let trust = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        match &trust.proxies {
+        match trust.current() {
             TrustProxies::Unset => trust.laravel_cloud,
             TrustProxies::All => true,
             TrustProxies::Networks(networks) => !networks.is_empty(),
@@ -142,13 +201,37 @@ impl TrustedProxies {
     }
 
     /// Removes the forwarded headers of a request whose peer isn't trusted, and records what a
-    /// trusted proxy reports. The kernel calls it before any middleware runs.
+    /// trusted proxy reports, by the proxies the application last named.
     pub fn apply<B>(&self, request: &mut http::Request<B>) {
         let trust = self.0.read().unwrap_or_else(PoisonError::into_inner);
-        match (&trust.proxies, trust.laravel_cloud) {
-            (TrustProxies::Unset, true) => TrustProxies::All.apply_reading(request, trust.port),
-            (proxies, _) => proxies.apply_reading(request, trust.port),
-        }
+        trust
+            .current()
+            .on_laravel_cloud(trust.laravel_cloud)
+            .apply_reading(request, trust.port);
+    }
+
+    /// Applies the trusted proxies as [`apply`](Self::apply) does, first asking the application's
+    /// function for them when it has one. The kernel calls it before any middleware runs.
+    pub fn apply_asking<B>(&self, config: &Config, request: &mut http::Request<B>) {
+        let trust = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let proxies = match &trust.asked {
+            Some(asked) => asked.proxies(config),
+            None => trust.proxies.clone(),
+        };
+        proxies
+            .on_laravel_cloud(trust.laravel_cloud)
+            .apply_reading(request, trust.port);
+    }
+}
+
+impl Trust {
+    /// The proxies in effect: the last answer of the application's function when it has one and
+    /// has been asked, or else the configured proxies.
+    fn current(&self) -> TrustProxies {
+        self.asked
+            .as_ref()
+            .and_then(AskProxies::last)
+            .unwrap_or_else(|| self.proxies.clone())
     }
 }
 
@@ -202,6 +285,22 @@ impl TrustProxies {
         }
 
         Ok(Self::Networks(networks))
+    }
+
+    /// The proxies among `proxies`, leaving out any entry that isn't an IP address, a network, or
+    /// `*`, as PHP Laravel matches a request's address against each entry it can read.
+    fn lenient(proxies: &[String]) -> Self {
+        let mut networks = Vec::new();
+        for proxy in proxies {
+            match Self::try_at([proxy]) {
+                Ok(Self::All) => return Self::All,
+                Ok(Self::Networks(parsed)) => networks.extend(parsed),
+                Ok(Self::Unset) => {}
+                Err(error) => tracing::debug!(%error, "skipping a trusted proxy that can't be read"),
+            }
+        }
+
+        Self::Networks(networks)
     }
 
     /// On Laravel Cloud, an application that doesn't say which proxies to trust trusts the proxy
@@ -444,6 +543,47 @@ mod tests {
         assert_eq!(with_port("10.0.0.1", true), Some(8443));
         assert_eq!(with_port("10.0.0.1", false), None);
         assert_eq!(with_port("198.51.100.1", true), None);
+    }
+
+    #[test]
+    fn asked_proxies_follow_each_answer_and_skip_entries_that_cant_be_read() {
+        let config = Config::default();
+        let answers = Arc::new(Mutex::new(vec!["10.0.0.0/8".to_owned(), "not-an-ip".to_owned()]));
+        let asked = AskProxies::new({
+            let answers = Arc::clone(&answers);
+            move |_| answers.lock().unwrap().clone()
+        });
+        let trusted = TrustedProxies(Arc::new(RwLock::new(Trust {
+            proxies: TrustProxies::at(["192.168.0.0/16"]),
+            laravel_cloud: false,
+            port: false,
+            asked: Some(asked),
+        })));
+        let client = |peer: &str| {
+            let mut request = request(peer);
+            trusted.apply_asking(&config, &mut request);
+            reported_client(&request)
+        };
+
+        // Before the first request, the configured proxies stand...
+        assert!(trusted.trusts("192.168.0.1".parse().unwrap()));
+
+        assert_eq!(client("10.0.0.1").as_deref(), Some("203.0.113.7"));
+        assert_eq!(client("192.168.0.1"), None);
+        assert!(trusted.trusts("10.0.0.1".parse().unwrap()));
+        assert!(!trusted.trusts("192.168.0.1".parse().unwrap()));
+
+        // The very next request sees a changed answer, by which `10.0.0.2` is no proxy but the client...
+        *answers.lock().unwrap() = vec!["192.168.0.0/16".to_owned()];
+        assert_eq!(client("192.168.0.1").as_deref(), Some("10.0.0.2"));
+        assert_eq!(client("10.0.0.1"), None);
+
+        *answers.lock().unwrap() = Vec::new();
+        assert_eq!(client("192.168.0.1"), None);
+        assert!(!trusted.trusts_any());
+
+        *answers.lock().unwrap() = vec!["*".to_owned()];
+        assert_eq!(client("198.51.100.1").as_deref(), Some("10.0.0.2"));
     }
 
     #[test]

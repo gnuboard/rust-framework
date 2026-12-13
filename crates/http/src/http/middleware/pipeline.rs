@@ -19,8 +19,8 @@ use tower::{Layer as TowerLayer, Service, ServiceExt};
 use super::cors::CorsSync;
 use super::limits::Limits;
 use super::{
-    ConvertEmptyStringsToNull, HandleCors, InvalidProxy, SecurityHeaders, SpoofMethods, TrimStrings, TrustHosts,
-    TrustProxies,
+    AskProxies, ConvertEmptyStringsToNull, HandleCors, InvalidProxy, SecurityHeaders, SpoofMethods, TrimStrings,
+    TrustHosts, TrustProxies,
 };
 use crate::error::Result;
 use crate::http::{Request, Response};
@@ -1108,6 +1108,8 @@ pub struct MiddlewareConfig {
     pub proxies: TrustProxies,
     /// Whether a trusted proxy's `X-Forwarded-Port` sets the port of a request's URL.
     pub(crate) forwarded_port: bool,
+    /// The function that names the trusted proxies on every request, when the application has one.
+    pub(crate) asked_proxies: Option<AskProxies>,
 }
 
 impl MiddlewareConfig {
@@ -1158,6 +1160,37 @@ impl MiddlewareConfig {
     {
         self.proxies = TrustProxies::try_at(proxies)?;
         Ok(self)
+    }
+
+    /// Trust the proxies that `proxies` returns, asking it on every request, as PHP Laravel reads
+    /// its trusted proxies when each request arrives. Each proxy is an IP address, a network, or
+    /// `*`, as [`trust_proxies`](Self::trust_proxies) takes them, and an entry that's none of
+    /// those is skipped. Use it when the proxies come from a setting that may change while the
+    /// application runs, so the first request after a change already sees the new proxies.
+    ///
+    /// `proxies` receives the application's configuration. The kernel calls it before any
+    /// middleware runs, outside the request's context, so it can't use the container or
+    /// `laravel::config()`: give it what it reads, such as a shared copy of the setting.
+    ///
+    /// ```
+    /// use std::sync::{Arc, RwLock};
+    ///
+    /// use laravel::http::MiddlewareConfig;
+    ///
+    /// fn configure(middleware: &mut MiddlewareConfig, saved: Arc<RwLock<Vec<String>>>) {
+    ///     middleware.trust_proxies_asking(move |_config| saved.read().unwrap().clone());
+    /// }
+    /// ```
+    ///
+    /// While the application has such a function, its answer replaces the proxies given to
+    /// [`trust_proxies`](Self::trust_proxies) and to
+    /// [`trusted_proxies().trust(..)`](super::TrustedProxies::trust).
+    pub fn trust_proxies_asking(
+        &mut self,
+        proxies: impl Fn(&crate::config::Config) -> Vec<String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.asked_proxies = Some(AskProxies::new(proxies));
+        self
     }
 
     /// Read the port of a request's URL from a trusted proxy's `X-Forwarded-Port` header, as PHP

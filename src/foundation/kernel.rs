@@ -360,7 +360,7 @@ where
     }
 
     fn call(&mut self, mut request: axum::extract::Request) -> Self::Future {
-        self.kernel.proxies.apply(&mut request);
+        self.kernel.proxies.apply_asking(&self.kernel.app.config, &mut request);
 
         let path = request.uri().path();
         if path.len() > 1 && path.ends_with('/') {

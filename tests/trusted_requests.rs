@@ -237,3 +237,36 @@ async fn a_missing_page_allows_no_methods() {
         .assert_status(405)
         .assert_header("allow", "GET, HEAD");
 }
+
+#[tokio::test]
+async fn proxies_asked_for_on_each_request_apply_to_the_request_that_follows_a_change() {
+    let saved = Arc::new(std::sync::RwLock::new(vec!["10.0.0.0/8".to_owned()]));
+    let app = app({
+        let saved = Arc::clone(&saved);
+        move |middleware| {
+            middleware.trust_proxies(["192.168.0.0/16"]);
+            middleware.trust_proxies_asking(move |_config| saved.read().unwrap().clone());
+        }
+    });
+    let origin = async |peer: [u8; 4]| {
+        let response = app
+            .get("/api/request")
+            .with_ip(peer)
+            .header("x-forwarded-proto", "https")
+            .header("x-forwarded-host", "shop.example.com")
+            .await;
+        response.json()["origin"].as_str().unwrap().to_owned()
+    };
+
+    // The function's answer stands in for the configured proxies...
+    assert_eq!(origin([10, 0, 0, 1]).await, "https://shop.example.com");
+    assert_ne!(origin([192, 168, 0, 1]).await, "https://shop.example.com");
+
+    // ...and the first request after a change sees the new answer.
+    *saved.write().unwrap() = vec!["192.168.0.1".to_owned(), "not an address".to_owned()];
+    assert_eq!(origin([192, 168, 0, 1]).await, "https://shop.example.com");
+    assert_ne!(origin([10, 0, 0, 1]).await, "https://shop.example.com");
+
+    saved.write().unwrap().clear();
+    assert_ne!(origin([192, 168, 0, 1]).await, "https://shop.example.com");
+}
