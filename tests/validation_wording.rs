@@ -8,7 +8,7 @@ use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Valid, Validate, Wording};
+use laravel::validation::{Placeholders, Rule, Rules, Valid, Validate, ValidationError, Wording};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -176,4 +176,80 @@ async fn a_wording_whose_factory_fails_stops_the_boot() {
         error.starts_with("building the validation wording failed: ") && error.ends_with("the catalog is missing"),
         "{error}"
     );
+}
+
+/// Picks the singular or the plural of a message such as `"one|many"`, by the number in the
+/// rule's `value`, `min`, or `max`. It leaves other messages as they're written.
+struct Counted;
+
+impl Wording for Counted {
+    fn custom_with(&self, rule: Option<&str>, message: &str, placeholders: &Placeholders<'_>) -> Option<String> {
+        let (singular, plural) = message.split_once('|')?;
+        let number = ["value", "min", "max"]
+            .into_iter()
+            .find_map(|name| placeholders.get(name));
+        let chosen = if number == Some("1") { singular } else { plural };
+
+        Some(format!("{chosen} [{}]", rule.unwrap_or("custom")))
+    }
+}
+
+async fn counted_errors(input: serde_json::Value) -> serde_json::Value {
+    struct Even;
+
+    impl laravel::validation::ValidationRule for Even {
+        async fn validate(&self, field: &laravel::validation::Field<'_>) -> Result<(), laravel::validation::RuleError> {
+            Err(field.reject(laravel::validation::Message::new("unused").with("value", "1")))
+        }
+    }
+
+    let app = configure()
+        .with_services(|app| {
+            app.instance_as::<dyn Wording>(Arc::new(Counted));
+        })
+        .create();
+
+    app.scope(async || {
+        let rules = Rules::new()
+            .field(
+                "seats",
+                [Rule::gte("guests").message("Book :value seat or more.|Book :value seats or more.")],
+            )
+            .field("tags", [Rule::min_items(1).message("Pick :min tag.|Pick :min tags.")])
+            .field("name", [Rule::required().message("Enter the :attribute.")])
+            .field("code", [Rule::custom(Even).message("One :attribute.|Many :attribute.")]);
+        let input = serde_json::from_value(input).unwrap();
+        match rules.validate(&input).await {
+            Err(ValidationError::Invalid(errors)) => serde_json::to_value(errors.errors()).unwrap(),
+            _ => json!({}),
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_wording_rewords_an_attached_message_by_the_failed_rules_values() {
+    // `:value` is the other field's value, which only the failed request knows...
+    let errors = counted_errors(json!({"seats": 0, "guests": 1, "tags": ["a"], "name": "x"})).await;
+    assert_eq!(errors["seats"], json!(["Book 1 seat or more. [gte]"]));
+    let errors = counted_errors(json!({"seats": 0, "guests": 3, "tags": ["a"], "name": "x"})).await;
+    assert_eq!(errors["seats"], json!(["Book 3 seats or more. [gte]"]));
+
+    // ...a rule's own value chooses the same way...
+    let errors = counted_errors(json!({"seats": 1, "guests": 1, "tags": [], "name": "x"})).await;
+    assert_eq!(errors["tags"], json!(["Pick 1 tag. [min_items]"]));
+
+    // ...a message the wording declines stays as it's written...
+    let errors = counted_errors(json!({"seats": 1, "guests": 1, "tags": ["a"], "code": "x"})).await;
+    assert_eq!(errors["name"], json!(["Enter the name."]));
+
+    // ...and a custom rule's attached message arrives without a rule name.
+    assert_eq!(errors["code"], json!(["One code. [custom]"]));
+}
+
+#[tokio::test]
+async fn an_attached_message_is_shown_as_written_without_a_wording_that_rewords_it() {
+    let response = app().post("/api/wording").json(json!({"name": "ab"})).await;
+    response.assert_status(422);
+    assert_eq!(response.json()["errors"], json!({"nick": ["Enter your nickname."]}));
 }

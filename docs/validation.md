@@ -1855,6 +1855,25 @@ impl Wording for English {
 }
 ```
 
+A message chained onto a rule with `message` is shown as it's written. Sometimes the code that chains it can't finish the choice, though: a message such as `"Book :value seat or more.|Book :value seats or more."` on `gte(guests)` depends on the other field's value, which only the failed request knows. To make that choice, implement `custom_with`. It receives the failed rule's name, the chained message, and the rule's placeholder values, and returns the template to show, or `None` to show the message as written:
+
+```rust
+use laravel::validation::{Placeholders, Wording};
+
+struct English;
+
+impl Wording for English {
+    fn custom_with(&self, _rule: Option<&str>, message: &str, placeholders: &Placeholders<'_>) -> Option<String> {
+        let (singular, plural) = message.split_once('|')?;
+        let one = placeholders.get("value") == Some("1");
+
+        Some(if one { singular } else { plural }.to_owned())
+    }
+}
+```
+
+The rule's name is `None` when a [custom rule](#custom-rules) failed, and the placeholders are then the ones its own message added.
+
 `laravel::validation::builtin_messages()` lists every rule name a wording may receive, with the rule's English message, so a test can check that your translations cover every rule. The framework reads the wording without waiting for a service to be built, so when you register it with a factory, such as `singleton_as`, the application builds it as it boots, after your `booted` callbacks. If that factory fails, the application fails to boot rather than writing messages without your wording. The wording belongs to the application that registered it, so a test may [swap](testing.md#swapping-services) in another with `swap_as`.
 
 <a name="custom-rules"></a>

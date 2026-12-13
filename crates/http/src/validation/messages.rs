@@ -73,6 +73,37 @@ pub trait Wording: Send + Sync + 'static {
         self.rule(rule)
     }
 
+    /// The template to show in place of `message`, a message that the application attached to a
+    /// rule with [`Rule::message`](super::Rule::message), given the values that fill the failed
+    /// rule's placeholders. `None` shows `message` as it's written, which is the default.
+    ///
+    /// The values are known only once the rule fails, such as the other field's value that
+    /// `:value` stands for in a `gt` message. So a wording may pick one form out of a message
+    /// that carries several, such as the singular or the plural of `"one item|:value items"`,
+    /// which the code that attached the message couldn't choose.
+    ///
+    /// `rule` names the built-in rule that failed, as [`rule_with`](Self::rule_with) receives it.
+    /// It's `None` for a [custom rule](super::ValidationRule), whose `placeholders` are the ones
+    /// its own message added.
+    ///
+    /// ```
+    /// use laravel::validation::{Placeholders, Wording};
+    ///
+    /// struct Counted;
+    ///
+    /// impl Wording for Counted {
+    ///     fn custom_with(&self, _rule: Option<&str>, message: &str, placeholders: &Placeholders<'_>) -> Option<String> {
+    ///         let (singular, plural) = message.split_once('|')?;
+    ///         let one = placeholders.get("value") == Some("1");
+    ///         Some(if one { singular } else { plural }.to_owned())
+    ///     }
+    /// }
+    /// ```
+    fn custom_with(&self, rule: Option<&str>, message: &str, placeholders: &Placeholders<'_>) -> Option<String> {
+        let _ = (rule, message, placeholders);
+        None
+    }
+
     /// The name shown for the field at a dotted path, such as `user.email`, when the field has no
     /// label.
     fn attribute(&self, path: &str) -> Option<String> {
@@ -100,6 +131,14 @@ pub fn builtin_messages() -> impl ExactSizeIterator<Item = (&'static str, &'stat
 /// application, such as in a unit test of a rule, there is none.
 fn wording() -> Option<Arc<dyn Wording>> {
     crate::context::Context::current()?.services().built::<dyn Wording>()
+}
+
+/// The message `custom`, which the application attached to a rule, as the application's wording
+/// rewords it for the failed rule's values, or as it's written.
+fn customized<'a>(rule: Option<&str>, custom: &'a str, replacements: &[(&'static str, String)]) -> Cow<'a, str> {
+    wording()
+        .and_then(|wording| wording.custom_with(rule, custom, &Placeholders(replacements)))
+        .map_or(Cow::Borrowed(custom), Cow::Owned)
 }
 
 fn worded(rule: &str, replacements: &[(&'static str, String)]) -> Cow<'static, str> {
@@ -213,18 +252,17 @@ impl Message {
     /// own template, except for type-prerequisite failures (`from_type`), which use the field's
     /// `invalid` message or the default type message instead of a rule-specific message.
     pub(super) fn render(&self, path: &str, presentation: &Presentation, overridden: Option<&str>) -> String {
-        let template = match &self.template {
-            Template::Text(text) => Cow::Borrowed(overridden.unwrap_or(text)),
-            Template::Rule(rule) if self.from_type => presentation
+        let template: Cow<'_, str> = match (&self.template, overridden) {
+            (Template::Text(_), Some(custom)) => customized(None, custom, &self.replacements),
+            (Template::Text(text), None) => Cow::Borrowed(text.as_str()),
+            (Template::Rule(rule), _) if self.from_type => presentation
                 .invalid
                 .as_deref()
                 .map_or_else(|| worded(rule, &self.replacements), Cow::Borrowed),
-            Template::Rule(rule) => overridden
-                .or_else(|| {
-                    (*rule == "invalid")
-                        .then_some(presentation.invalid.as_deref())
-                        .flatten()
-                })
+            (Template::Rule(rule), Some(custom)) => customized(Some(*rule), custom, &self.replacements),
+            (Template::Rule(rule), None) => (*rule == "invalid")
+                .then_some(presentation.invalid.as_deref())
+                .flatten()
                 .map_or_else(|| worded(rule, &self.replacements), Cow::Borrowed),
         };
         render(&template, path, presentation, &self.replacements)
