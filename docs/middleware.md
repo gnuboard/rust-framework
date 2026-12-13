@@ -555,6 +555,16 @@ route
 
 `CacheHeaders` changes only successful responses to `GET` and `HEAD` requests, so error pages are never cached.
 
+When you know when a page last changed, pass that time to `last_modified`. The response then carries `Last-Modified`, and a browser that asks with `If-Modified-Since` for that time or a later one gets a `304 Not Modified`. When a request sends both `If-None-Match` and `If-Modified-Since`, the tags decide:
+
+```rust
+route
+    .get("/changelog", pages::changelog)
+    .middleware(CacheHeaders::new().public().last_modified(released_at));
+```
+
+A `Cache-Control` header that your handler sets itself wins over the middleware's. PHP Laravel adds the middleware's directives to the handler's header instead. To do the same, chain `merging()`: a directive of the middleware then replaces the handler's directive of the same name, and `public` and `private` replace each other.
+
 > [!WARNING]
 > The `web` group sets cookies (including the session cookie) on its responses, and shared caches shouldn't keep a response that sets cookies. Use `public` only on routes outside the `web` group, like your API's.
 

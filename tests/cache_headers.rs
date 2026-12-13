@@ -47,6 +47,114 @@ fn app() -> Application {
         .create()
 }
 
+const CHANGED: &str = "Mon, 05 Oct 2026 09:00:00 GMT";
+
+fn revalidating() -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                let changed = || "2026-10-05T09:00:00.750Z".parse::<laravel::time::Timestamp>().unwrap();
+                route
+                    .get("/dated", || async { "dated" })
+                    .middleware(CacheHeaders::new().public().last_modified(changed()));
+                route
+                    .get("/dated-and-tagged", || async { "both" })
+                    .middleware(CacheHeaders::new().last_modified(changed()).etag());
+                route
+                    .get("/merged", || async {
+                        ([(header::CACHE_CONTROL, "private, max-age=60, no-transform")], "mine")
+                    })
+                    .middleware(CacheHeaders::new().public().max_age(5.minutes()).merging());
+                route
+                    .get("/merged-plain", || async { "plain" })
+                    .middleware(CacheHeaders::new().public().max_age(5.minutes()).merging());
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn a_response_says_when_it_last_changed_and_answers_not_modified_since() {
+    let app = revalidating();
+
+    app.get("/api/dated")
+        .await
+        .assert_ok()
+        .assert_header("last-modified", CHANGED)
+        .assert_header("cache-control", "public")
+        .assert_see("dated");
+
+    // A client that has the response as of that time, or of a later one, gets no body...
+    for since in [CHANGED, "Tue, 06 Oct 2026 00:00:00 GMT"] {
+        let again = app.get("/api/dated").header("if-modified-since", since).await;
+        again
+            .assert_status(304)
+            .assert_header_missing("last-modified")
+            .assert_header_missing("content-type")
+            .assert_header("cache-control", "public");
+        assert!(again.text().is_empty());
+    }
+
+    // ...while an older copy, or a header that isn't a date, gets the response again.
+    for since in ["Mon, 05 Oct 2026 08:59:59 GMT", "yesterday"] {
+        app.get("/api/dated")
+            .header("if-modified-since", since)
+            .await
+            .assert_ok()
+            .assert_see("dated");
+    }
+    app.post("/api/dated")
+        .header("if-modified-since", CHANGED)
+        .await
+        .assert_status(405);
+}
+
+#[tokio::test]
+async fn tags_decide_before_dates_when_a_request_sends_both() {
+    let app = revalidating();
+    let etag = app
+        .get("/api/dated-and-tagged")
+        .await
+        .header("etag")
+        .unwrap()
+        .to_owned();
+
+    // A stale tag wins over a fresh date, as RFC 7232 section 3.3 says...
+    app.get("/api/dated-and-tagged")
+        .header("if-none-match", "\"stale\"")
+        .header("if-modified-since", CHANGED)
+        .await
+        .assert_ok()
+        .assert_see("both");
+    // ...a matching tag answers by itself...
+    app.get("/api/dated-and-tagged")
+        .header("if-none-match", &etag)
+        .header("if-modified-since", "Mon, 05 Oct 2026 08:00:00 GMT")
+        .await
+        .assert_status(304);
+    // ...and without a tag in the request, the date decides.
+    app.get("/api/dated-and-tagged")
+        .header("if-modified-since", CHANGED)
+        .await
+        .assert_status(304);
+}
+
+#[tokio::test]
+async fn merging_adds_the_directives_to_the_handlers_own() {
+    let app = revalidating();
+
+    // The middleware's `public` replaces `private`, and its `max-age` the handler's...
+    app.get("/api/merged")
+        .await
+        .assert_ok()
+        .assert_header("cache-control", "max-age=300, no-transform, public");
+    // ...and a response without the header gets the middleware's directives as they are.
+    app.get("/api/merged-plain")
+        .await
+        .assert_header("cache-control", "public, max-age=300");
+}
+
 #[tokio::test]
 async fn responses_get_cache_control_and_an_etag() {
     let response = app().get("/api/pricing").await;

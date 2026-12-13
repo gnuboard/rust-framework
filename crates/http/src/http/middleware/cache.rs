@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::body::Body;
 use http::{HeaderValue, Method, StatusCode, header};
 use http_body_util::BodyExt;
-use jiff::ZonedDateTimeArithmetic;
+use jiff::{Timestamp, ZonedDateTimeArithmetic};
 use sha2::{Digest, Sha256};
 
 use crate::error::Result;
@@ -30,7 +30,12 @@ use crate::http::{Request, Response};
 /// ```
 ///
 /// The middleware changes only successful responses to `GET` and `HEAD` requests, so error pages
-/// are never cached. A `Cache-Control` header that the handler sets itself wins.
+/// are never cached. A `Cache-Control` header that the handler sets itself wins, unless the
+/// middleware is [`merging`](CacheHeaders::merging).
+///
+/// With [`last_modified`](CacheHeaders::last_modified), the response says when it last changed,
+/// and a request whose `If-Modified-Since` header names that time or a later one gets a
+/// `304 Not Modified` response with no body.
 ///
 /// With `etag`, a `200` response whose body is in memory and at most 1 MB gets an `ETag` computed
 /// from its contents, unless it already has one. A request whose `If-None-Match` header lists that
@@ -51,6 +56,8 @@ pub struct CacheHeaders {
     s_maxage: Option<Duration>,
     immutable: bool,
     etag: bool,
+    last_modified: Option<Timestamp>,
+    merge: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -126,11 +133,39 @@ impl CacheHeaders {
         self
     }
 
-    fn cache_control(&self) -> String {
+    /// Send `Last-Modified` with the time the response last changed, as PHP Laravel's
+    /// `last_modified` option does, and answer a request whose `If-Modified-Since` header names
+    /// that time or a later one with a `304 Not Modified`. The header holds whole seconds.
+    ///
+    /// A request that also sends `If-None-Match` is compared by its tags alone when the response
+    /// has an `ETag`, as HTTP says. The time replaces a `Last-Modified` header that the handler
+    /// set.
+    ///
+    /// ```
+    /// use laravel::http::middleware::CacheHeaders;
+    /// use laravel::time::Timestamp;
+    ///
+    /// let headers = CacheHeaders::new().public().last_modified(Timestamp::UNIX_EPOCH);
+    /// ```
+    pub fn last_modified(mut self, time: impl Into<Timestamp>) -> Self {
+        self.last_modified = Some(time.into());
+        self
+    }
+
+    /// Add the directives to a `Cache-Control` header that the handler set, as PHP Laravel does,
+    /// instead of leaving the handler's header as it is. A directive of the middleware replaces
+    /// the handler's directive of the same name, and `public` and `private` replace each other.
+    pub const fn merging(mut self) -> Self {
+        self.merge = true;
+        self
+    }
+
+    /// The middleware's directives, each with its value if it has one.
+    fn directives(&self) -> Vec<(&'static str, Option<String>)> {
         let mut directives = Vec::new();
         match self.visibility {
-            Some(Visibility::Public) => directives.push("public".to_owned()),
-            Some(Visibility::Private) => directives.push("private".to_owned()),
+            Some(Visibility::Public) => directives.push(("public", None)),
+            Some(Visibility::Private) => directives.push(("private", None)),
             None => {}
         }
         let flags = [
@@ -138,24 +173,62 @@ impl CacheHeaders {
             (self.no_store, "no-store"),
             (self.must_revalidate, "must-revalidate"),
         ];
-        directives.extend(
-            flags
-                .into_iter()
-                .filter(|(set, _)| *set)
-                .map(|(_, flag)| flag.to_owned()),
-        );
+        directives.extend(flags.into_iter().filter(|(set, _)| *set).map(|(_, flag)| (flag, None)));
         if let Some(age) = self.max_age {
-            directives.push(format!("max-age={}", age.as_secs()));
+            directives.push(("max-age", Some(age.as_secs().to_string())));
         }
         if let Some(age) = self.s_maxage {
-            directives.push(format!("s-maxage={}", age.as_secs()));
+            directives.push(("s-maxage", Some(age.as_secs().to_string())));
         }
         if self.immutable {
-            directives.push("immutable".to_owned());
+            directives.push(("immutable", None));
         }
 
-        directives.join(", ")
+        directives
     }
+
+    fn cache_control(&self) -> String {
+        write_directives(
+            self.directives()
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value)),
+        )
+    }
+
+    /// The handler's `Cache-Control` value `existing` with the middleware's directives added.
+    fn merged_cache_control(&self, existing: &str) -> String {
+        let mut merged: Vec<(String, Option<String>)> = Vec::new();
+        for part in split_outside_quotes(existing, ',') {
+            let mut pair = split_outside_quotes(&part, '=').into_iter();
+            if let Some(name) = pair.next().filter(|name| !name.is_empty()) {
+                merged.push((name.to_ascii_lowercase(), pair.next()));
+            }
+        }
+        for (name, value) in self.directives() {
+            let replaced = match name {
+                "public" => "private",
+                "private" => "public",
+                _ => "",
+            };
+            merged.retain(|(existing, _)| existing != replaced);
+            match merged.iter_mut().find(|(existing, _)| existing == name) {
+                Some(directive) => directive.1 = value,
+                None => merged.push((name.to_owned(), value)),
+            }
+        }
+
+        write_directives(merged.into_iter())
+    }
+}
+
+fn write_directives(directives: impl Iterator<Item = (String, Option<String>)>) -> String {
+    directives
+        .map(|(name, value)| match value {
+            Some(value) => format!("{name}={value}"),
+            None => name,
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Gives every response the `Cache-Control` header that a Laravel response has, as Symfony's
@@ -298,33 +371,95 @@ impl Middleware for CacheHeaders {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let cacheable = matches!(*request.method(), Method::GET | Method::HEAD);
         let if_none_match = request.header(header::IF_NONE_MATCH).map(str::to_owned);
+        let if_modified_since = request.header(header::IF_MODIFIED_SINCE).and_then(parse_http_date);
 
         let mut response = next.run(request).await;
         if !cacheable || !response.status().is_success() {
             return Ok(response);
         }
 
-        let cache_control = self.cache_control();
+        let own: Vec<&str> = response
+            .headers()
+            .get_all(header::CACHE_CONTROL)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        let cache_control = match (own.is_empty(), self.merge) {
+            (true, _) => self.cache_control(),
+            (false, true) => self.merged_cache_control(&own.join(", ")),
+            (false, false) => String::new(),
+        };
         if !cache_control.is_empty()
-            && !response.headers().contains_key(header::CACHE_CONTROL)
             && let Ok(value) = HeaderValue::try_from(cache_control)
         {
             response.headers_mut().insert(header::CACHE_CONTROL, value);
         }
 
-        if !self.etag {
-            return Ok(response);
+        if let Some(last_modified) = self.last_modified
+            && let Some(value) = http_date(last_modified)
+        {
+            response.headers_mut().insert(header::LAST_MODIFIED, value);
         }
 
-        // Inertia renders its page after the route's middleware, so tag the page after rendering...
-        #[cfg(feature = "inertia")]
-        if ::inertia::axum::is_render(&response) {
-            response.extensions_mut().insert(PendingEtag(if_none_match));
-            return Ok(response);
+        if self.etag {
+            // Inertia renders its page after the route's middleware, so tag the page after rendering...
+            #[cfg(feature = "inertia")]
+            if ::inertia::axum::is_render(&response) {
+                response.extensions_mut().insert(PendingEtag(if_none_match));
+                return Ok(response);
+            }
+
+            response = tag(response, if_none_match.as_deref()).await?;
         }
 
-        tag(response, if_none_match.as_deref()).await
+        // The tags decide when the request sends them and the response has one...
+        let tags_decide = if_none_match.is_some() && response.headers().contains_key(header::ETAG);
+        match (self.last_modified, if_modified_since) {
+            (Some(last_modified), Some(since))
+                if !tags_decide
+                    && response.status() != StatusCode::NOT_MODIFIED
+                    && since.as_second() >= last_modified.as_second() =>
+            {
+                Ok(not_modified(response))
+            }
+            _ => Ok(response),
+        }
     }
+}
+
+/// A time as an HTTP header writes it, such as `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn http_date(time: Timestamp) -> Option<HeaderValue> {
+    let date = jiff::fmt::rfc2822::DateTimePrinter::new()
+        .timestamp_to_rfc9110_string(&time)
+        .ok()?;
+
+    HeaderValue::try_from(date).ok()
+}
+
+/// The time an HTTP date header names, or `None` when it isn't a date, which a conditional
+/// request ignores.
+fn parse_http_date(value: &str) -> Option<Timestamp> {
+    jiff::fmt::rfc2822::DateTimeParser::new().parse_timestamp(value).ok()
+}
+
+/// The `304 Not Modified` answer in place of `response`, without its body and the headers that
+/// describe the body, as Symfony's `setNotModified` leaves it.
+fn not_modified(response: Response) -> Response {
+    let (mut parts, _) = response.into_http().into_parts();
+    parts.status = StatusCode::NOT_MODIFIED;
+    for name in [
+        header::ALLOW,
+        header::CONTENT_ENCODING,
+        header::CONTENT_LANGUAGE,
+        header::CONTENT_LENGTH,
+        header::HeaderName::from_static("content-md5"),
+        header::CONTENT_TYPE,
+        header::LAST_MODIFIED,
+    ] {
+        parts.headers.remove(name);
+    }
+
+    Response::from_http(http::Response::from_parts(parts, Body::empty()))
 }
 
 #[cfg(feature = "inertia")]
