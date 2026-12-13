@@ -952,3 +952,94 @@ fn registered_jobs_can_be_looked_up_by_name() {
     assert!(names.contains(&<Ping as laravel::queue::Job>::NAME));
     assert!(names.is_sorted());
 }
+
+#[tokio::test]
+async fn a_faked_job_shows_when_it_was_dispatched_and_until_when_it_retries() {
+    let app = configure("sync").create();
+    app.scope(async || {
+        let queue = queue::fake();
+        let before = laravel::now().timestamp();
+        ProcessPodcast::new(1).dispatch().retry_for(2.minutes()).await.unwrap();
+        Ping.dispatch().await.unwrap();
+        let after = laravel::now().timestamp();
+
+        let podcast = &queue.pushed::<ProcessPodcast>()[0];
+        let dispatched_at = podcast.dispatched_at();
+        assert!(
+            dispatched_at >= before - 1.seconds() && dispatched_at <= after,
+            "{dispatched_at} is when the job was dispatched, to the second"
+        );
+        // The deadline is fixed when the job is dispatched, not when a worker reads it.
+        assert_eq!(podcast.retry_until(), Some(dispatched_at + 2.minutes()));
+
+        // A job without a `retry_for` has no deadline.
+        assert_eq!(queue.pushed::<Ping>()[0].retry_until(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_test_builds_the_workers_events_for_its_listeners() {
+    use laravel::event::Event;
+    use laravel::queue::events::{JobFailed, JobInfo, JobOutcome, JobProcessed, JobProcessing, WorkerLooping};
+
+    let app = configure("sync")
+        .with_events(|events, _| {
+            events.listen(|event: Event<JobProcessing>, records: Inject<Records>| async move {
+                records.push(format!(
+                    "processing {} on {}/{} attempt {}",
+                    event.job.name, event.job.connection, event.job.queue, event.job.attempt
+                ));
+            });
+            events.listen(|event: Event<JobProcessed>, records: Inject<Records>| async move {
+                records.push(format!("processed {} {}", event.outcome, event.error.is_some()));
+            });
+            events.listen(|event: Event<JobFailed>, records: Inject<Records>| async move {
+                records.push(format!("failed {}: {}", event.job.data["podcast_id"], event.error));
+            });
+            events.listen(|event: Event<WorkerLooping>, records: Inject<Records>| async move {
+                records.push(format!("looping {} {:?}", event.connection, event.queues));
+            });
+        })
+        .create();
+
+    // No job is dispatched: the test hands the listeners the events themselves.
+    app.scope(async || {
+        let job = JobInfo::new("process_podcast");
+        assert_eq!(
+            (job.connection.as_str(), job.queue.as_str(), job.attempt),
+            ("sync", "default", 1)
+        );
+        assert_ne!(job.id, JobInfo::new("process_podcast").id);
+
+        let mut retried = job.clone();
+        retried.connection = "database".to_owned();
+        retried.queue = "podcasts".to_owned();
+        retried.attempt = 2;
+        retried.data = serde_json::json!({"podcast_id": 7});
+
+        laravel::event::dispatch(JobProcessing::new(retried.clone()))
+            .await
+            .unwrap();
+        laravel::event::dispatch(JobProcessed::new(job, JobOutcome::Succeeded, 3.seconds()))
+            .await
+            .unwrap();
+        laravel::event::dispatch(JobFailed::new(retried, laravel::Error::msg("the podcast is corrupt")))
+            .await
+            .unwrap();
+        laravel::event::dispatch(WorkerLooping::new("database", ["podcasts", "default"]))
+            .await
+            .unwrap();
+    })
+    .await;
+
+    assert_eq!(
+        records(&app).await,
+        [
+            "processing process_podcast on database/podcasts attempt 2",
+            "processed succeeded false",
+            "failed 7: the podcast is corrupt",
+            "looping database [\"podcasts\", \"default\"]",
+        ]
+    );
+}

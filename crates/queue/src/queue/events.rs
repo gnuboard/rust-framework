@@ -46,12 +46,50 @@ pub struct JobInfo {
     pub data: serde_json::Value,
 }
 
+impl JobInfo {
+    /// A job named `name` with a new ID, on its first attempt, from the `sync` connection's
+    /// `default` queue, with no display name and no fields.
+    ///
+    /// Use it to build an event for a test of a listener, then set the fields the listener
+    /// reads:
+    ///
+    /// ```
+    /// use laravel::queue::events::{JobInfo, JobProcessing};
+    ///
+    /// let mut job = JobInfo::new("process_podcast");
+    /// job.queue = "podcasts".to_owned();
+    /// job.attempt = 2;
+    ///
+    /// let event = JobProcessing::new(job);
+    /// assert_eq!(event.job.queue, "podcasts");
+    /// ```
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            id: JobId::generate(),
+            name: name.into(),
+            connection: "sync".to_owned(),
+            queue: "default".to_owned(),
+            attempt: 1,
+            display_name: None,
+            data: serde_json::Value::Null,
+        }
+    }
+}
+
 /// The event dispatched before each attempt of a job runs, as PHP Laravel's `JobProcessing`.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct JobProcessing {
     /// The job about to run.
     pub job: JobInfo,
+}
+
+impl JobProcessing {
+    /// The event for `job`, for a test that dispatches it to a listener.
+    #[must_use]
+    pub const fn new(job: JobInfo) -> Self {
+        Self { job }
+    }
 }
 
 /// The event that `queue:work` dispatches each time it looks for a job, as PHP Laravel's
@@ -65,6 +103,17 @@ pub struct WorkerLooping {
     pub queues: Vec<String>,
 }
 
+impl WorkerLooping {
+    /// The event of a worker of `connection`'s `queues`, for a test that dispatches it to a
+    /// listener.
+    pub fn new(connection: impl Into<String>, queues: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            connection: connection.into(),
+            queues: queues.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 /// The event that `queue:work` dispatches once it stops taking jobs, as PHP Laravel's
 /// `WorkerStopping`.
 #[derive(Clone, Debug)]
@@ -74,6 +123,17 @@ pub struct WorkerStopping {
     pub connection: String,
     /// The queues the worker worked, in priority order.
     pub queues: Vec<String>,
+}
+
+impl WorkerStopping {
+    /// The event of a worker of `connection`'s `queues`, for a test that dispatches it to a
+    /// listener.
+    pub fn new(connection: impl Into<String>, queues: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            connection: connection.into(),
+            queues: queues.into_iter().map(Into::into).collect(),
+        }
+    }
 }
 
 /// The event dispatched after each attempt of a job, however the attempt ended.
@@ -94,6 +154,20 @@ pub struct JobProcessed {
     pub error: Option<crate::Error>,
 }
 
+impl JobProcessed {
+    /// The event of an attempt of `job` that ended with `outcome` after `duration`, without an
+    /// error, for a test that dispatches it to a listener. Set [`error`](Self::error) for an
+    /// attempt that failed.
+    pub fn new(job: JobInfo, outcome: JobOutcome, duration: impl Into<ExactDuration>) -> Self {
+        Self {
+            job,
+            outcome,
+            duration: duration.into(),
+            error: None,
+        }
+    }
+}
+
 /// The event dispatched when a job fails for good, after the job's `failed` hook runs.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -105,6 +179,15 @@ pub struct JobFailed {
     /// Check what failed with [`Error::is`](crate::Error::is), such as
     /// `error.is::<JobTimedOut>()` for [`JobTimedOut`](crate::queue::JobTimedOut).
     pub error: crate::Error,
+}
+
+impl JobFailed {
+    /// The event of `job` failing for good with `error`, for a test that dispatches it to a
+    /// listener.
+    #[must_use]
+    pub const fn new(job: JobInfo, error: crate::Error) -> Self {
+        Self { job, error }
+    }
 }
 
 /// How an attempt of a job ended.

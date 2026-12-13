@@ -16,7 +16,7 @@ use super::queueable::ModelRows;
 use super::{Job, JobId, JobOptions, QueueManager, Queueable};
 use crate::context::{Context, Internals};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
-use crate::time::ExactDuration;
+use crate::time::{ExactDuration, Timestamp};
 
 /// Record this application's dispatched jobs without pushing or running them.
 ///
@@ -140,6 +140,7 @@ impl QueueFake {
                 Pushed {
                     options: record.payload.options.apply(J::options()),
                     before_commit: record.payload.options.before_commit,
+                    dispatched_at: record.payload.dispatched_at,
                     job: dispatched::<J>(&record.payload.dispatched, record.payload.data, "job"),
                     id: record.payload.id,
                     connection: record.connection,
@@ -420,6 +421,8 @@ pub struct Pushed<J> {
     catch: CallbackList,
     options: JobOptions,
     before_commit: bool,
+    /// When the job was dispatched, in seconds since the Unix epoch.
+    dispatched_at: i64,
 }
 
 impl<J> Clone for Pushed<J> {
@@ -434,6 +437,7 @@ impl<J> Clone for Pushed<J> {
             catch: self.catch.clone(),
             options: self.options.clone(),
             before_commit: self.before_commit,
+            dispatched_at: self.dispatched_at,
         }
     }
 }
@@ -502,6 +506,39 @@ impl<J> Pushed<J> {
     /// transaction to commit.
     pub const fn before_commit(&self) -> bool {
         self.before_commit
+    }
+
+    /// When the job was dispatched, to the second, as its payload records it. A worker counts the
+    /// job's `retry_for` from this time.
+    #[must_use]
+    pub fn dispatched_at(&self) -> Timestamp {
+        Timestamp::from_second(self.dispatched_at).unwrap_or(Timestamp::UNIX_EPOCH)
+    }
+
+    /// The time until which a worker retries the job, as PHP Laravel's `retryUntil` names it: the
+    /// end of the job's [`retry_for`](JobOptions::retry_for), counted from when the job was
+    /// dispatched. `None` when the job has no `retry_for`, so its `tries` limit its retries.
+    ///
+    /// ```no_run
+    /// # use laravel::time::ToSpan;
+    /// # #[derive(laravel::queue::Queueable)]
+    /// # pub struct ProcessPodcast;
+    /// # #[laravel::queue::job]
+    /// # impl ProcessPodcast { async fn handle(self) {} }
+    /// # async fn test() -> laravel::Result<()> {
+    /// let queue = laravel::queue::fake();
+    /// ProcessPodcast.dispatch().retry_for(2.minutes()).await?;
+    ///
+    /// let job = &queue.pushed::<ProcessPodcast>()[0];
+    /// assert_eq!(job.retry_until(), Some(job.dispatched_at() + 2.minutes()));
+    /// # Ok(()) }
+    /// ```
+    #[must_use]
+    pub fn retry_until(&self) -> Option<Timestamp> {
+        let window = self.options.retry_for?;
+        let window = i64::try_from(window.as_secs()).unwrap_or(i64::MAX);
+
+        Some(Timestamp::from_second(self.dispatched_at.saturating_add(window)).unwrap_or(Timestamp::MAX))
     }
 }
 

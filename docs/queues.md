@@ -1434,6 +1434,20 @@ Workers dispatch [events](events.md) in `laravel::queue::events` as they process
 
 `JobProcessing` fires before each attempt runs, as PHP Laravel's does. `queue:work` also dispatches `WorkerLooping` each time it looks for a job, and `WorkerStopping` once it stops taking jobs, each with the worker's `connection` and `queues`.
 
+To test a listener of these events without running a job, build the event and dispatch it. `JobInfo::new(name)` describes a job on its first attempt from the `sync` connection's `default` queue, and its fields are yours to set:
+
+```rust
+use laravel::queue::events::{JobInfo, JobProcessing};
+
+let mut job = JobInfo::new("process_podcast");
+job.queue = "podcasts".to_owned();
+job.attempt = 2;
+
+laravel::event::dispatch(JobProcessing::new(job)).await?;
+```
+
+`JobProcessed::new(job, outcome, duration)`, `JobFailed::new(job, error)`, `WorkerLooping::new(connection, queues)`, and `WorkerStopping::new(connection, queues)` build the other events.
+
 The `sync` connection runs jobs without these events. To have it dispatch `JobProcessing`, `JobProcessed`, and `JobFailed` as PHP Laravel's `sync` queue does, set `queue.sync_events = true` in [your queue configuration](#defining-your-own-connections).
 
 `JobProcessed` fires after every attempt with `event.duration` and `event.outcome`, which is one of `Succeeded`, `Released`, `Deleted`, `Debounced`, `MissingModels`, `Retrying`, or `Failed`. For `Retrying` and `Failed` outcomes, and for `Released` when a rate limit releases the job, `event.error` is `Some` with the error. Otherwise, `event.error` is `None`. A job the worker deleted because [a model's row was deleted](#models-in-jobs) reports `MissingModels`, so you may count or alert on those jobs without failing them. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
@@ -1754,7 +1768,7 @@ async fn uploading_a_podcast_queues_it_for_processing(app: Application) {
 }
 ```
 
-The predicate receives the deserialized job along with `id()`, `connection()`, `queue()`, and `delay()`. `connection()` reflects the connection requested at dispatch, and `delay()` compares directly with duration spans (`job.delay() == 10.minutes()`). `options()` returns the job's retries and timeout as a worker reads them, with any [options its dispatch gave](#options-for-one-dispatch) in place of the job's own (`job.options().tries == Some(5)`), and `before_commit()` says whether the dispatch skipped waiting for the transaction to commit. You can also assert with `assert_not_pushed::<T>()`, `assert_not_pushed_where`, and `assert_nothing_pushed()`.
+The predicate receives the deserialized job along with `id()`, `connection()`, `queue()`, and `delay()`. `connection()` reflects the connection requested at dispatch, and `delay()` compares directly with duration spans (`job.delay() == 10.minutes()`). `options()` returns the job's retries and timeout as a worker reads them, with any [options its dispatch gave](#options-for-one-dispatch) in place of the job's own (`job.options().tries == Some(5)`), and `before_commit()` says whether the dispatch skipped waiting for the transaction to commit. `dispatched_at()` is when the job was dispatched, and `retry_until()` is the time its [`retry_for`](#job-options) ends, counted from then, or `None` for a job without one. You can also assert with `assert_not_pushed::<T>()`, `assert_not_pushed_where`, and `assert_nothing_pushed()`.
 
 The fake respects database transactions and records jobs only after commit. It also round-trips each job through serialization so serialization bugs fail your test immediately. Model fields like `job.user` are preserved without relationships and do not require database access inside the predicate.
 
