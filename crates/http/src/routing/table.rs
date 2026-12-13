@@ -692,7 +692,10 @@ pub fn compile<B: BoundaryLayer>(
         return Err(problems);
     }
 
-    Ok((super::dispatch::router(hosts), table))
+    // A boundary renders the `405` of a method that a path's routes don't take, as it renders a route's errors...
+    let refused = axum::routing::any(super::dispatch::refuse).layer(serving.boundary.clone());
+
+    Ok((super::dispatch::router(hosts, refused), table))
 }
 
 /// The routes the health check answers before routing can reach them, as problems.
@@ -884,8 +887,7 @@ fn compile_fallback<B: BoundaryLayer>(
             }
         }
     }
-    let fallback =
-        fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
+    let fallback = fallback.fallback_service(root_fallback.unwrap_or_else(|| missing(serving)));
 
     let unmatched = serving.unmatched;
     let static_files = ServeDir::new(public_path)
@@ -909,6 +911,12 @@ fn compile_fallback<B: BoundaryLayer>(
 
 pub(super) async fn not_found(uri: http::Uri) -> Error {
     crate::error::routing::not_found(uri.path())
+}
+
+/// Answers any method with the `404` error, inside a boundary, so the middleware outside it, the global
+/// middleware included, sees the rendered response.
+fn missing<B: BoundaryLayer>(serving: &Serving<B>) -> MethodRouter {
+    axum::routing::any(not_found).layer(serving.boundary.clone())
 }
 
 fn identity(route: &Route, middleware: MiddlewareGroup) -> Arc<RouteIdentity> {
@@ -961,7 +969,7 @@ fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig,
     // A fallback's other methods skip its middleware but keep its route, so a `404` under the API...
     // prefix renders as JSON...
     if is_fallback {
-        handler.fallback(not_found).layer(current_route)
+        handler.fallback_service(missing(serving)).layer(current_route)
     } else {
         handler.route_layer(current_route)
     }

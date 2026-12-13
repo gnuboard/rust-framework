@@ -74,12 +74,34 @@ pub(super) struct RouteMatch {
 #[derive(Clone)]
 pub(super) struct DomainParams(pub(super) Vec<(String, String)>);
 
-pub(super) fn router(routes: Vec<HostRoutes>) -> axum::Router {
-    let routes = Arc::new(routes);
-    axum::Router::new().fallback_service(tower::service_fn(move |request| dispatch(request, Arc::clone(&routes))))
+/// The methods that the routes of a refused request's path take, for [`refuse`].
+#[derive(Clone)]
+struct Refused(Vec<Method>);
+
+/// Answers a request whose method the routes of its path don't take with the `405` error. It runs
+/// inside a response boundary, so the global middleware sees the rendered response.
+pub(super) async fn refuse(request: Request) -> Response {
+    let allowed = request
+        .extensions()
+        .get::<Refused>()
+        .map(|refused| refused.0.clone())
+        .unwrap_or_default();
+
+    method_not_allowed(request.method().clone(), request.uri().path(), allowed).into_response()
 }
 
-async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<Response, Infallible> {
+pub(super) fn router(routes: Vec<HostRoutes>, refusal: MethodRouter) -> axum::Router {
+    let routes = Arc::new(routes);
+    axum::Router::new().fallback_service(tower::service_fn(move |request| {
+        dispatch(request, Arc::clone(&routes), refusal.clone())
+    }))
+}
+
+async fn dispatch(
+    mut request: Request,
+    routes: Arc<Vec<HostRoutes>>,
+    refusal: MethodRouter,
+) -> Result<Response, Infallible> {
     // Only the generic host has no domain, so an application without domain routes never needs the host.
     let origin = (routes.len() > 1).then(|| {
         crate::http::request::lazy_origin_in(request.headers(), request.uri(), request.extensions()).into_string()
@@ -142,7 +164,6 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
                 .iter()
                 .map(|(key, value)| (key.to_owned(), value.to_owned())),
         );
-        let (method, path) = (method.clone(), path.to_owned());
         let (mut parts, _) = request.into_parts();
         if let Some(route) = api
             && let Some(response) = attach_current_route(&mut parts, route, params, None, Limits::default())
@@ -150,7 +171,10 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
             return Ok(response);
         }
         if !options {
-            return Ok(method_not_allowed(method, &path, allowed).into_response());
+            parts.extensions.insert(Refused(allowed));
+            let request = Request::from_parts(parts, axum::body::Body::empty());
+
+            return refusal.oneshot(request).await;
         }
         let mut response = StatusCode::OK.into_response();
         response.headers_mut().insert(header::ALLOW, allow(allowed));

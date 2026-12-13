@@ -152,6 +152,8 @@ Application::configure()
 })
 ```
 
+Global middleware sees every response as the client will receive it. That includes the `404` of a URI that no route matches and the `405` of a method that a path's routes don't take, which Laravel renders before the global middleware's code after `next.run` runs.
+
 <a name="assigning-middleware-to-routes"></a>
 ### Assigning middleware to routes
 

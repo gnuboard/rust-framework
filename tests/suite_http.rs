@@ -11,6 +11,7 @@ mod compress_responses;
 mod cookies;
 mod cors_php_laravel;
 mod files;
+mod global_middleware_errors;
 mod head;
 mod head_inertia;
 mod headers;
