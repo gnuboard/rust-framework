@@ -83,7 +83,7 @@ pub async fn update() -> Response {
 | `http_only(bool)` | `HttpOnly` | Hides the cookie from JavaScript. Pass `false` to let scripts read it. |
 | `same_site(SameSite)` | `SameSite` | Whether the browser sends the cookie with requests from other sites: `Lax`, `Strict`, or `None`. |
 
-Unless you override them, new cookies inherit the `Path`, `Domain`, `Secure`, and `SameSite` defaults from your [session configuration](session.md#configuration), and have `HttpOnly` enabled. Those defaults are safe for most cookies, so you'll usually only need to set a lifetime.
+Unless you override them, new cookies inherit the `Path`, `Domain`, `Secure`, and `SameSite` defaults from your [session configuration](session.md#configuration), and have `HttpOnly` enabled. Those defaults are safe for most cookies, so you'll usually only need to set a lifetime. A cookie that doesn't call `secure` is `Secure` when `SESSION_SECURE_COOKIE` says so, and otherwise when `APP_URL` uses `https`, unless your session configuration [follows the request's scheme](session.md#following-the-requests-scheme).
 
 <a name="deleting-cookies"></a>
 ### Deleting cookies

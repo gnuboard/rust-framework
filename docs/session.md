@@ -47,12 +47,33 @@ You may customize the session cookie itself using these environment variables, t
 | --- | --- | --- |
 | `SESSION_COOKIE` | The cookie's name | the app's name, as `my_app_session` |
 | `SESSION_DOMAIN` | The cookie's `Domain` | none |
-| `SESSION_SECURE_COOKIE` | Whether the cookie is sent only over HTTPS | when `APP_URL` is `https` |
+| `SESSION_SECURE_COOKIE` | Whether the cookie is sent only over HTTPS | when `APP_URL` is `https`, or [when the request is](#following-the-requests-scheme) |
 | `SESSION_SAME_SITE` | The cookie's `SameSite` | `lax` |
 | `SESSION_PARTITIONED_COOKIE` | Whether the cookie is `Partitioned`, which a browser accepts only on a `Secure` cookie with `SameSite=None` | `false` |
 | `SESSION_EXPIRE_ON_CLOSE` | Whether the session ends when the browser closes | `false` |
 
 The `cookie` driver works well as long as your sessions stay small. Browsers ignore cookies larger than 4 KB, and that limit includes any old input and validation errors flashed after a failed form submission, so a single long text field can overflow the cookie. In debug mode and in tests, a session that exceeds the cookie size limit fails the request. If you run into this limit, store less in the session or switch to the `database` or `redis` driver.
+
+<a name="following-the-requests-scheme"></a>
+#### Following the request's scheme
+
+When `SESSION_SECURE_COOKIE` isn't set, `APP_URL` decides whether cookies are sent only over HTTPS. That holds for the session cookie, the `XSRF-TOKEN` cookie, and every [cookie](cookies.md#cookie-attributes) that doesn't call `secure` itself. PHP Laravel decides from the request instead: a cookie is `Secure` when the request it answers was made over HTTPS. To decide the same way, set the `secure_from` field in `src/config/session.rs` to `SecureFrom::Request`:
+
+```rust
+// src/config/session.rs
+use laravel::config::session::{SecureFrom, Session};
+use laravel::config::{self, Env};
+
+#[config::section]
+fn session(env: &Env) -> Session {
+    Session {
+        secure_from: SecureFrom::Request,
+        ..Session::from_env(env)
+    }
+}
+```
+
+The request's scheme is the one [`request.is_secure()`](requests.md) reports, so behind a load balancer that terminates TLS you'll need to [trust it as a proxy](middleware.md#trusting-proxies). Otherwise every request looks like plain HTTP and no cookie is `Secure`. `SESSION_SECURE_COOKIE` still wins when it's set, and so does a cookie's own `secure(..)`. Outside a request, `APP_URL` decides.
 
 <a name="the-database-session-table"></a>
 ### The database session table

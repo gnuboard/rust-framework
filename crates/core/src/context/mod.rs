@@ -303,6 +303,17 @@ impl RequestState {
         self.origin.as_str()
     }
 
+    /// Whether the request was made over HTTPS. Behind a trusted proxy, the proxy's forwarded
+    /// headers decide.
+    pub fn is_secure(&self) -> bool {
+        match self.origin.formatted.get() {
+            Some(formatted) => formatted
+                .get(..8)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://")),
+            None => matches!(self.origin.scheme, OriginScheme::Https),
+        }
+    }
+
     /// The request's host (with optional port), without formatting `scheme://host`.
     pub fn origin_host(&self) -> &str {
         if let Some(formatted) = self.origin.formatted.get() {

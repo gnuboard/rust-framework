@@ -270,3 +270,111 @@ async fn proxies_asked_for_on_each_request_apply_to_the_request_that_follows_a_c
     saved.write().unwrap().clear();
     assert_ne!(origin([192, 168, 0, 1]).await, "https://shop.example.com");
 }
+
+/// The `Set-Cookie` headers of a request that a proxy at `10.0.0.1` forwards as HTTPS, each in
+/// lowercase.
+async fn forwarded_cookies(env: &[(&'static str, &'static str)], follow_request: bool, trust: bool) -> Vec<String> {
+    use laravel::config::session::SecureFrom;
+    use laravel::cookie::Cookie;
+    use laravel::http::Response;
+
+    let app = Application::configure()
+        .replace_env(env.iter().copied().collect())
+        .with_config(move |config, _| {
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+            if follow_request {
+                config.session.secure_from = SecureFrom::Request;
+            }
+        })
+        .with_middleware(move |middleware, _| {
+            if trust {
+                middleware.trust_proxies(["10.0.0.0/8"]);
+            }
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/cookie", || async {
+                    Response::new("ok")
+                        .with_cookie(Cookie::new("unset", "1"))
+                        .with_cookie(Cookie::new("plain", "1").secure(false))
+                        .with_cookie(Cookie::new("locked", "1").secure(true))
+                });
+            });
+        })
+        .create();
+
+    let response = app
+        .get("/cookie")
+        .with_ip([10, 0, 0, 1])
+        .header("host", "example.com")
+        .header("x-forwarded-proto", "https")
+        .await;
+    response.assert_ok();
+
+    response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|value| value.to_str().unwrap().to_ascii_lowercase())
+        .collect()
+}
+
+fn is_secure(cookies: &[String], name: &str) -> bool {
+    let cookie = cookies
+        .iter()
+        .find(|cookie| cookie.starts_with(&format!("{name}=")))
+        .unwrap_or_else(|| panic!("the response has no `{name}` cookie: {cookies:?}"));
+
+    cookie.split(';').any(|attribute| attribute.trim() == "secure")
+}
+
+const HTTP_APP: [(&str, &str); 1] = [("APP_URL", "http://example.com")];
+const HTTPS_APP: [(&str, &str); 1] = [("APP_URL", "https://example.com")];
+
+#[tokio::test]
+async fn cookies_follow_the_app_url_unless_the_session_says_the_request_decides() {
+    // By default `APP_URL` decides, whatever the request's scheme.
+    let cookies = forwarded_cookies(&HTTP_APP, false, true).await;
+    assert!(!is_secure(&cookies, "unset"));
+    assert!(!is_secure(&cookies, "xsrf-token"));
+
+    let cookies = forwarded_cookies(&HTTPS_APP, false, false).await;
+    assert!(is_secure(&cookies, "unset"));
+}
+
+#[tokio::test]
+async fn cookies_that_follow_the_request_are_secure_behind_a_trusted_https_proxy() {
+    // The trusted proxy says the client's request was HTTPS, as PHP Laravel reads it...
+    let cookies = forwarded_cookies(&HTTP_APP, true, true).await;
+    assert!(is_secure(&cookies, "unset"));
+    assert!(is_secure(&cookies, "xsrf-token"), "{cookies:?}");
+    assert!(
+        cookies
+            .iter()
+            .any(|cookie| cookie.contains("_session=") && cookie.contains("; secure"))
+    );
+
+    // ...while a cookie that chose for itself keeps its choice...
+    assert!(!is_secure(&cookies, "plain"));
+    assert!(is_secure(&cookies, "locked"));
+
+    // ...and an untrusted peer's header leaves the request, and so the cookies, plain HTTP.
+    let cookies = forwarded_cookies(&HTTP_APP, true, false).await;
+    assert!(!is_secure(&cookies, "unset"));
+    assert!(!is_secure(&cookies, "xsrf-token"));
+    assert!(is_secure(&cookies, "locked"));
+}
+
+#[tokio::test]
+async fn session_secure_cookie_outranks_the_requests_scheme() {
+    let env = [HTTP_APP[0], ("SESSION_SECURE_COOKIE", "false")];
+    let cookies = forwarded_cookies(&env, true, true).await;
+    assert!(!is_secure(&cookies, "unset"));
+    assert!(!is_secure(&cookies, "xsrf-token"));
+
+    let env = [HTTPS_APP[0], ("SESSION_SECURE_COOKIE", "true")];
+    let cookies = forwarded_cookies(&env, true, false).await;
+    assert!(is_secure(&cookies, "unset"));
+}

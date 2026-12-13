@@ -73,7 +73,8 @@ impl Cookie {
     /// `false`.
     ///
     /// If you don't call `secure`, the cookie follows the session's `secure` setting. Without that
-    /// setting, the cookie is secure when `APP_URL` uses `https`.
+    /// setting, the cookie is secure when `APP_URL` uses `https`, or when the request does once
+    /// [`session.secure_from`](crate::config::session::Session::secure_from) says so.
     pub fn secure(mut self, secure: bool) -> Self {
         self.0.set_secure(secure);
         self

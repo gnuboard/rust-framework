@@ -66,10 +66,16 @@ pub struct Session {
     /// host that set it.
     #[env("SESSION_DOMAIN")]
     pub domain: Option<String>,
-    /// Whether the browser sends the cookie only over HTTPS. `None` decides from `APP_URL`, and
-    /// sends the cookie only over HTTPS when `APP_URL` starts with `https`.
+    /// Whether the browser sends the cookie only over HTTPS. `None` leaves the decision to
+    /// [`secure_from`](Self::secure_from), which reads `APP_URL` unless you change it.
     #[env("SESSION_SECURE_COOKIE")]
     pub secure: Option<bool>,
+    /// What decides whether a cookie is sent only over HTTPS when neither the cookie nor
+    /// [`secure`](Self::secure) says. The default is [`SecureFrom::AppUrl`], and
+    /// [`SecureFrom::Request`] follows the scheme of the request being answered, as PHP Laravel
+    /// does.
+    #[section(default = SecureFrom::AppUrl)]
+    pub secure_from: SecureFrom,
     /// Whether the browser hides the cookie from JavaScript.
     #[env("SESSION_HTTP_ONLY", default = true)]
     pub http_only: bool,
@@ -91,6 +97,27 @@ fn cookie_from_env(env: &Env) -> Option<String> {
 
 fn cookie_name(app_name: &str) -> String {
     format!("{}_session", super::app::slug(app_name))
+}
+
+/// What decides whether a cookie is sent only over HTTPS when nothing else says: neither the
+/// cookie's own [`secure`](crate::cookie::Cookie::secure) nor `SESSION_SECURE_COOKIE`.
+///
+/// ```
+/// use laravel::config::session::{SecureFrom, Session};
+/// use laravel::config::Env;
+///
+/// assert_eq!(Session::from_env(&Env::default()).secure_from, SecureFrom::AppUrl);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SecureFrom {
+    /// The cookie is sent only over HTTPS when `APP_URL` starts with `https`.
+    #[default]
+    AppUrl,
+    /// The cookie is sent only over HTTPS when the request being answered was made over HTTPS,
+    /// as PHP Laravel decides when it prepares a response. Behind a
+    /// trusted proxy, the proxy's forwarded
+    /// headers decide. Outside a request, `APP_URL` decides.
+    Request,
 }
 
 /// How the `database` session driver stores the time of a session's most recent request.
