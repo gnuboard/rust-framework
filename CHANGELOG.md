@@ -38,6 +38,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * [S3 disks](docs/filesystem.md#s3-compatible-disks) can share a bucket with separate path prefixes. Set `AWS_PREFIX` or call `S3Disk::prefix` to keep file paths relative to each disk. If you use an `S3Disk` struct literal, add `prefix: String::new()` to keep using the bucket root. [#1125](https://github.com/laravel/rust-framework/pull/1125)
 * `#[derive(laravel::Enum)]` exposes `VARIANTS` in declaration order. [#439](https://github.com/laravel/rust-framework/pull/439)
 * Packages can [register additional service providers](docs/packages.md#registering-additional-providers) without asking applications to register each one. [#976](https://github.com/laravel/rust-framework/pull/976)
+* A process manager can [restart the server without dropping connections](docs/deployment.md#restarting-without-dropping-connections). `serve` and `reverb:start` accept connections on a socket passed with `LISTEN_FDS`, the long-running commands report readiness to `NOTIFY_SOCKET`, and `LARAVEL_STOP_ON_STDIN_CLOSE=1` stops them gracefully once standard input closes, which also works on Windows.
 
 ### Changed
 

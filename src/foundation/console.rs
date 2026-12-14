@@ -45,7 +45,7 @@ impl Application {
         self.run_with(program, arguments.collect())
     }
 
-    fn run_with(self, program: OsString, arguments: Vec<OsString>) -> ExitCode {
+    pub(crate) fn run_with(self, program: OsString, arguments: Vec<OsString>) -> ExitCode {
         // Fail before exporting `.env`, which is only safe before any runtime thread starts...
         if tokio::runtime::Handle::try_current().is_ok() {
             Console::terminal().error(
@@ -54,6 +54,10 @@ impl Application {
             );
             return ExitCode::FAILURE;
         }
+
+        // Take a process supervisor's variables before `.env` can supply them, and remove them for child processes...
+        // SAFETY: as for `.env` below.
+        unsafe { crate::console::supervision::adopt() };
 
         // Export `.env` for external libraries before the runtime and logging threads can read it...
         // SAFETY: the check above returned inside a runtime; the runtime and logging threads start later...
@@ -180,6 +184,12 @@ impl Application {
     /// server answers requests that are still running with a `503`, even if the runtime keeps
     /// running other work.
     ///
+    /// When the application runs through [`run`](Self::run) under a process manager that passes a
+    /// listening socket, the server accepts connections on that socket instead of binding the
+    /// address, reports when it's ready, and may also stop when its standard input closes, as the
+    /// [deployment guide](https://github.com/laravel/rust-framework/blob/0.x/docs/deployment.md#restarting-without-dropping-connections)
+    /// describes.
+    ///
     /// # Errors
     ///
     /// Returns an error when the application fails to boot, or when the server can't bind its address.
@@ -197,8 +207,13 @@ impl Application {
             self.check_auth_pages().map_err(std::io::Error::other)?;
             self.boot().await.map_err(std::io::Error::other)?;
 
-            let listener = tokio::net::TcpListener::bind(address).await?;
-            self.serve_on(listener, console, shutdown_signal()).await
+            let listener = match crate::console::supervision::take_listener()? {
+                Some(listener) => listener,
+                None => tokio::net::TcpListener::bind(address).await?,
+            };
+            crate::console::supervision::notify_ready();
+            self.serve_on(listener, console, crate::console::signals::stop_requested())
+                .await
         }
         .await;
         finish(&shared, shutdown_signal()).await;

@@ -490,7 +490,10 @@ impl Console {
     }
 
     /// Trap Ctrl+C and, on Unix, `SIGTERM`, returning a [`Shutdown`] handle you can poll or await
-    /// to stop a long-running command cleanly.
+    /// to stop a long-running command cleanly. A process supervisor that sets
+    /// `LARAVEL_STOP_ON_STDIN_CLOSE` also requests the shutdown by closing standard input, as the
+    /// [deployment guide](https://github.com/laravel/rust-framework/blob/0.x/docs/deployment.md#restarting-without-dropping-connections)
+    /// describes.
     ///
     /// Unlike [`shutdown`](Self::shutdown), `trap_shutdown` registers a signal trap on the command,
     /// so it works in tests with
@@ -521,7 +524,8 @@ impl Console {
         trap_stop(self).map(Shutdown)
     }
 
-    /// Return a future that completes on Ctrl+C or, on Unix, `SIGTERM`.
+    /// Return a future that completes on Ctrl+C or, on Unix, `SIGTERM`, or when a process
+    /// supervisor that sets `LARAVEL_STOP_ON_STDIN_CLOSE` closes standard input.
     ///
     /// The future doesn't borrow the console, so you may create it before you start a spinner or
     /// progress bar and await it alongside async work after your prompts. Tests install no signal
@@ -548,14 +552,14 @@ impl Console {
             if captured {
                 std::future::pending::<()>().await;
             } else {
-                shutdown_signal().await;
+                stop_requested().await;
             }
         }
     }
 }
 
 /// A handle returned by [`Console::trap_shutdown`] that reports when Ctrl+C or `SIGTERM` has been
-/// received.
+/// received, or a process supervisor has closed standard input to stop the command.
 #[derive(Clone, Debug)]
 pub struct Shutdown(tokio::sync::watch::Receiver<bool>);
 
@@ -573,16 +577,48 @@ impl Shutdown {
     }
 }
 
+/// Trap Ctrl+C and, on Unix, `SIGTERM`, and watch for the supervisor closing standard input when
+/// it asked to stop the process that way, returning a receiver that turns `true` on the first.
 pub fn trap_stop(console: &Console) -> std::io::Result<tokio::sync::watch::Receiver<bool>> {
     let mut signals = vec![Signal::Interrupt];
     #[cfg(unix)]
     signals.push(Signal::Terminate);
 
     let (stop, stopping) = tokio::sync::watch::channel(false);
+    let stop = Arc::new(stop);
+    let trapped = Arc::clone(&stop);
     console.trap(signals, move |_| {
-        stop.send_replace(true);
+        trapped.send_replace(true);
     })?;
+    if !console.is_captured()
+        && let Some(request) = super::supervision::stop_request()
+    {
+        tokio::spawn(async move {
+            tokio::select! {
+                () = request => {
+                    stop.send_replace(true);
+                }
+                () = stop.closed() => {}
+            }
+        });
+    }
     Ok(stopping)
+}
+
+/// Wait for Ctrl+C, for `SIGTERM` on platforms with signals, or for the supervisor to close
+/// standard input when it asked to stop the process that way.
+pub async fn stop_requested() {
+    let request = async {
+        match super::supervision::stop_request() {
+            Some(request) => request.await,
+            None => std::future::pending().await,
+        }
+    };
+
+    tokio::select! {
+        () = shutdown_signal() => {}
+        () = request => {}
+    }
 }
 
 /// Wait for Ctrl+C, or for `SIGTERM` on platforms with signals.

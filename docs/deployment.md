@@ -6,6 +6,7 @@
 - [Environment configuration](#environment-configuration)
 - [Running the server](#running-the-server)
     - [Stopping gracefully](#stopping-gracefully)
+    - [Restarting without dropping connections](#restarting-without-dropping-connections)
     - [Behind a load balancer](#behind-a-load-balancer)
     - [Health checks](#health-checks)
     - [Limiting connections](#limiting-connections)
@@ -89,6 +90,19 @@ Run the server under a process manager, such as systemd or your container platfo
 When your process manager stops the previous server with `SIGTERM` (or when you press Ctrl+C), Laravel stops accepting new connections and gives in-flight requests time to finish. `SERVER_SHUTDOWN_TIMEOUT` controls how long the server waits, defaulting to 20 seconds. Any request still running when the timeout expires receives a `503` response. Keep this value shorter than your process manager's kill grace period so the server exits cleanly before being terminated.
 
 During shutdown, [event streams](responses.md#event-streams) close immediately so browsers reconnect to the new instance. [Ticks](tasks.md#ticks) stop scheduling new runs, and any tick marked `run_on_shutdown` executes one final time after active requests and [background work](tasks.md#managed-background-work) finish.
+
+<a name="restarting-without-dropping-connections"></a>
+### Restarting without dropping connections
+
+Between stopping the previous server and starting the new one, no process listens on the port, and connections that arrive in that gap are refused. A process manager can close the gap by holding the listening socket itself and passing it to each server it starts. It starts the new server on the same socket, waits until the new server reports that it's ready, and only then stops the previous one, which finishes the requests it has already accepted.
+
+`serve` and `reverb:start` take a socket passed as systemd's [socket activation](https://www.freedesktop.org/software/systemd/man/latest/sd_listen_fds.html) passes it: set `LISTEN_FDS=1` and pass the listening TCP socket as file descriptor 3. When `LISTEN_PID` is set, only the process with that ID takes the socket. On Windows, set `LISTEN_FDS=1`, start the process with piped standard input, call `WSADuplicateSocketW` with the new process's ID, and write the resulting `WSAPROTOCOL_INFOW` to its standard input as one line of hexadecimal. A server that takes a passed socket ignores its `--host` and `--port` options and the configured address.
+
+To learn when a process is ready, set `NOTIFY_SOCKET`, as systemd's [readiness notification](https://www.freedesktop.org/software/systemd/man/latest/sd_notify.html) does: the path of a Unix datagram socket, or on Linux an abstract socket name that starts with `@`. On Windows, use the path of a named pipe, such as `\\.\pipe\example-app-ready`. Once `serve` and `reverb:start` are listening, `queue:work` has connected to its queue, and `schedule:work` has started, each sends `READY=1` and its process ID, as `READY=1\nMAINPID=1234\n`. Under systemd, this lets you run the server as a `Type=notify` service.
+
+Signals can't single out one process on Windows, so a process manager may stop a process by closing its standard input instead. Set `LARAVEL_STOP_ON_STDIN_CLOSE=1`, and `serve`, `reverb:start`, `queue:work`, and `schedule:work` stop gracefully once their standard input closes, exactly as they do on `SIGTERM`. A command of your own that waits on [`Console::shutdown`](console.md#handling-signals) or `Console::trap_shutdown` stops the same way. If the process manager itself exits, the operating system closes the pipe, so its processes stop with it.
+
+These variables apply when your application starts through `Application::run`. It removes them from its environment before the command runs, so the processes a command starts, such as the `schedule:run` that `schedule:work` starts each minute, don't take the socket or report readiness themselves.
 
 <a name="behind-a-load-balancer"></a>
 ### Behind a load balancer

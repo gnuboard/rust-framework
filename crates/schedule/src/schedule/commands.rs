@@ -648,6 +648,7 @@ impl Work {
         }
         let mut stop = trap_stop(console)?;
         console.info("Running scheduled tasks every minute. Press Ctrl+C to stop.");
+        crate::console::supervision::notify_ready();
         let mut runs = FuturesUnordered::new();
         let timer = tokio::time::sleep(until_next_minute());
         tokio::pin!(timer);

@@ -6,6 +6,8 @@ mod broadcast_reverb;
 mod cache_lock;
 #[cfg(unix)]
 mod console_signals;
+#[cfg(unix)]
+mod console_supervision;
 mod event;
 mod http_sse;
 mod mail_attachment;

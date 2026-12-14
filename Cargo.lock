@@ -2576,6 +2576,7 @@ dependencies = [
  "laravel-rust-cache",
  "laravel-rust-core",
  "laravel-rust-macros",
+ "libc",
  "log",
  "rstest",
  "serde_urlencoded",

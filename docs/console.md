@@ -736,7 +736,7 @@ pub async fn prune_drafts(console: &mut Console) -> laravel::Result<u8> {
 }
 ```
 
-`trap_shutdown` traps Ctrl+C (`Signal::Interrupt`) on all platforms and `SIGTERM` (`Signal::Terminate`) on Unix. Trapping a signal does not exit the command or change its exit status. Returning `Ok(130)` when interrupted follows the standard shell convention for Ctrl+C so calling scripts know the work did not finish.
+`trap_shutdown` traps Ctrl+C (`Signal::Interrupt`) on all platforms and `SIGTERM` (`Signal::Terminate`) on Unix. A process manager that sets `LARAVEL_STOP_ON_STDIN_CLOSE` can also request the shutdown by closing the command's standard input, which works on Windows too, as the [deployment guide](deployment.md#restarting-without-dropping-connections) describes. Trapping a signal does not exit the command or change its exit status. Returning `Ok(130)` when interrupted follows the standard shell convention for Ctrl+C so calling scripts know the work did not finish.
 
 The `Shutdown` handle returned by `trap_shutdown` is `Clone` and provides `wait`, so you can race an async operation against shutdown using `task::select!`:
 

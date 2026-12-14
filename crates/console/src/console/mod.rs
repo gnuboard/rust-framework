@@ -27,6 +27,8 @@ mod prompt;
 #[doc(hidden)]
 pub mod signals;
 #[doc(hidden)]
+pub mod supervision;
+#[doc(hidden)]
 pub mod theme;
 mod verbosity;
 

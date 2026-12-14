@@ -142,6 +142,7 @@ impl Work {
             self.queue.clone()
         };
         announce(&connection, &queues, console);
+        crate::console::supervision::notify_ready();
 
         let deadline = self
             .max_time

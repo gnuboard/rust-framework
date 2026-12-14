@@ -62,10 +62,17 @@ impl Start {
         #[cfg(unix)]
         raise_open_file_limit();
         let mut stop = trap_stop(console)?;
-        let address = (settings.host.as_str(), settings.port);
-        let listener = tokio::net::TcpListener::bind(address)
-            .await
-            .with_context(|| format!("failed to listen on `{}:{}`", settings.host, settings.port))?;
+        let listener = match crate::console::supervision::take_listener()
+            .context("failed to listen on the socket that the supervisor passed")?
+        {
+            Some(listener) => listener,
+            None => {
+                let address = (settings.host.as_str(), settings.port);
+                tokio::net::TcpListener::bind(address)
+                    .await
+                    .with_context(|| format!("failed to listen on `{}:{}`", settings.host, settings.port))?
+            }
+        };
         let local = listener.local_addr()?;
         let (log, mut activities) = if self.debug {
             let (log, activities) = Log::new();
@@ -86,6 +93,7 @@ impl Start {
         let server = serve(listener, &settings, tls, log, async move {
             let _ = stop.wait_for(|stopped| *stopped).await;
         });
+        crate::console::supervision::notify_ready();
         let mut server = std::pin::pin!(server);
         loop {
             tokio::select! {
