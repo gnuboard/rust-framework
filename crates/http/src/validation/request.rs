@@ -95,7 +95,7 @@ impl Request {
             // a custom extractor or middleware validates it, as PHP Laravel's form requests do.
             if self.is_precognitive() {
                 return Err(ValidationError::Failed(match self.validate_precognition::<T>().await {
-                    Ok(()) => crate::http::middleware::precognition::PrecognitionSucceeded::error(),
+                    Ok(()) => crate::routing::precognitive::PrecognitionSucceeded::error(),
                     Err(error) => error,
                 }));
             }

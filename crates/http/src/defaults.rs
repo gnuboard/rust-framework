@@ -37,7 +37,7 @@ impl Default for Errors {
         let mut errors = Self::bare();
         errors.render_any(crate::auth::redirect_guest);
         errors.render_any(crate::validation::invalid_input::render);
-        errors.render_any(crate::http::middleware::precognition::render_success);
+        errors.render_any(crate::routing::precognitive::render_success);
         errors
     }
 }

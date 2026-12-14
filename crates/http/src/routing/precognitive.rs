@@ -2,9 +2,9 @@
 
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 
+use super::precognition::{self, Precognition};
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next, Request, Response};
-use crate::routing::precognition::Precognition;
 
 const PRECOGNITION: &str = "precognition";
 
@@ -75,7 +75,7 @@ pub(crate) fn render_success(
 ) -> Option<axum::response::Response> {
     error.downcast_ref::<PrecognitionSucceeded>()?;
 
-    Some(crate::routing::precognition::success())
+    Some(precognition::success())
 }
 
 impl Middleware for HandlePrecognitiveRequests {

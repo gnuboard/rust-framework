@@ -10,8 +10,8 @@ use axum::routing::{MethodFilter, MethodRouter};
 use http::Method;
 
 use super::precognition::{self, Precognition};
+use super::precognitive::AnyMethod;
 use crate::http::IntoResponse;
-use crate::http::middleware::precognition::AnyMethod;
 
 /// A function that identifies the routes it handles, such as `users::show`, so you can link to
 /// those routes with [`url::route`](crate::url::route).

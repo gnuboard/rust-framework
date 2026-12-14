@@ -13,6 +13,7 @@ mod params;
 mod params_de;
 mod pattern;
 pub(crate) mod precognition;
+pub(crate) mod precognitive;
 mod redirect;
 mod request;
 mod resource;
@@ -40,6 +41,7 @@ pub use self::model::{Bound, RouteModel};
 pub use self::params::Params;
 #[doc(hidden)]
 pub use self::params::parse as parse_params;
+pub use self::precognitive::HandlePrecognitiveRequests;
 #[doc(hidden)]
 pub use self::resource::{__AddAction, __Missing, __Probe, __SkipAction};
 pub use self::resource::{Action, Actions, Resource, ResourceRoutes};
