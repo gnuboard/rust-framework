@@ -1,15 +1,12 @@
 //! Precognitive requests, which validate a form before it's submitted.
 
-use std::sync::Arc;
-
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next, Request, Response};
+use crate::routing::precognition::Precognition;
 
 const PRECOGNITION: &str = "precognition";
-const VALIDATE_ONLY: &str = "precognition-validate-only";
-const SUCCESS: &str = "precognition-success";
 
 /// Middleware that answers precognitive requests, which ask what a request would do without
 /// doing it, as PHP Laravel's `precognitive` middleware does. A frontend sends one to validate a
@@ -23,8 +20,8 @@ const SUCCESS: &str = "precognition-success";
 /// such as a `422` with the validation errors.
 ///
 /// A `Precognition-Validate-Only` header lists the fields to validate, separated by commas, such
-/// as `email,address.city`. The other fields' errors are left out, and when the listed fields
-/// have none the response is the `204`.
+/// as `email,address.city`, where `*` stands for one segment, as in `contacts.*.email`. Only the
+/// listed fields' rules run, and when they pass the response is the `204`.
 ///
 /// Every response of a precognitive request has the header `Precognition: true`, and every
 /// response that passes through the middleware has `Precognition` added to its `Vary` header, so
@@ -40,6 +37,11 @@ const SUCCESS: &str = "precognition-success";
 /// # }
 /// ```
 ///
+/// Unlike [`Route::precognitive`](crate::routing::Route::precognitive), which answers only `POST`,
+/// `PUT`, and `PATCH` requests and rejects a precognitive request to any other route with a `400`,
+/// this middleware answers every method, and a route without it ignores the header, as PHP Laravel
+/// does.
+///
 /// A handler that validates inside its body, such as with
 /// [`Request::validate`], doesn't run for a precognitive request either, so validate with an
 /// argument on a route that takes them. [`Request::is_precognitive`] tells middleware that runs
@@ -47,21 +49,13 @@ const SUCCESS: &str = "precognition-success";
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HandlePrecognitiveRequests;
 
-/// Marks a request as precognitive, with the fields that it asks to validate, if it lists any.
-#[derive(Debug, Clone)]
-pub(crate) struct Precognitive {
-    pub(crate) only: Option<Arc<[String]>>,
-}
+/// Marks a request that [`HandlePrecognitiveRequests`] made precognitive, whatever its method.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AnyMethod;
 
-impl Precognitive {
-    /// Whether the handler of the request with these extensions must not run.
-    pub(crate) fn applies(extensions: &http::Extensions) -> bool {
-        extensions.get::<Self>().is_some()
-    }
-}
-
-/// The error that ends a precognitive request whose listed fields are all valid. It renders as
-/// the empty `204` of a successful precognitive request.
+/// The error that ends a precognitive request whose listed fields are all valid, when
+/// [`Request::validate`] checks them. It renders as the empty `204` of a successful precognitive
+/// request.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, thiserror::Error)]
 #[error("The precognitive request succeeded.")]
 pub(crate) struct PrecognitionSucceeded;
@@ -73,15 +67,6 @@ impl PrecognitionSucceeded {
     }
 }
 
-/// The response of a precognitive request that would have reached its handler.
-pub(crate) fn success() -> axum::response::Response {
-    let mut response = axum::response::Response::new(axum::body::Body::empty());
-    *response.status_mut() = StatusCode::NO_CONTENT;
-    response.headers_mut().insert(SUCCESS, HeaderValue::from_static("true"));
-
-    response
-}
-
 /// The built-in rendering of [`PrecognitionSucceeded`].
 pub(crate) fn render_success(
     error: &Error,
@@ -90,22 +75,20 @@ pub(crate) fn render_success(
 ) -> Option<axum::response::Response> {
     error.downcast_ref::<PrecognitionSucceeded>()?;
 
-    Some(success())
+    Some(crate::routing::precognition::success())
 }
 
 impl Middleware for HandlePrecognitiveRequests {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
-        if request.header(PRECOGNITION) != Some("true") {
+        if !request.is_attempting_precognition() {
             let mut response = next.run(request).await;
             vary_by_precognition(response.headers_mut());
 
             return Ok(response);
         }
 
-        let only = request
-            .header(VALIDATE_ONLY)
-            .map(|fields| fields.split(',').map(str::to_owned).collect());
-        request.extensions_mut().insert(Precognitive { only });
+        request.extensions_mut().insert(Precognition);
+        request.extensions_mut().insert(AnyMethod);
 
         let mut response = next.run(request).await;
         response
@@ -126,20 +109,6 @@ fn vary_by_precognition(headers: &mut HeaderMap) {
     };
     if let Ok(value) = HeaderValue::try_from(value) {
         headers.insert(header::VARY, value);
-    }
-}
-
-impl Request {
-    /// Whether the request is precognitive: it has the header `Precognition: true`, and
-    /// [`HandlePrecognitiveRequests`] has seen it. A precognitive request's handler doesn't run.
-    #[must_use]
-    pub fn is_precognitive(&self) -> bool {
-        self.extension::<Precognitive>().is_some()
-    }
-
-    /// The fields a precognitive request asks to validate, when it lists them.
-    pub(crate) fn precognition_fields(&self) -> Option<Arc<[String]>> {
-        self.extension::<Precognitive>()?.only.clone()
     }
 }
 

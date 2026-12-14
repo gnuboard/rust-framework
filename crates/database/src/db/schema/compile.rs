@@ -499,7 +499,9 @@ impl Ddl {
                 };
                 clauses.push(format!("alter column {name} {nullability}"));
                 match &column.value {
+                    // PostgreSQL drops a default before it changes the type, and casts one it keeps...
                     Some(ColumnValue::Default(_) | ColumnValue::CurrentTimestamp) => {
+                        clauses.push(format!("alter column {name} drop default"));
                         clauses.push(format!("alter column {name} set default {}", self.default(column)?));
                     }
                     Some(ColumnValue::Stored(_) | ColumnValue::Virtual(_)) => unreachable!(),
@@ -1141,6 +1143,8 @@ impl Parameters for Literals {
                 "checks, generated columns, and the defaults of text and JSON columns, which MariaDB stores as \
                  expressions,",
             ),
+            (_, Literal::Integer(value)) if !self.expression => Ok(value.to_string()),
+            (_, Literal::Float(value)) if !self.expression && value.is_finite() => Ok(value.to_string()),
             (_, literal) => Ok(escape(driver, literal)?.as_str().to_owned()),
         });
         match written {

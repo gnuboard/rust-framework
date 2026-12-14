@@ -617,7 +617,7 @@ async fn serve_file(
     }
 }
 
-fn encode(path: &str) -> String {
+pub(super) fn encode(path: &str) -> String {
     path.split('/').map(encode_segment).collect::<Vec<_>>().join("/")
 }
 

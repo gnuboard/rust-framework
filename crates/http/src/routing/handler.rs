@@ -7,9 +7,11 @@ use std::task::{Context, Poll};
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::response::{IntoResponse as AxumIntoResponse, Response};
 use axum::routing::{MethodFilter, MethodRouter};
+use http::Method;
 
+use super::precognition::{self, Precognition};
 use crate::http::IntoResponse;
-use crate::http::middleware::precognition::{self, Precognitive};
+use crate::http::middleware::precognition::AnyMethod;
 
 /// A function that identifies the routes it handles, such as `users::show`, so you can link to
 /// those routes with [`url::route`](crate::url::route).
@@ -108,6 +110,21 @@ impl tower::Service<Request> for BoxedHandler {
     }
 
     fn call(&mut self, request: Request) -> Self::Future {
+        // The client sends GET and DELETE fields in the query string, outside body validation...
+        // A route without Precognition ignores the header, as PHP Laravel does, and the public
+        // `HandlePrecognitiveRequests` middleware answers every method, as PHP Laravel's does.
+        if request
+            .headers()
+            .get("precognition")
+            .is_some_and(|value| value == "true")
+            && request.extensions().get::<Precognition>().is_some()
+            && request.extensions().get::<AnyMethod>().is_none()
+            && !matches!(*request.method(), Method::POST | Method::PUT | Method::PATCH)
+        {
+            return BoxedHandlerFuture(Box::pin(async {
+                AxumIntoResponse::into_response(crate::abort_with(400, "This route does not support Precognition."))
+            }));
+        }
         BoxedHandlerFuture((self.0)(request))
     }
 }
@@ -126,13 +143,11 @@ where
             method_router(
                 filter,
                 Arc::new(move |request: Request| {
+                    if request.extensions().get::<Precognition>().is_some() {
+                        return Box::pin(async { precognition::success() });
+                    }
                     let handler = self.clone();
-                    Box::pin(async move {
-                        if Precognitive::applies(request.extensions()) {
-                            return precognition::success();
-                        }
-                        handler().await.into_response().into_http()
-                    })
+                    Box::pin(async move { handler().await.into_response().into_http() })
                 }),
             ),
             Arc::from([]),
@@ -156,7 +171,7 @@ macro_rules! handler {
                         Arc::new(move |request: Request| {
                             let handler = self.clone();
                             Box::pin(async move {
-                                let precognitive = Precognitive::applies(request.extensions());
+                                let precognitive = request.extensions().get::<Precognition>().is_some();
                                 let $last = match $Last::from_request(request, &()).await {
                                     Ok(value) => value,
                                     Err(rejection) => return AxumIntoResponse::into_response(rejection),
@@ -189,8 +204,8 @@ macro_rules! handler {
                         Arc::new(move |request: Request| {
                             let handler = self.clone();
                             Box::pin(async move {
+                                let precognitive = request.extensions().get::<Precognition>().is_some();
                                 let (mut parts, body) = request.into_parts();
-                                let precognitive = Precognitive::applies(&parts.extensions);
                                 $(
                                     let $part = match $Part::from_request_parts(&mut parts, &()).await {
                                         Ok(value) => value,

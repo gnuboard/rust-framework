@@ -593,6 +593,8 @@ For a precognitive request, Laravel runs the route's middleware and extracts the
 
 A `Precognition-Validate-Only` header lists the fields to validate, separated by commas. The response then leaves out the other fields' errors, and it's the `204` once the listed fields are valid. Every response of a precognitive request has the header `Precognition: true`, and the middleware adds `Precognition` to the `Vary` header of every response. In later middleware, `request.is_precognitive()` says whether the request is precognitive.
 
+This middleware is PHP Laravel's `precognitive` middleware. The [`precognitive` route option](validation.md#precognition) does the same for `POST`, `PUT`, and `PATCH` routes, and answers a precognitive request of another method with a `400`. The middleware answers every method, and validates only the listed fields' rules, where `*` stands for one segment, as in `contacts.*.email`. A route with neither ignores the header.
+
 <a name="tower-layers"></a>
 ## Tower layers
 

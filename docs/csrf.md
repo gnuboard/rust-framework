@@ -60,7 +60,7 @@ An HTML form sends the token in a hidden `_token` field. You don't need to write
 <a name="javascript-and-inertia"></a>
 ### JavaScript and Inertia
 
-JavaScript requests usually need no extra work. On every response from a route in the `web` group, the `PreventRequestForgery` middleware puts the CSRF token in an `XSRF-TOKEN` cookie. HTTP clients such as Axios, and the [Inertia](inertia.md) client, read that cookie and automatically send its value back in an `X-XSRF-TOKEN` header.
+The `PreventRequestForgery` middleware in the `web` group puts the CSRF token in an `XSRF-TOKEN` cookie. Axios and [Inertia](inertia.md) read that cookie and automatically send its value back in an `X-XSRF-TOKEN` header.
 
 A single-page application on another origin has no page from your application to receive the cookie with, so give it a route to ask for one before its first request that changes state. Any route in the `web` group sets the cookie, so the route's handler has nothing to do:
 

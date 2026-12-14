@@ -118,16 +118,6 @@ impl InvalidInput {
         self.errors.is_empty()
     }
 
-    /// Keeps only the fields that `keep` accepts, with their messages.
-    pub(crate) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        self.errors.retain(|field, _| keep(field));
-        self.bytes = self
-            .errors
-            .iter()
-            .map(|(field, messages)| field.len() + messages.iter().map(String::len).sum::<usize>())
-            .sum();
-    }
-
     /// Whether as many fields or error bytes have accumulated as validation and typed decoding report.
     pub(crate) fn is_full(&self) -> bool {
         self.errors.len() >= MAX_FAILED_FIELDS || self.bytes >= MAX_ERROR_BYTES
