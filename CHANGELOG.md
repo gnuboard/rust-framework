@@ -41,6 +41,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * A process manager can [restart the server without dropping connections](docs/deployment.md#restarting-without-dropping-connections). `serve` and `reverb:start` accept connections on a socket passed with `LISTEN_FDS`, the long-running commands report readiness to `NOTIFY_SOCKET`, and `LARAVEL_STOP_ON_STDIN_CLOSE=1` stops them gracefully once standard input closes, which also works on Windows.
 * [`Schema::tables`](docs/schema.md#inspecting-the-schema) returns each table's `size` in bytes on MySQL and MariaDB.
 * [`console::command_crate`](docs/console.md#registering-commands) returns the crate that defines a command, whether the command is a function or a struct.
+* `Console::notify_ready` lets [a long-running command of your own](docs/deployment.md#restarting-without-dropping-connections) tell its process manager that it's ready. `console::shutdown_signal` waits for Ctrl+C or `SIGTERM` in code without a `Console`.
 
 ### Changed
 

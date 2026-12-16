@@ -439,6 +439,35 @@ mod unix {
 }
 
 impl Console {
+    /// Tell the process manager that the command has started and is ready for work.
+    ///
+    /// Call it once from a [long-running command](macro@super::command) of your own, after the
+    /// command has connected to what it needs. It sends `READY=1` to the socket in the
+    /// `NOTIFY_SOCKET` variable, as `serve` and `queue:work` do, so a process manager that restarts
+    /// the command, such as systemd with `Type=notify`, can wait for it. It does nothing when the
+    /// process manager set no `NOTIFY_SOCKET`, and in tests.
+    ///
+    /// ```no_run
+    /// use laravel::console::{Console, command};
+    ///
+    /// /// Fetch new posts from every feed until stopped.
+    /// #[command("feeds:watch", long_running)]
+    /// async fn watch_feeds(console: &mut Console) -> laravel::Result<()> {
+    ///     let shutdown = console.trap_shutdown()?;
+    ///     // Connect to the feeds here...
+    ///     console.notify_ready();
+    ///     shutdown.wait().await;
+    ///
+    ///     Ok(())
+    /// }
+    /// # fn main() {}
+    /// ```
+    pub fn notify_ready(&self) {
+        if !self.is_captured() {
+            super::supervision::notify_ready();
+        }
+    }
+
     /// Register a synchronous callback for one or more signals during this command.
     ///
     /// Callbacks run on the command's task, in its application context, whenever the command
@@ -621,7 +650,22 @@ pub async fn stop_requested() {
     }
 }
 
-/// Wait for Ctrl+C, or for `SIGTERM` on platforms with signals.
+/// Wait for Ctrl+C or, on Unix, `SIGTERM`.
+///
+/// A command waits with [`Console::shutdown`] or [`Console::trap_shutdown`] instead. This function
+/// is for code that has no [`Console`], such as a program that supervises the server's processes.
+/// It starts to handle the signals once the future is first polled, so until then they end the
+/// process as they do by default. It waits for signals only, and doesn't follow
+/// `LARAVEL_STOP_ON_STDIN_CLOSE`.
+///
+/// ```no_run
+/// # async fn example(mut server: tokio::process::Child) -> std::io::Result<()> {
+/// tokio::select! {
+///     status = server.wait() => println!("The server stopped: {}", status?),
+///     () = laravel::console::shutdown_signal() => server.kill().await?,
+/// }
+/// # Ok(()) }
+/// ```
 pub async fn shutdown_signal() {
     #[cfg(unix)]
     let interrupt = async {

@@ -21,6 +21,25 @@ const CHILD: &str = "LARAVEL_SUPERVISED_CHILD";
 const GENERATION: &str = "LARAVEL_SUPERVISED_GENERATION";
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// A long-running command of an application's own.
+#[crate::console::command("feeds:watch", long_running)]
+async fn watch_feeds(console: &mut crate::console::Console) -> crate::Result<()> {
+    let shutdown = console.trap_shutdown()?;
+    console.notify_ready();
+    shutdown.wait().await;
+    Ok(())
+}
+
+/// A command that waits for a signal as a program without a console does.
+#[crate::console::command("feeds:supervise", long_running)]
+async fn supervise_feeds(console: &mut crate::console::Console) {
+    let mut signal = std::pin::pin!(crate::console::shutdown_signal());
+    // Polling starts to handle the signals, so one that arrives after the notice isn't missed...
+    assert!(futures_util::poll!(&mut signal).is_pending());
+    console.notify_ready();
+    signal.await;
+}
+
 // The supervised processes are children that run this test, so the test runner never takes a socket...
 #[test]
 fn supervised_child() {
@@ -47,6 +66,9 @@ fn supervised_child() {
                 );
                 config.database.default = "sqlite".into();
             }
+        })
+        .with_commands(|commands, _| {
+            commands.add::<watch_feeds>().add::<supervise_feeds>();
         })
         .with_routing(move |routing, _| {
             routing.routes(move |route| {
@@ -336,7 +358,7 @@ fn closing_stdin_stops_nothing_unless_the_supervisor_asks_for_it() {
 #[test]
 fn the_worker_and_the_scheduler_report_readiness_and_stop_once_stdin_closes() {
     let supervisor = Supervisor::new();
-    let mut commands = vec!["schedule:work"];
+    let mut commands = vec!["schedule:work", "feeds:watch"];
     if cfg!(feature = "database-sqlite") {
         commands.push("queue:work");
     }
@@ -347,6 +369,18 @@ fn the_worker_and_the_scheduler_report_readiness_and_stop_once_stdin_closes() {
 
         assert!(stopped < Duration::from_secs(5), "{command} took {stopped:?}");
     }
+}
+
+#[test]
+fn code_without_a_console_waits_for_signals() {
+    let supervisor = Supervisor::new();
+    let mut child = supervisor.start_without_socket("feeds:supervise", false);
+    supervisor.ready(&mut child);
+
+    // SAFETY: the child hasn't been waited for, so its process ID is still its own.
+    unsafe { libc::kill(i32::try_from(child.id()).unwrap(), libc::SIGTERM) };
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[cfg(feature = "reverb")]
