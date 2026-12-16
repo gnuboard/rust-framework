@@ -277,7 +277,6 @@ console = "0.16"
 cookie = { version = "0.18", features = ["percent-encode"] }
 cronexpr = "2"
 deunicode = "1"
-dotenvy = "0.15"
 email_address = { version = "0.2.9", default-features = false }
 fake = "5.1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

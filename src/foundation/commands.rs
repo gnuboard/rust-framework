@@ -316,7 +316,13 @@ fn read_env_file(path: &Path, example: &Path) -> std::io::Result<String> {
 fn with_key(contents: &str, key: &str, force: bool) -> Result<String, String> {
     let vars = dotenv::parse(contents).map_err(|error| format!("failed to read `.env`: {error}"))?;
 
-    if dotenv::value(&vars, "APP_KEY").is_some_and(|current| !current.is_empty()) && !force {
+    // The last assignment wins, but an earlier one may hold the key that existing data needs...
+    let sets_key = |vars: &[(String, String)]| dotenv::value(vars, "APP_KEY").is_some_and(|key| !key.is_empty());
+    let is_set = sets_key(&vars)
+        || contents
+            .lines()
+            .any(|line| dotenv::parse(line).is_ok_and(|vars| sets_key(&vars)));
+    if is_set && !force {
         return Err(
             "an application key is already set; pass `--force` to replace it, which signs out every visitor and makes existing encrypted data unreadable unless the old key is in `APP_PREVIOUS_KEYS`"
                 .to_owned(),

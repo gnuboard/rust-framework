@@ -36,6 +36,11 @@ Keys that earlier versions stored are in uppercase, and a `Ulid` is now bound in
 ### Behavioral changes and optional cleanups
 
 - **Remember me.** Laravel now checks the expiration date in each "remember me" cookie. Cookies from earlier versions have no expiration date in their contents, so users who selected "remember me" will need to sign in again when their sessions expire.
+- **`.env` syntax.** Laravel now reads `.env` by the same rules as PHP Laravel. Check your file for lines that read differently:
+    - `$NAME` without braces stays as written. Write `${NAME}` to refer to a variable.
+    - `${NAME}` stays as written when the variable isn't set, instead of becoming empty.
+    - In an unquoted value, a `#` starts a comment even without a space before it, and a backslash is an ordinary character.
+    - When a variable is assigned more than once, the last assignment wins instead of the first.
 
 ---
 

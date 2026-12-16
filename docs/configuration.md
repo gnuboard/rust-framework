@@ -31,13 +31,16 @@ Variables set by your server or process manager take precedence over `.env`, so 
 > [!WARNING]
 > Your `.env` file holds secrets like your encryption key and database password, so don't commit it to source control.
 
-Wrap a value that contains spaces in double quotes. A value may refer to another variable as `${NAME}`. If a value contains a `$` (a password, for example), place it in single quotes to keep it as written:
+Laravel reads `.env` by the same rules as PHP Laravel, so you may move a file from one to the other. Wrap a value that contains spaces or a `#` in double quotes. A value may refer to another variable as `${NAME}`. Any other `$`, such as one in a password, stays as written. To keep `${NAME}` as written too, place the value in single quotes, or write `\${NAME}` in double quotes:
 
 ```ini
 APP_NAME="My Application"
 MAIL_FROM_NAME="${APP_NAME} Support"
-DATABASE_URL='postgres://app:s3cr$t@127.0.0.1/app'
+DATABASE_URL="postgres://app:s3cr$t@127.0.0.1/app"
+GREETING='Hello, ${NAME}'
 ```
+
+In double quotes, a backslash starts an escape, such as `\"` or `\n`, so write a backslash itself as `\\`. When you assign a variable more than once, the last assignment wins.
 
 <a name="determining-the-current-environment"></a>
 ### Determining the current environment
