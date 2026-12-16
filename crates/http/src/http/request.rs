@@ -381,7 +381,8 @@ impl Request {
     /// more fields or files than the `server` config section allows. It fails with `408 Request
     /// Timeout` when the client sends the body too slowly for the `server` config section's
     /// `body_timeout`, and with `400 Bad Request` when the body can't be read or isn't valid for
-    /// its content type.
+    /// its content type. When the `server` config section sets `ignore_invalid_json`, a body that
+    /// isn't valid JSON is no input instead.
     pub async fn load_input(&mut self) -> Result<()> {
         let limit = self.max_body().unwrap_or(usize::MAX);
 
@@ -431,11 +432,16 @@ impl Request {
             }
         })?;
 
+        let mut ignored = false;
         let json_key_bytes = match kind {
-            BodyKind::Json if !bytes.is_empty() => {
-                let max_key_bytes = limits::max_json_key_bytes(&self.parts.extensions);
-                validate_json_body(&bytes, max_key_bytes)?
-            }
+            BodyKind::Json if !bytes.is_empty() => match raw_json(&bytes) {
+                Ok(raw) => input::validate_raw_json(raw, limits::max_json_key_bytes(&self.parts.extensions))?,
+                Err(_) if config_of(&self.parts.extensions).server.ignore_invalid_json => {
+                    ignored = true;
+                    0
+                }
+                Err(error) => return Err(error),
+            },
             BodyKind::Form => {
                 let max_fields = config_of(&self.parts.extensions).server.max_input_vars;
                 input::check_form_fields(&bytes, max_fields)?;
@@ -444,7 +450,14 @@ impl Request {
             _ => 0,
         };
 
-        if kind == BodyKind::Form || (kind == BodyKind::Json && bytes_starts_with_object(&bytes)) {
+        if ignored {
+            // Built now, so nothing parses the bytes again. `content` still returns them...
+            let mut input = InputObject::new();
+            if let Some(transforms) = Transforms::of(&self.parts.extensions) {
+                transforms.apply_input(&mut input);
+            }
+            self.input = Some(Arc::new(OnceLock::from(input)));
+        } else if kind == BodyKind::Form || (kind == BodyKind::Json && bytes_starts_with_object(&bytes)) {
             self.input = Some(Arc::default());
         }
         self.loaded = Some(Loaded::Bytes {
@@ -995,12 +1008,10 @@ fn bytes_starts_with_object(bytes: &[u8]) -> bool {
     bytes.iter().find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) == Some(&b'{')
 }
 
-/// Validates a JSON body's UTF-8, syntax, nesting depth, and cumulative key-byte budget without
-/// allocating an [`InputValue`] tree.
-fn validate_json_body(bytes: &[u8], max_key_bytes: Option<usize>) -> Result<usize> {
+/// A JSON body's text, once its UTF-8 and syntax are checked.
+fn raw_json(bytes: &[u8]) -> Result<&serde_json::value::RawValue> {
     let text = std::str::from_utf8(bytes).map_err(|error| input::invalid_json(&error))?;
-    let raw: &serde_json::value::RawValue = serde_json::from_str(text).map_err(|error| input::invalid_json(&error))?;
-    input::validate_raw_json(raw, max_key_bytes)
+    serde_json::from_str(text).map_err(|error| input::invalid_json(&error))
 }
 
 fn body_object<'a>(
@@ -1067,9 +1078,7 @@ fn top_level_body_string(
 
 /// Parses a JSON body into an [`InputValue`], keeping exact raw number text via `serde_json::value::RawValue`.
 fn parse_json_body(bytes: &[u8], max_key_bytes: Option<usize>) -> Result<(InputValue, usize)> {
-    let text = std::str::from_utf8(bytes).map_err(|error| input::invalid_json(&error))?;
-    let raw: &serde_json::value::RawValue = serde_json::from_str(text).map_err(|error| input::invalid_json(&error))?;
-    input::from_raw_json(raw, max_key_bytes)
+    input::from_raw_json(raw_json(bytes)?, max_key_bytes)
 }
 
 async fn read_body(body: Body, limit: usize) -> std::result::Result<Bytes, axum::Error> {

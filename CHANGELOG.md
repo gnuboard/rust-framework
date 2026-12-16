@@ -42,6 +42,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * [`Schema::tables`](docs/schema.md#inspecting-the-schema) returns each table's `size` in bytes on MySQL and MariaDB.
 * [`console::command_crate`](docs/console.md#registering-commands) returns the crate that defines a command, whether the command is a function or a struct.
 * `Console::notify_ready` lets [a long-running command of your own](docs/deployment.md#restarting-without-dropping-connections) tell its process manager that it's ready. `console::shutdown_signal` waits for Ctrl+C or `SIGTERM` in code without a `Console`.
+* `SERVER_IGNORE_INVALID_JSON` treats [a malformed JSON body](docs/requests.md#the-raw-body-and-json) as no input, as PHP Laravel does, instead of responding with `400`.
 
 ### Changed
 

@@ -307,6 +307,8 @@ pub async fn import(request: Request) -> laravel::Result<String> {
 
 If the body isn't JSON, `json` fails with a `400` error. If the JSON doesn't fit your type, it fails with a `422` error that names the field (for example, "The 1.sku field is required." for a second item with no `sku`).
 
+A request that says its body is JSON but sends malformed JSON gets the `400` response from `Valid<T>` and `request.parse()` too. In PHP Laravel, such a request has no input, so its clients receive a `422` response that lists the required fields. If your clients rely on that, set the `SERVER_IGNORE_INVALID_JSON` environment variable to `true`.
+
 Sometimes you need the exact bytes the client sent, for example to verify the signature on a webhook from Stripe. For that, use `content`. It returns the body exactly as the client sent it, before Laravel parses it or trims any whitespace. For a JSON body, that's the JSON text (`{"name":"  Taylor  "}`). For a URL-encoded form, it's the encoded text (`name=++Taylor++`). A request without a body gives you an empty value. For a `multipart/form-data` body, `content` returns `None`, because Laravel saves uploaded files to disk rather than keeping the body in memory:
 
 ```rust

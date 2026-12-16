@@ -50,6 +50,11 @@ pub struct Server {
     /// with more fields fails with a `413` response.
     #[env("SERVER_MAX_INPUT_VARS", default = 1000)]
     pub max_input_vars: usize,
+    /// Whether a request whose body isn't valid JSON, though its `Content-Type` says it is, counts
+    /// as a request without input, as it does in PHP Laravel, so validation reports each missing
+    /// field. By default, reading such a body fails with a `400` response.
+    #[env("SERVER_IGNORE_INVALID_JSON", default = false)]
+    pub ignore_invalid_json: bool,
 }
 
 fn host_from_env(env: &Env) -> Option<String> {

@@ -867,6 +867,61 @@ async fn malformed_json_is_a_bad_request() {
 }
 
 #[tokio::test]
+async fn malformed_json_is_no_input_when_the_application_ignores_it() {
+    use laravel::validation::Valid;
+
+    #[laravel::input]
+    #[validate(anyone)]
+    struct Search {
+        term: String,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("SERVER_IGNORE_INVALID_JSON", "true")]))
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/posts", |Json(post): Json<NewPost>| async move { Json(post) });
+                route.post(
+                    "/search",
+                    |search: Valid<Search>| async move { search.into_inner().term },
+                );
+                route.post("/raw", |mut request: Request| async move {
+                    request.load_input().await?;
+                    let content = request.content().expect("a JSON body's bytes");
+                    Ok::<_, laravel::Error>(String::from_utf8_lossy(content).into_owned())
+                });
+            });
+        })
+        .create();
+    let post = |path: &str, body: &[u8]| {
+        app.post(path)
+            .header("content-type", "application/json")
+            .body(body.to_vec())
+    };
+
+    for body in [&b"{not json"[..], b"{\"term\":\"a\"", b"{\"term\":\"\xff\"}", b"[1,"] {
+        post("/api/search", body)
+            .await
+            .assert_unprocessable()
+            .assert_json(json!({ "errors": { "term": ["The term field is required."] } }));
+        post("/api/posts", body)
+            .await
+            .assert_unprocessable()
+            .assert_json(json!({ "errors": { "title": ["The title field is required."] } }));
+    }
+    // The body is still there as the client sent it...
+    post("/api/raw", b"{not json").await.assert_ok().assert_see("{not json");
+
+    // Valid JSON is still held to its nesting limit, so a body that's too deep isn't dropped unnoticed...
+    let deep = format!("{{\"term\":{}1{}}}", "[".repeat(200), "]".repeat(200));
+    post("/api/search", deep.as_bytes()).await.assert_status(400);
+    post("/api/search", b"{\"term\":\"rust\"}")
+        .await
+        .assert_ok()
+        .assert_see("rust");
+}
+
+#[tokio::test]
 async fn bodies_that_arent_json_are_unsupported() {
     json_app()
         .post("/api/posts")
