@@ -514,6 +514,26 @@ Both have `bytes(..)` for an exact size, and `none()` to remove the limit on rou
 })
 ```
 
+The closure's second argument is your application, so the limits may come from your [configuration](configuration.md). If they change while your application runs, such as when an administrator saves a new limit, set them for each request in a global middleware of your own. Insert the limits into the request's extensions before you call `next`:
+
+```rust
+use laravel::http::middleware::{LimitBody, LimitUploads};
+use laravel::prelude::*;
+
+use crate::settings;
+
+#[middleware]
+pub async fn limit_requests(mut request: Request, next: Next) -> Response {
+    let megabytes = settings::upload_limit();
+
+    request.extensions_mut().insert(LimitUploads::megabytes(megabytes));
+
+    next.run(request).await
+}
+```
+
+Register it with `prepend`, so it runs before any middleware that reads the body. It has to be global, because Laravel checks a body's declared length before a route's own middleware run. A limit on a route or a group still takes precedence.
+
 <a name="timeouts"></a>
 ### Timeouts
 

@@ -40,6 +40,11 @@ use crate::time::ExactDuration;
 /// [`PreventRequestForgery`](crate::session::PreventRequestForgery). Global middleware run before
 /// routing, so they only know the global limit.
 ///
+/// For a limit that changes while the application runs, insert the `LimitBody` into the request's
+/// extensions in a global middleware, as the
+/// [middleware guide](https://github.com/laravel/rust-framework/blob/0.x/docs/middleware.md#body-size)
+/// shows.
+///
 /// ```
 /// # use laravel::routing::Router;
 /// use laravel::http::middleware::LimitBody;

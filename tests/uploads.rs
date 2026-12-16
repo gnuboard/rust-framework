@@ -359,6 +359,56 @@ async fn uploads_are_deleted_when_the_request_is_done() {
 }
 
 #[tokio::test]
+async fn a_global_middleware_can_set_the_limits_of_each_request() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Limits that an administrator changes while the application runs.
+    struct LimitFromSettings(Arc<AtomicUsize>);
+
+    impl Middleware for LimitFromSettings {
+        async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+            let limit = self.0.load(Ordering::Relaxed);
+            request.extensions_mut().insert(LimitBody::bytes(limit));
+            request.extensions_mut().insert(LimitUploads::bytes(limit));
+            Ok(next.run(request).await)
+        }
+    }
+
+    let limit = Arc::new(AtomicUsize::new(1_000));
+    let setting = Arc::clone(&limit);
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                let read = |mut request: Request| async move { request.load_input().await.map(|()| "read") };
+                route.post("/files", read);
+                route.post("/own", read).middleware(LimitUploads::bytes(500));
+            });
+        })
+        .with_middleware(move |middleware, _| {
+            middleware.prepend(LimitFromSettings(setting));
+        })
+        .create();
+    let upload = |path: &str, bytes: usize| {
+        app.post(path)
+            .attach("file", Attachment::from_data(vec![0; bytes], "file.bin"))
+    };
+    let text = |bytes: usize| app.post("/api/files").json(json!({ "text": "a".repeat(bytes) }));
+
+    upload("/api/files", 2_000).await.assert_status(413);
+    text(2_000).await.assert_status(413);
+
+    // Above the defaults of 16 MB and 2 MB...
+    limit.store(20 * 1024 * 1024, Ordering::Relaxed);
+    upload("/api/files", 17 * 1024 * 1024).await.assert_ok();
+    text(3 * 1024 * 1024).await.assert_ok();
+
+    // A route's own limit still wins...
+    upload("/api/own", 2_000).await.assert_status(413);
+}
+
+#[tokio::test]
 async fn uploads_are_held_to_the_routes_upload_limit() {
     let response = app()
         .post("/small")
