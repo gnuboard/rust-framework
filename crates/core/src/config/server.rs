@@ -55,6 +55,15 @@ pub struct Server {
     /// field. By default, reading such a body fails with a `400` response.
     #[env("SERVER_IGNORE_INVALID_JSON", default = false)]
     pub ignore_invalid_json: bool,
+    /// Whether validation checks lists as PHP Laravel does. The items of a list that fails its own
+    /// rules, such as `max_items`, are then still looked up in the database by `exists` and
+    /// `unique`, and checked even when the list stops on its first failure, so the response names
+    /// each invalid item too. The errors of items come after those of every other field.
+    ///
+    /// By default, the items of a list that failed aren't looked up, so a list over its limit
+    /// can't run a query for each item.
+    #[env("SERVER_VALIDATE_LISTS_LIKE_PHP_LARAVEL", default = false)]
+    pub validate_lists_like_php_laravel: bool,
 }
 
 fn host_from_env(env: &Env) -> Option<String> {

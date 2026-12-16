@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::hash::{BuildHasher, Hash};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use axum::body::Body;
 use axum::extract::FromRequest;
@@ -327,7 +327,7 @@ async fn validate_root<T: Validate + Sync + ?Sized>(value: &T) -> Result<(), Val
     let raw = value.project(None, &ctx).to_input_value();
     let tree = value.project(Some(&raw), &ctx);
     let empty_failures = HashMap::new();
-    let mut validation = Validation::default();
+    let mut validation = Validation::new(None, &empty_failures, None);
 
     match (&tree, raw.kind()) {
         (Decoded::Struct(decoded_struct), InputKind::Object(input)) => {
@@ -1413,6 +1413,7 @@ impl Rules {
         let mut walk = WalkPath::default();
         self.validate_decoded_object(root_struct, input, &mut walk, &ctx, &mut validation)
             .await?;
+        validation.order_errors();
         Ok(validation)
     }
 
@@ -1465,7 +1466,7 @@ impl Rules {
                     }
                 }
             }
-            for (declared_name, definition) in &self.0 {
+            for (index, (declared_name, definition)) in self.0.iter().enumerate() {
                 if validation.errors.is_full() {
                     break;
                 }
@@ -1485,6 +1486,7 @@ impl Rules {
                     scope: parent,
                 };
                 let prev_len = walk.push(name);
+                validation.enter(Step::Field(index));
                 let prev_ancestor_failed = validation.ancestor_failed;
                 let step = async {
                     if declared_name.contains('.')
@@ -1511,6 +1513,7 @@ impl Rules {
                     };
 
                     if let Some(failure) = decode_failure {
+                        validation.rank(walk.dotted());
                         let (decoded_for_err, filter) = decode_failure_check(failure, raw_value);
                         let field = Field {
                             key: Some(name),
@@ -1537,12 +1540,12 @@ impl Rules {
                             confirm,
                             ..ctx.field(walk, owner, &definition.presentation, value, &decoded_ref)
                         };
-                        if (definition.sometimes && !field.is_present())
-                            || !validate_rules(&definition.rules, definition.nullable, &field, validation).await?
-                        {
+                        if definition.sometimes && !field.is_present() {
                             false
-                        } else {
+                        } else if validate_rules(&definition.rules, definition.nullable, &field, validation).await? {
                             field.is_present() && !(decoded_ref.is_null() && definition.nullable)
+                        } else {
+                            validation.php_lists.is_some() && field.is_present() && !decoded_ref.is_null()
                         }
                     };
                     if !should_descend {
@@ -1579,6 +1582,7 @@ impl Rules {
                 }
                 .await;
                 validation.ancestor_failed = prev_ancestor_failed;
+                validation.leave();
                 walk.pop(prev_len);
                 step?;
             }
@@ -2136,13 +2140,15 @@ fn validate_decoded_children<'a>(
             _ => return Ok(()),
         };
 
-        for (key, value, raw) in entries {
+        for (position, (key, value, raw)) in entries.into_iter().enumerate() {
             if validation.errors.is_full() {
                 return Ok(());
             }
             let prev_len = walk.push_owned(key);
+            validation.enter(Step::Item(position));
             validation.remember_presentation(walk.dotted(), config.item_presentation);
             let result = validate_decoded_entry(value, raw, walk, owner, config, ctx, validation).await;
+            validation.leave();
             walk.pop(prev_len);
             result?;
         }
@@ -2183,10 +2189,12 @@ async fn validate_decoded_slice<'a>(
         }
         let raw = raw_items.and_then(|slice| slice.get(index));
         let prev_len = walk.push_owned(index.to_string());
+        validation.enter(Step::Item(index));
         if has_presentation {
             validation.remember_presentation(walk.dotted(), config.item_presentation);
         }
         let result = validate_decoded_entry(value, raw, walk, owner, config, ctx, validation).await;
+        validation.leave();
         walk.pop(prev_len);
         result?;
     }
@@ -2206,6 +2214,7 @@ fn validate_decoded_entry<'a>(
         if !ctx.failed_paths.is_empty()
             && let Some(&failure) = ctx.failed_paths.get(walk.dotted())
         {
+            validation.rank(walk.dotted());
             if let Some(rules) = config.each_rules {
                 let (decoded_for_err, filter) = decode_failure_check(failure, entry_raw);
                 let item = Field {
@@ -2230,7 +2239,7 @@ fn validate_decoded_entry<'a>(
                     entry_val,
                 )
             };
-            if !validate_rules(rules, entry_nullable, &item, validation).await? {
+            if !validate_rules(rules, entry_nullable, &item, validation).await? && validation.php_lists.is_none() {
                 return Ok(());
             }
         }
@@ -2333,15 +2342,17 @@ impl Schema {
                         return Ok(());
                     };
                     let entry_config = ChildConfig::nested(config.item_presentation);
-                    for (entry_key, entry_value) in entries {
+                    for (position, (entry_key, entry_value)) in entries.into_iter().enumerate() {
                         if validation.errors.is_full() {
                             return Ok(());
                         }
                         let prev_len = walk.push_owned(entry_key);
+                        validation.enter(Step::Item(position));
                         validation.remember_presentation(walk.dotted(), config.item_presentation);
                         let result = inner
                             .validate_raw(entry_value, walk, owner, entry_config, ctx, validation)
                             .await;
+                        validation.leave();
                         walk.pop(prev_len);
                         result?;
                     }
@@ -2349,7 +2360,9 @@ impl Schema {
                 }
                 Self::And(rules, inner) => {
                     let item = ctx.field(walk, owner, config.presentation, Some(value), &decoded);
-                    if !validate_rules(rules, false, &item, validation).await? {
+                    if !validate_rules(rules, false, &item, validation).await?
+                        && (validation.php_lists.is_none() || value.is_null())
+                    {
                         return Ok(());
                     }
                     let prev_ancestor_failed = validation.ancestor_failed;
@@ -2679,6 +2692,67 @@ pub(crate) struct Validation {
     needed_prefixes: HashSet<String>,
     ancestor_failed: bool,
     oversized: Vec<String>,
+    /// How lists are checked when the application checks them as PHP Laravel does.
+    php_lists: Option<PhpLists>,
+}
+
+/// What [`Validation`] keeps to check lists as PHP Laravel does, as
+/// [`validate_lists_like_php_laravel`](crate::config::server::Server::validate_lists_like_php_laravel)
+/// describes.
+#[derive(Default)]
+struct PhpLists {
+    /// Where the walk is: the index of each field among the fields declared with it, and the
+    /// position of each item.
+    steps: Vec<Step>,
+    /// Where each failed path comes among the errors.
+    ranks: HashMap<String, Rank>,
+    /// The database rules that a list's values passed, so a value that the list repeats is looked
+    /// up once. Each rule is kept, so no other rule can take its address.
+    passed: HashMap<(usize, String), Arc<dyn DatabaseRule>>,
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Field(usize),
+    Item(usize),
+}
+
+/// PHP Laravel adds a rule such as `ids.*` after every other field's, once for each item, so the
+/// items of one rule come together, in order.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Rank {
+    is_item: bool,
+    /// The fields' indexes, with `None` for `*`.
+    rule: Vec<Option<usize>>,
+    items: Vec<usize>,
+}
+
+impl PhpLists {
+    fn rank(&self) -> Rank {
+        Rank {
+            is_item: self.is_in_list(),
+            rule: self
+                .steps
+                .iter()
+                .map(|step| match step {
+                    Step::Field(index) => Some(*index),
+                    Step::Item(_) => None,
+                })
+                .collect(),
+            items: self
+                .steps
+                .iter()
+                .filter_map(|step| match step {
+                    Step::Field(_) => None,
+                    Step::Item(position) => Some(*position),
+                })
+                .collect(),
+        }
+    }
+
+    fn is_in_list(&self) -> bool {
+        self.steps.iter().any(|step| matches!(step, Step::Item(_)))
+    }
 }
 
 impl Validation {
@@ -2687,8 +2761,15 @@ impl Validation {
         failed_paths: &HashMap<String, DecodeFailure>,
         request: Option<&Request>,
     ) -> Self {
+        let like_php = match request {
+            Some(request) => request.shared_config(),
+            None => crate::config::config_of(&http::Extensions::new()),
+        }
+        .server
+        .validate_lists_like_php_laravel;
         let mut validation = Self {
             only,
+            php_lists: like_php.then(PhpLists::default),
             ..Self::default()
         };
         for path in failed_paths.keys() {
@@ -2702,7 +2783,45 @@ impl Validation {
         validation
     }
 
+    fn enter(&mut self, step: Step) {
+        if let Some(lists) = &mut self.php_lists {
+            lists.steps.push(step);
+        }
+    }
+
+    fn leave(&mut self) {
+        if let Some(lists) = &mut self.php_lists {
+            lists.steps.pop();
+        }
+    }
+
+    /// Remember where the errors of the walk's current path belong.
+    fn rank(&mut self, path: &str) {
+        if let Some(lists) = &mut self.php_lists
+            && !lists.ranks.contains_key(path)
+        {
+            let rank = lists.rank();
+            lists.ranks.insert(path.to_owned(), rank);
+        }
+    }
+
+    /// Put the errors in PHP Laravel's order, when lists are checked as it checks them. Errors of
+    /// paths that no rule names stay last.
+    pub(crate) fn order_errors(&mut self) {
+        if let Some(lists) = &self.php_lists {
+            let place = |path: &str| {
+                let rank = lists.ranks.get(path);
+                (rank.is_none(), rank)
+            };
+            self.errors.sort_by(|left, right| place(left).cmp(&place(right)));
+        }
+    }
+
+    /// Whether the items and fields inside `path` go without database lookups.
     fn failed(&self, path: &str) -> bool {
+        if self.php_lists.is_some() {
+            return false;
+        }
         self.errors.errors().contains_key(path) || self.oversized.iter().any(|list| list == path)
     }
 
@@ -2920,6 +3039,7 @@ fn object_entries(items: &InputObject) -> Vec<(String, &InputValue)> {
 /// Rejects the value at `path`, unless the path already has an error.
 fn reject_once(validation: &mut Validation, path: &str, message: &Message, presentation: &Presentation) {
     if validation.includes(path) && !validation.errors.errors().contains_key(path) {
+        validation.rank(path);
         add_error(&mut validation.errors, path, message.render(path, presentation, None));
     }
 }
@@ -2967,15 +3087,35 @@ async fn validate_matching_rules(
         {
             continue;
         }
-        let messages = rule.failures(field).await?;
-        if messages.is_empty() {
+        let lookup = validation
+            .php_lists
+            .as_ref()
+            .filter(|lists| lists.is_in_list())
+            .and_then(|_| rule.lookup(field));
+        if let Some((key, _)) = &lookup
+            && let Some(lists) = &validation.php_lists
+            && lists.passed.contains_key(key)
+        {
             continue;
         }
+        let messages = rule.failures(field).await?;
+        if messages.is_empty() {
+            if let Some((key, rule)) = lookup
+                && let Some(lists) = &mut validation.php_lists
+            {
+                lists.passed.insert(key, rule);
+            }
+            continue;
+        }
+        validation.rank(field.name);
         for message in messages {
             add_error(&mut validation.errors, field.name, message);
         }
         if bail || rule.stops_on_failure() {
-            validation.stopped.push(field.name.to_owned());
+            // The fields inside a field that stopped aren't checked, except as PHP Laravel does...
+            if validation.php_lists.is_none() {
+                validation.stopped.push(field.name.to_owned());
+            }
             return Ok(false);
         }
     }

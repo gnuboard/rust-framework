@@ -45,6 +45,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `SERVER_IGNORE_INVALID_JSON` treats [a malformed JSON body](docs/requests.md#the-raw-body-and-json) as no input, as PHP Laravel does, instead of responding with `400`.
 * [Parameter constraints](docs/routing.md#restricting-parameter-values), such as `where_number("id")` and `where_matches("name", "[a-z]+")`, leave a request whose value doesn't fit to the next route that matches.
 * `queue::manager().pause_workers_asking(..)` lets your application [pause its workers](docs/queues.md#pausing-workers-from-your-application), such as during maintenance. `queue:work --force` takes jobs anyway.
+* `SERVER_VALIDATE_LISTS_LIKE_PHP_LARAVEL` checks [the items of a list that failed its own rules](docs/validation.md#database-records), and orders their errors, as PHP Laravel does.
 
 ### Changed
 

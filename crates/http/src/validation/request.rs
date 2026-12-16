@@ -194,6 +194,7 @@ impl Request {
         for conflict in self.conflicts() {
             validation.reject(conflict);
         }
+        validation.order_errors();
 
         let value = outcome.value.filter(|_| !decode_failed && validation.only.is_none());
         Ok((value, validation.errors))
@@ -316,6 +317,7 @@ impl Request {
 
             let decode_failed = !outcome.errors.is_empty();
             validation.merge_decode_errors(outcome.errors);
+            validation.order_errors();
 
             return match outcome.value {
                 Some(value) if !decode_failed && validation.errors.is_empty() => Ok(value),

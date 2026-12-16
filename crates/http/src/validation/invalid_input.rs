@@ -118,6 +118,11 @@ impl InvalidInput {
         self.errors.is_empty()
     }
 
+    /// Sort the fields, keeping the order of those that compare equal.
+    pub(crate) fn sort_by(&mut self, compare: impl Fn(&str, &str) -> std::cmp::Ordering) {
+        self.errors.sort_by(|left, _, right, _| compare(left, right));
+    }
+
     /// Whether as many fields or error bytes have accumulated as validation and typed decoding report.
     pub(crate) fn is_full(&self) -> bool {
         self.errors.len() >= MAX_FAILED_FIELDS || self.bytes >= MAX_ERROR_BYTES

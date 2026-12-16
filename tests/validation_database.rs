@@ -849,3 +849,168 @@ async fn a_list_that_fails_its_own_rules_doesnt_look_up_each_item() -> laravel::
 
     Ok(())
 }
+
+/// The expected errors are what `illuminate/validation` 12 returns for the same rules and input.
+#[tokio::test]
+async fn lists_can_be_checked_as_php_laravel_checks_them() -> laravel::Result<()> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    connection.idle_timeout = None;
+    connection.max_lifetime = None;
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("SERVER_VALIDATE_LISTS_LIKE_PHP_LARAVEL", "true")
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config.database.add_connection("primary", connection);
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.post("/items", |Valid(form): Valid<PickTagItems>| async move {
+                    Json(form.items.len())
+                });
+                route.post(
+                    "/pick",
+                    |Valid(form): Valid<PickTags>| async move { Json(form.tag_ids) },
+                );
+            });
+        })
+        .create();
+    seed(&app).await?;
+    app.scope(async || {
+        db::default_connection()?
+            .query("INSERT INTO tags (id) VALUES (2)")
+            .statement()
+            .await
+    })
+    .await?;
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&lookups);
+    app.scope(async move || {
+        db::listen(move |query| {
+            if query.sql.contains("tags") {
+                counted.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    })
+    .await;
+
+    let exists = || Rule::from(Rule::exists_in::<i64>("tags", "id").message("exists"));
+    let limited = |bails: bool| {
+        let limit = Rule::max_items(2).message("max");
+        let list = if bails { vec![Rule::bail(), limit] } else { vec![limit] };
+        Rules::new()
+            .field("ids", list)
+            .each_value("ids", [Rule::integer().message("integer"), exists()])
+            .field("other", [exists()])
+    };
+    let nested = Rules::new()
+        .field("o.ids", [Rule::max_items(2).message("max")])
+        .each_value("o.ids", [exists()]);
+
+    // Tags 1, 2, and 3 exist...
+    for (rules, input, expected, expected_lookups) in [
+        // Over the limit, with missing records: both, and the items' after every other field's...
+        (
+            limited(false),
+            json!({ "ids": [1, 9, 3, 8], "other": 9 }),
+            json!([
+                ["ids", ["max"]],
+                ["other", ["exists"]],
+                ["ids.1", ["exists"]],
+                ["ids.3", ["exists"]]
+            ]),
+            5,
+        ),
+        // Over the limit, with records that all exist...
+        (
+            limited(false),
+            json!({ "ids": [1, 2, 3] }),
+            json!([["ids", ["max"]]]),
+            3,
+        ),
+        // `bail` on the list stops the list's own rules alone...
+        (
+            limited(true),
+            json!({ "ids": [1, 9, 3] }),
+            json!([["ids", ["max"]], ["ids.1", ["exists"]]]),
+            3,
+        ),
+        // An item that failed isn't looked up...
+        (
+            limited(false),
+            json!({ "ids": [1, "z", 9] }),
+            json!([["ids", ["max"]], ["ids.1", ["integer"]], ["ids.2", ["exists"]]]),
+            2,
+        ),
+        (
+            nested,
+            json!({ "o": { "ids": [9, 9, 1] } }),
+            json!([["o.ids", ["max"]], ["o.ids.0", ["exists"]], ["o.ids.1", ["exists"]]]),
+            3,
+        ),
+        // A value that the list repeats is looked up once when it exists...
+        (
+            limited(false),
+            json!({ "ids": vec![1; 500] }),
+            json!([["ids", ["max"]]]),
+            1,
+        ),
+    ] {
+        let given = input.as_object().expect("an object").clone();
+        let result = app.scope(async || rules.validate(&given).await).await;
+        let Err(ValidationError::Invalid(errors)) = result else {
+            panic!("{input} should be invalid: {result:?}");
+        };
+        // As pairs, since a JSON object doesn't keep the order...
+        assert_eq!(json!(errors.errors().iter().collect::<Vec<_>>()), expected, "{input}");
+        assert_eq!(lookups.swap(0, Ordering::Relaxed), expected_lookups, "{input}");
+    }
+
+    // A value that isn't a list has no items...
+    let given = json!({ "ids": "x" }).as_object().expect("an object").clone();
+    let rules = limited(false);
+    let result = app.scope(async || rules.validate(&given).await).await;
+    let Err(ValidationError::Invalid(errors)) = result else {
+        panic!("a text isn't a list: {result:?}");
+    };
+    assert_eq!(errors.errors().keys().collect::<Vec<_>>(), ["ids"]);
+    assert_eq!(lookups.swap(0, Ordering::Relaxed), 0);
+
+    // The items' fields come after the list's siblings, too, and the first error heads the message...
+    let response = app
+        .post("/api/items")
+        .json(json!({
+            "items": [{ "tag_id": 9 }, { "tag_id": 1 }, { "tag_id": 8 }],
+            "fallback_tag_id": 999,
+        }))
+        .await;
+    response.assert_unprocessable().assert_json(json!({
+        "message": "The items field must not have more than 2 items. (and 3 more errors)",
+    }));
+    let positions: Vec<_> = [
+        "\"items\"",
+        "\"fallback_tag_id\"",
+        "\"items.0.tag_id\"",
+        "\"items.2.tag_id\"",
+    ]
+    .map(|key| response.text().find(key))
+    .into();
+    assert!(
+        positions.iter().all(Option::is_some) && positions.is_sorted(),
+        "{}",
+        response.text()
+    );
+
+    // A value that doesn't fit its type is reported in its place, with the list's own error...
+    app.post("/api/pick")
+        .json(json!({ "tag_ids": [1, 1, 1, 1, 1, 1, 1, 1, 1, "z", 9] }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["tag_ids", "tag_ids.9", "tag_ids.10"]);
+
+    Ok(())
+}

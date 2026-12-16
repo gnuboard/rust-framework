@@ -1424,7 +1424,9 @@ The rules query the model's table on the model's [database connection](database.
 
 For a table without a model, pass the table's name and then the column's name (`exists("categories", "id")`). Without a column name, the rule uses the field's Rust name, so `unique("posts")` on `slug` checks `posts.slug`. A table name always queries the default connection.
 
-Each rule checks one value. To check each ID in a list, use `each(exists(..))`. That runs one query per item, so limit the list with `max_items` and add `bail`, which stops a list that's too long before any queries run.
+Each rule checks one value. To check each ID in a list, use `each(exists(..))`. That runs one query per item, so limit the list with `max_items` and add `bail`, which stops a list that's too long before any queries run. Even without `bail`, Laravel doesn't look up the items of a list that failed its own rules.
+
+PHP Laravel checks every item, whatever happened to its list, and reports the errors of items after those of every other field. If your clients rely on that, set the `SERVER_VALIDATE_LISTS_LIKE_PHP_LARAVEL` environment variable to `true`. A list over its limit then runs a query for each of its items, except for values that the list repeats, so keep your request [body limit](middleware.md#body-size) low.
 
 The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL and SQLite compare text exactly. For fields like email addresses, add `#[transform(lowercase)]` to normalize the value before validation and storage, as [Transforming input fields](#transforming-input-fields) describes.
 

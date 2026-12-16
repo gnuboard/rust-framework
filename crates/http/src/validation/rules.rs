@@ -1887,6 +1887,17 @@ impl Rule {
         matches!(self.kind, Kind::Database(_))
     }
 
+    /// What tells a database rule's lookup of the field's value apart from others in the same
+    /// validation, and the rule. The answer is the same for an equal value and rule.
+    pub(super) fn lookup(&self, field: &Field<'_>) -> Option<((usize, String), Arc<dyn DatabaseRule>)> {
+        let Kind::Database(rule) = &self.kind else {
+            return None;
+        };
+        let value = field.value?.to_json()?.to_string();
+
+        Some(((Arc::as_ptr(rule).cast::<()>() as usize, value), Arc::clone(rule)))
+    }
+
     pub(super) const fn item_limit(&self) -> Option<usize> {
         match self.kind {
             Kind::MaxItems(max) => Some(max),
