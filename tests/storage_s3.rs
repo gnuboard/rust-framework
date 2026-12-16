@@ -11,6 +11,7 @@ use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use laravel::config::filesystems::{Filesystems, LaravelCloudDisk, S3Credentials, S3Disk};
 use laravel::storage::StorageManager;
+use laravel::time::ToSpan;
 
 #[tokio::test]
 #[ignore = "requires a disposable S3 server with storage-test / storage-test-secret credentials"]
@@ -343,4 +344,32 @@ async fn backend_errors_name_the_operation_and_the_object() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn requests_to_a_server_that_never_answers_time_out() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut sockets = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            sockets.push(socket);
+        }
+    });
+    let mut config = Filesystems::default();
+    config.add_disk(
+        "silent",
+        S3Disk::new("reports", "us-east-1")
+            .endpoint(endpoint)
+            .path_style()
+            .credentials("storage-test", "storage-test-secret")
+            .timeout(200.milliseconds()),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let disk = StorageManager::new(&config, root.path()).disk("silent").unwrap();
+
+    let written = tokio::time::timeout(Duration::from_secs(10), disk.put("q3/summary.txt", "x")).await;
+
+    assert!(written.expect("the write didn't time out").is_err());
 }

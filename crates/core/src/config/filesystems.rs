@@ -2,6 +2,8 @@
 //! read-through disks.
 
 use super::Env;
+use crate::time::ExactDuration;
+use jiff::ZonedDateTimeArithmetic;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
 
@@ -282,6 +284,13 @@ pub struct S3Disk {
     pub credentials: Option<S3Credentials>,
     /// The base of the disk's public URLs, such as a CDN's URL, read from `AWS_URL`.
     pub public_url: Option<String>,
+    /// How long opening a connection may take, or `None` for the AWS SDK's default of 3.1
+    /// seconds.
+    pub connect_timeout: Option<ExactDuration>,
+    /// How long each attempt at a request may take, or `None` to wait without a limit. The limit
+    /// includes sending a file's contents, but not reading a downloaded file's contents. The AWS
+    /// SDK retries an attempt that times out, as it retries other failed attempts.
+    pub timeout: Option<ExactDuration>,
 }
 
 impl S3Disk {
@@ -322,6 +331,8 @@ impl S3Disk {
             path_style: false,
             credentials: None,
             public_url: None,
+            connect_timeout: None,
+            timeout: None,
         }
     }
 
@@ -358,6 +369,29 @@ impl S3Disk {
     /// Sets the base URL for public file URLs, such as a CDN domain.
     pub fn public_url(mut self, url: impl Into<String>) -> Self {
         self.public_url = Some(url.into());
+        self
+    }
+
+    /// Sets how long opening a connection may take, such as `1.seconds()`. The default is the AWS
+    /// SDK's 3.1 seconds.
+    pub fn connect_timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.connect_timeout = Some(crate::clock::exact_duration(timeout).into());
+        self
+    }
+
+    /// Sets how long each attempt at a request may take, such as `30.seconds()`. By default,
+    /// requests wait without a limit.
+    ///
+    /// ```
+    /// use laravel::config::filesystems::S3Disk;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let documents = S3Disk::new("acme-documents", "eu-west-1")
+    ///     .connect_timeout(1.seconds())
+    ///     .timeout(30.seconds());
+    /// ```
+    pub fn timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.timeout = Some(crate::clock::exact_duration(timeout).into());
         self
     }
 }

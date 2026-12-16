@@ -256,6 +256,10 @@ fn app_with(configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> A
                     })
                     .middleware(LimitUploads::bytes(10_000))
                     .middleware(LimitBody::bytes(100));
+                route
+                    .post("/raw", async |body: String| body.len().to_string())
+                    .middleware(LimitUploads::bytes(10_000))
+                    .middleware(LimitBody::bytes(100));
             });
             routing.api(|route: &mut Router| {
                 route.delete("/posts/1", || async { "deleted" });
@@ -442,6 +446,34 @@ async fn text_fields_are_held_to_the_body_limit_and_files_to_the_upload_limit() 
         .await
         .assert_ok()
         .assert_see("60");
+}
+
+#[tokio::test]
+async fn multipart_bodies_read_whole_are_held_to_the_body_limit() {
+    let app = app();
+    for content_type in ["text/plain", "multipart/form-data; boundary=x"] {
+        app.post("/raw")
+            .header("content-type", content_type)
+            .body("x".repeat(1000))
+            .await
+            .assert_status(413);
+    }
+    app.post("/raw")
+        .header("content-type", "multipart/form-data; boundary=x")
+        .body("x".repeat(100))
+        .await
+        .assert_ok()
+        .assert_see("100");
+}
+
+#[tokio::test]
+async fn axum_multipart_may_exceed_the_upload_limit() {
+    app()
+        .put("/api/stream")
+        .attach("avatar", Attachment::from_data(vec![0; 2_500], "photo.png"))
+        .await
+        .assert_ok()
+        .assert_see("avatar:2500");
 }
 
 #[tokio::test]

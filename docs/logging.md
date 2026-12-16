@@ -351,7 +351,7 @@ Then register Sentry's `tracing` layers and initialize Sentry in a boot hook in 
 ```rust
 // src/app.rs
 use laravel::prelude::*;
-use sentry::integrations::tracing::{ErrorLayer, LogLayer, SpanLayer};
+use sentry::integrations::tracing::{LogLayer, SpanLayer};
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::LevelFilter;
 
@@ -359,8 +359,7 @@ Application::configure()
     .with_logging(|logging, _| {
         logging
             .layer(SpanLayer::new().with_filter(LevelFilter::DEBUG))
-            .layer(LogLayer::new().with_filter(LevelFilter::INFO))
-            .layer(ErrorLayer::new().with_filter(LevelFilter::ERROR));
+            .layer(LogLayer::new().with_filter(LevelFilter::INFO));
     })
     .with_services(|app| {
         app.singleton(|_| async {
@@ -374,7 +373,6 @@ Each layer handles a different signal:
 
 - `SpanLayer` records each request, console command, and queued job as a trace (named by route, like `GET /users/{user}`), with database queries, cache operations, and outgoing HTTP requests as child spans. The `DEBUG` filter includes database, cache, and Redis spans.
 - `LogLayer` forwards log lines at `info` and above to Sentry's logs, linked to the active trace.
-- `ErrorLayer` opens a Sentry issue for each line logged at `error`, capturing both unhandled server failures and errors you log yourself.
 
 A `traces_sample_rate` of `1.0` captures every trace; in production, lower it (for example, `0.1` for 10%) to control volume.
 

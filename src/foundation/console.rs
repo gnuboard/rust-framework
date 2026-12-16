@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use futures_util::{FutureExt, future::FusedFuture};
+use tracing::Instrument;
 
 use super::connections::{self, LimitedListener};
 use super::{Application, LoggingError, shutdown_signal, telemetry};
@@ -113,7 +114,7 @@ impl Application {
         let context = Context::new(Arc::clone(&self.shared), None);
         context
             .clone()
-            .scope(async {
+            .run_work(async {
                 let result = panic::catch(async {
                     self.boot().await?;
                     default_to_serve(&mut arguments);
@@ -129,8 +130,8 @@ impl Application {
                 })
                 .await;
 
-                let span = crate::console::command_span(&context).entered();
-                let code = match result {
+                let span = crate::console::command_span(&context);
+                let code = span.in_scope(|| match result {
                     Ok(code) => {
                         if code != 0 {
                             telemetry::fail(&span, &telemetry::Summary::exit_code(i64::from(code)));
@@ -144,14 +145,19 @@ impl Application {
                         }
                         code
                     }
-                };
-                span.record("process.exit.code", i64::from(code));
-                tracing::debug!(
-                    target: telemetry::COMMAND_TARGET,
-                    exit_code = code,
-                    duration_ms = telemetry::duration_ms(started.elapsed()),
-                    "Command finished",
-                );
+                });
+                if let Some(finish) = context.finish() {
+                    finish.instrument(span.clone()).await;
+                }
+                span.in_scope(|| {
+                    span.record("process.exit.code", i64::from(code));
+                    tracing::debug!(
+                        target: telemetry::COMMAND_TARGET,
+                        exit_code = code,
+                        duration_ms = telemetry::duration_ms(started.elapsed()),
+                        "Command finished",
+                    );
+                });
 
                 code
             })

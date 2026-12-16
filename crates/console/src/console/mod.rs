@@ -43,7 +43,7 @@ pub use output::{Console, ConsoleInternals};
 pub use progress::{Progress, ProgressGroup, ProgressUpdate};
 #[doc(hidden)]
 pub use prompt::{Answer, ChoiceAnswer, ExpectedPrompt};
-pub use prompt::{Choice, ChoicePrompt, MultiselectPrompt, PasswordPrompt, Prompt, PromptError, Suggest};
+pub use prompt::{Choice, ChoicePrompt, MultiselectPrompt, PasswordPrompt, Prompt, PromptError, SearchPrompt, Suggest};
 #[doc(hidden)]
 pub use signals::trap_stop;
 pub use signals::{Shutdown, Signal, Signals, shutdown_signal};

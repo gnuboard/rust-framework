@@ -543,6 +543,12 @@ impl Requalify<'_> {
                 self.expr(left);
                 self.expr(right);
             }
+            ConditionKind::CompareRow(pairs, _) => {
+                for (left, right) in pairs {
+                    self.expr(left);
+                    self.expr(right);
+                }
+            }
             ConditionKind::In(expr, list) => {
                 self.expr(expr);
                 match list {
@@ -1299,6 +1305,7 @@ pub(crate) enum ConditionKind {
     Any(Vec<Condition>),
     Not(Box<Condition>),
     Compare(Expr, Operator, Expr),
+    CompareRow(Vec<(Expr, Expr)>, Operator),
     In(Expr, List),
     Null(Expr),
     Distinct(Expr, Expr),
@@ -1369,6 +1376,9 @@ impl Condition {
             ConditionKind::Compare(left, _, right)
             | ConditionKind::Distinct(left, right)
             | ConditionKind::Like(left, right, ..) => left.has_subquery() || right.has_subquery(),
+            ConditionKind::CompareRow(pairs, _) => pairs
+                .iter()
+                .any(|(left, right)| left.has_subquery() || right.has_subquery()),
             ConditionKind::In(expr, List::Items(items)) => expr.has_subquery() || items.iter().any(Expr::has_subquery),
             ConditionKind::Between(expr, low, high) => expr.has_subquery() || low.has_subquery() || high.has_subquery(),
             ConditionKind::Null(expr)
@@ -1421,6 +1431,11 @@ impl Condition {
     /// A condition that no row meets.
     pub(crate) const fn never() -> Self {
         Self(ConditionKind::Any(Vec::new()))
+    }
+
+    /// Compare two equal-length tuples lexicographically, as in `(a, b) < (?, ?)`.
+    pub(crate) const fn compare_row(pairs: Vec<(Expr, Expr)>, operator: Operator) -> Self {
+        Self(ConditionKind::CompareRow(pairs, operator))
     }
 }
 

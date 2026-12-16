@@ -102,7 +102,7 @@ fn varies_by_encoding(response: &TestResponse) -> bool {
 
 fn gunzip(response: &TestResponse) -> String {
     let mut text = String::new();
-    flate2::read::GzDecoder::new(response.bytes())
+    flate2::read::GzDecoder::new(&response.bytes()[..])
         .read_to_string(&mut text)
         .expect("a gzip body");
     text

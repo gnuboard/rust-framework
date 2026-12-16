@@ -406,6 +406,7 @@ impl Request {
             let content_type = self.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
             let server = &config_of(&self.parts.extensions).server;
             let text_limit = limits::max_in_memory(&self.parts.extensions).unwrap_or(usize::MAX);
+            limits::StreamedForm::mark(&self.parts.extensions);
             let (mut input, files, length) = upload::read(body, &content_type, limit, text_limit, server).await?;
             if let Some(transforms) = Transforms::of(&self.parts.extensions) {
                 transforms.apply_input(&mut input);

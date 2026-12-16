@@ -469,6 +469,21 @@ impl fmt::Debug for Dispatcher {
     }
 }
 
+/// Whether the current application has registered any listeners for `E`.
+///
+/// Queued listeners and listeners that run at dispatch count. Broadcasting and
+/// [faking](fn@fake) an event don't register listeners.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[track_caller]
+pub fn has_listeners<E: Send + Sync + 'static>() -> bool {
+    let context = Context::expect("laravel::event::has_listeners()");
+    let dispatcher = Dispatcher::of(context.services());
+    dispatcher.listeners.contains_key(&TypeId::of::<E>())
+}
+
 /// Dispatch an event and await its listeners in registration order.
 ///
 /// Dispatching runs every listener registered for this exact event type. When the event
@@ -602,19 +617,6 @@ async fn hold(
 #[track_caller]
 pub fn listeners<E: 'static>() -> Vec<&'static str> {
     Dispatcher::of(Context::expect("laravel::event::listeners()").services()).listeners::<E>()
-}
-
-/// Whether the application has listeners for events of type `E`, as PHP Laravel's
-/// `Event::hasListeners(..)` says.
-///
-/// # Panics
-///
-/// Panics outside a request, a command, a job, or an
-/// [`Application::scope`](crate::Application::scope).
-#[must_use]
-#[track_caller]
-pub fn has_listeners<E: 'static>() -> bool {
-    Dispatcher::of(Context::expect("laravel::event::has_listeners()").services()).has_listeners::<E>()
 }
 
 /// Dispatch an event in a background task, without waiting for its listeners.

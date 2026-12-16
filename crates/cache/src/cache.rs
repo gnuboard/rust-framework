@@ -31,7 +31,7 @@ use crate::container::{Container, Inject};
 pub use self::drivers::Factories;
 use self::drivers::Factory;
 pub use self::drivers::{Drivers, DriversInternals, StoreDefinition};
-pub use self::lock::{Block, Lock, LockTimeout, owner_token};
+pub use self::lock::{Block, Lock, LockTimeout, hand_off, owner_token};
 pub use self::memory::MemoryStore;
 pub use self::repository::Repository;
 pub use self::store::{DiscardStore, ErasedStore, LocksUnsupported, Store, add_to_integer};

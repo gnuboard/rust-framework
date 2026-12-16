@@ -59,7 +59,7 @@ pub use messages::{Message, MessageInternals, Placeholders, Wording, builtin_mes
 pub use regex;
 #[doc(hidden)]
 pub use rules::{DatabaseRule, RuleInternals};
-pub use rules::{Rule, RuleValue};
+pub use rules::{IntoRuleChoice, Rule, RuleValue};
 
 mod rule_error;
 pub use rule_error::RuleError;
@@ -764,18 +764,26 @@ impl<'a> Field<'a> {
         self.decoded.is_filled()
     }
 
-    fn other_failed(&self, name: &str) -> bool {
-        let qualified = self.qualify(name);
-        if self.failed_paths.contains_key(&qualified) {
-            return true;
+    fn other_failed(&self, mut name: &str) -> bool {
+        if self.failed_paths.is_empty() {
+            return false;
         }
-        if let Some((submitted_name, _)) = self.rules.resolve_submitted(self.object, name) {
-            let submitted_qualified = self.qualify(&submitted_name);
-            if self.failed_paths.contains_key(&submitted_qualified) {
+
+        // A failed object decodes to placeholders, but only the parent carries the error...
+        loop {
+            if self.failed_paths.contains_key(&self.qualify(name)) {
                 return true;
             }
+            if let Some((submitted, _)) = self.rules.resolve_submitted(self.object, name)
+                && self.failed_paths.contains_key(&self.qualify(&submitted))
+            {
+                return true;
+            }
+            let Some((parent, _)) = name.rsplit_once('.') else {
+                return false;
+            };
+            name = parent;
         }
-        false
     }
 
     pub(super) fn other_decoded(&self, name: &str) -> DecodedRef<'a> {
@@ -803,6 +811,17 @@ impl<'a> Field<'a> {
             return !decoded.is_missing() && !(is_option && decoded.is_null());
         }
         false
+    }
+
+    /// Whether the other field was submitted or decoded to a value, such as an unchecked checkbox's
+    /// `#[serde(default)]` `false`, which a browser leaves out of the form.
+    pub(super) fn other_has_value(&self, name: &str) -> bool {
+        self.other_is_present(name)
+            || (!self.other_failed(name)
+                && self
+                    .decoded_object
+                    .and_then(|decoded_obj| decoded_obj.get_path(name, self.rules))
+                    .is_some_and(|(decoded, _, _)| !decoded.is_missing() && !decoded.is_null()))
     }
 
     pub(super) fn other_is_filled(&self, name: &str) -> bool {
