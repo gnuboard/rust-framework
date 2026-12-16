@@ -330,6 +330,14 @@ A command's description is its doc comment. To show other descriptions, such as 
 
 To run console commands on a recurring schedule, configure them in the [task scheduler](scheduling.md).
 
+To learn which crate defines a command, such as to let a scheduler run only the commands of packages you trust, pass its name to `laravel::console::command_crate`. It returns the name of the crate that the command's function or struct lives in, so a package can't claim another crate's command by choosing its name:
+
+```rust
+use laravel::console;
+
+assert_eq!(console::command_crate("posts:publish"), Some("app"));
+```
+
 <a name="calling-commands"></a>
 ### Calling commands from your code
 

@@ -252,6 +252,44 @@ pub fn commands() -> clap::Command {
     definition
 }
 
+/// The name of the crate that defines the current application's command `name`, or `None` when no
+/// command has that name or alias.
+///
+/// The crate is the one whose source has the command's function or struct, whichever way the
+/// application registered it. When a later command replaced an earlier one with the same name, it's
+/// the later command's. So code that trusts only some crates' commands, such as a scheduler that
+/// runs the commands of installed packages, can tell whose a command is without trusting its name.
+/// As in [`Commands::discover`], a package's `-` is `_` in its crate's name.
+///
+/// ```
+/// # let app = laravel::Application::configure().replace_env(laravel::config::Env::default()).create();
+/// # laravel::testing::__run(app.scope(async || {
+/// assert_eq!(laravel::console::command_crate("route:list"), Some("laravel"));
+/// assert_eq!(laravel::console::command_crate("missing"), None);
+/// # }));
+/// ```
+///
+/// # Panics
+///
+/// Panics outside a request, a command, or [`Application::scope`].
+#[track_caller]
+#[must_use]
+pub fn command_crate(name: &str) -> Option<&'static str> {
+    let context = Context::expect("laravel::console::command_crate()");
+    let commands = context.part::<Commands>();
+
+    commands
+        .registered
+        .get(name)
+        .or_else(|| {
+            commands
+                .registered
+                .values()
+                .find(|command| command.definition.get_all_aliases().any(|alias| alias == name))
+        })
+        .map(|command| command.crate_name)
+}
+
 /// The command a context runs: its console definition, with the binary name it was run with, and
 /// its span.
 #[derive(Default)]
@@ -366,6 +404,8 @@ async fn handle<C: Command>(name: &str, command: C, console: &mut Console) -> Re
 
 struct Registered {
     definition: clap::Command,
+    /// The crate that defines the command's type.
+    crate_name: &'static str,
     long_running: bool,
     run: Run,
 }
@@ -427,6 +467,7 @@ impl Commands {
             definition.get_name().to_owned(),
             Registered {
                 definition,
+                crate_name: defining_crate::<C>(),
                 long_running: C::LONG_RUNNING,
                 run: |name, matches, console| Box::pin(run_command::<C>(name, matches, console)),
             },
@@ -595,6 +636,13 @@ impl Commands {
 
         listing.into()
     }
+}
+
+/// The crate that defines a command's type, which a type's name starts with.
+fn defining_crate<C>() -> &'static str {
+    let name = std::any::type_name::<C>();
+
+    name.split_once("::").map_or(name, |(crate_name, _)| crate_name)
 }
 
 /// The arguments after the command's name in `input`, which starts with the program.

@@ -67,7 +67,7 @@ pub(crate) use laravel_console::console::*;
 pub use laravel_console::console::{
     CalledCommand, Choice, ChoicePrompt, Command, CommandResult, Commands, Console, Isolation, MultiselectPrompt,
     PasswordPrompt, Progress, ProgressGroup, ProgressUpdate, Prompt, PromptError, Shutdown, Signal, Signals, Suggest,
-    Verbosity, call, clap, command, commands, escape_markup, events,
+    Verbosity, call, clap, command, command_crate, commands, escape_markup, events,
 };
 #[cfg(test)]
 mod tests {
@@ -126,6 +126,43 @@ mod tests {
             .await
             .assert_successful()
             .assert_output_contains("application");
+    }
+
+    /// A command struct whose `Command` is written by hand, without `#[command]`.
+    #[derive(clap::Parser)]
+    #[command(name = "owned:by-hand", alias = "owned:alias")]
+    struct ByHand;
+
+    impl Command for ByHand {
+        async fn handle(self, _: &mut Console) -> Result<u8> {
+            Ok(0)
+        }
+    }
+
+    #[tokio::test]
+    async fn commands_tell_which_crate_defines_them() {
+        let this = env!("CARGO_CRATE_NAME");
+        let app = crate::Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_commands(|commands, _| {
+                commands.add::<Replacement>().add::<ByHand>();
+            })
+            .create();
+
+        app.scope(async || {
+            // A struct command, one written by hand, its alias, and commands of the framework's crates...
+            for name in [
+                "discovered:probe",
+                "owned:by-hand",
+                "owned:alias",
+                "route:list",
+                "queue:work",
+            ] {
+                assert_eq!(command_crate(name), Some(this), "{name}");
+            }
+            assert_eq!(command_crate("owned:missing"), None);
+        })
+        .await;
     }
 
     inventory::submit! {
