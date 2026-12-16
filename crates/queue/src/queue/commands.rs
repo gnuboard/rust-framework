@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
 
-use self::control::{Next, Signals};
+use self::control::{ApplicationPause, Next, Signals};
 use super::QueueManager;
 use super::driver::stopped;
 use super::events::JobOutcome;
@@ -87,9 +87,8 @@ struct Work {
     /// Accepted for Laravel's `queue:work`; the worker doesn't measure its memory.
     #[arg(long, value_name = "MEGABYTES", hide = true)]
     memory: Option<u64>,
-    /// Accepted for Laravel's `queue:work`, whose workers skip jobs in maintenance mode unless
-    /// forced; the worker runs jobs either way.
-    #[arg(long, hide = true)]
+    /// Take jobs even while the application pauses its workers, such as in maintenance mode.
+    #[arg(long)]
     force: bool,
     /// Accepted for Laravel's `queue:work`, which names its worker.
     #[arg(long, value_name = "NAME", hide = true)]
@@ -124,7 +123,7 @@ impl Work {
 impl Work {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<()> {
         // Laravel's options that don't change how this worker runs...
-        let _ = (self.memory, self.force, &self.name);
+        let _ = (self.memory, &self.name);
         let mut stop = trap_stop(console)?;
         let (connection, queue) = manager.route(self.connection.as_deref(), None)?;
         let worker = Arc::new(
@@ -154,18 +153,35 @@ impl Work {
         let mut busy_at = Instant::now();
         let mut error_wait = None;
         let mut signals = Signals::new(&connection, &queues).instrument(untraced()).await;
+        let mut pause = ApplicationPause::default();
         let mut lost = None;
+        let is_done = |taken: u64| {
+            max_jobs.is_some_and(|max| taken >= max) || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        };
         let looping = super::events::WorkerLooping {
             connection: connection.clone(),
             queues: queues.clone(),
         };
         loop {
-            crate::event::emit(looping.clone()).await;
-            if *stop.borrow()
-                || lost.is_some()
-                || max_jobs.is_some_and(|max| taken >= max)
-                || deadline.is_some_and(|deadline| Instant::now() >= deadline)
-            {
+            // Ask only before looking for a job. As in Laravel, a paused worker doesn't loop...
+            let looks_for_job =
+                !*stop.borrow() && lost.is_none() && !is_done(taken) && running.len() < usize::from(self.concurrency);
+            let paused = if self.force || !looks_for_job {
+                false
+            } else {
+                match pause.check(&manager, &mut stop, console).instrument(untraced()).await {
+                    Ok(paused) => paused,
+                    // Laravel's worker ends here too: it can't tell whether it may take a job...
+                    Err(error) => {
+                        drain(&mut running, console).await;
+                        return Err(error);
+                    }
+                }
+            };
+            if !paused {
+                crate::event::emit(looping.clone()).await;
+            }
+            if *stop.borrow() || lost.is_some() || is_done(taken) {
                 break;
             }
             if running.len() >= usize::from(self.concurrency) {
@@ -187,6 +203,30 @@ impl Work {
                 }
                 Next::Reserve(unpaused) => unpaused,
             };
+            if paused {
+                // Laravel's worker waits before it stops for an empty queue here, and at least a second
+                // unless it runs once, so a supervisor that starts it again doesn't spin...
+                let wait = if self.once {
+                    sleep
+                } else {
+                    sleep.max(Duration::from_secs(1))
+                };
+                tokio::select! {
+                    biased;
+                    () = stopped(&mut stop) => {}
+                    Some(finished) = running.next(), if !running.is_empty() => {
+                        busy_at = Instant::now();
+                        lost = lost.or(write(finished, console));
+                    }
+                    () = tokio::time::sleep(wait) => {
+                        let is_quiet = stop_when_empty_for.is_some_and(|quiet| busy_at.elapsed() >= quiet);
+                        if running.is_empty() && (stop_when_empty || is_quiet) {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
             let reserved = if unpaused.is_empty() {
                 Ok(None)
             } else {

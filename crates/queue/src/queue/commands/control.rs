@@ -7,6 +7,7 @@ use crate::cache::Repository;
 use crate::config::cache::StoreConfig;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
+use crate::queue::driver::stopped;
 use crate::queue::{QueueManager, QueueManagerInternals as _};
 use crate::{Error, Result};
 
@@ -216,6 +217,46 @@ impl Signals {
                 .map(|(queue, _)| queue.clone())
                 .collect(),
         )
+    }
+}
+
+/// Whether the application pauses its workers, as it answers
+/// [`QueueManager::pause_workers_asking`].
+#[derive(Default)]
+pub(super) struct ApplicationPause {
+    paused: bool,
+}
+
+impl ApplicationPause {
+    /// Ask the application, if it answers at all. A signal to stop ends the wait for an answer.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the application can't answer.
+    pub(super) async fn check(
+        &mut self,
+        manager: &QueueManager,
+        stop: &mut tokio::sync::watch::Receiver<bool>,
+        console: &mut Console,
+    ) -> Result<bool> {
+        let Some(ask) = manager.asked_pause() else {
+            return Ok(false);
+        };
+        let paused = tokio::select! {
+            biased;
+            () = stopped(stop) => return Ok(self.paused),
+            answer = ask() => answer?,
+        };
+        if paused != self.paused {
+            console.info(if paused {
+                "The application paused the worker."
+            } else {
+                "The application resumed the worker."
+            });
+            self.paused = paused;
+        }
+
+        Ok(paused)
     }
 }
 

@@ -1291,8 +1291,9 @@ laravel queue:work --queue=high,default
 | `--timeout=60` | Seconds a job without its own `timeout` may run | The job's default |
 | `--backoff=10,60` | Seconds to wait before each retry of a job without its own `backoff` | No delay |
 | `--rest=1` | Seconds to rest after taking each job | `0` |
+| `--force` | Take jobs even while your application [pauses its workers](#pausing-workers-from-your-application) | Off |
 
-The worker also accepts Laravel's `--memory`, `--force`, and `--name` options, so a supervisor configuration written for Laravel works unchanged. They don't change how it runs: it doesn't measure its memory, and it runs jobs during maintenance. It accepts Laravel's deprecated `--delay` too, as a single `--backoff`: the longer of the two applies.
+The worker also accepts Laravel's `--memory` and `--name` options, so a supervisor configuration written for Laravel works unchanged. They don't change how it runs, and it doesn't measure its memory. It accepts Laravel's deprecated `--delay` too, as a single `--backoff`: the longer of the two applies.
 
 Before exiting, the worker finishes any jobs currently in flight.
 
@@ -1370,6 +1371,29 @@ laravel queue:continue database:emails
 ```
 
 Pass `--all` to `queue:pause` or `queue:continue` to pause or resume every queue across all connections. Like `queue:restart`, pause state is shared through your default cache store.
+
+<a name="pausing-workers-from-your-application"></a>
+#### Pausing workers from your application
+
+PHP Laravel's workers take no jobs while the application is in maintenance mode. To pause your workers on a condition of your own in the same way, give the queue manager a function that answers whether they're paused. Register it when your application boots, in `src/app.rs`:
+
+```rust
+use std::path::Path;
+
+use laravel::queue::QueueManager;
+
+.booted(|app| async move {
+    app.resolve::<QueueManager>()
+        .await?
+        .pause_workers_asking(|| async { Ok(Path::new("storage/framework/down").exists()) });
+
+    Ok(())
+})
+```
+
+A worker asks before it looks for each job. While the answer is `true`, it takes none, and asks again after its `--sleep` (after one second if that's `0`). The jobs it already took run to their end, and `queue:restart`, `--max-time`, and Ctrl+C still stop it. A worker started with `--stop-when-empty` or `--once` waits once and then stops, leaving the jobs on the queue. To run jobs anyway, start the worker with `--force`.
+
+Because a busy worker asks before every job, keep the function quick. If it returns an error, the worker can't tell whether it may take a job, so it finishes the jobs it already took and exits with status `1`. Your process manager then starts it again.
 
 <a name="counting-jobs"></a>
 ### Counting jobs

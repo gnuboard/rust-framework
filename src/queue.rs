@@ -85,7 +85,8 @@
 //!
 //! `queue:pause --all` is separate from pauses of single queues. `queue:continue --all` doesn't
 //! resume a queue that was paused by name, and `queue:continue emails` doesn't resume `emails`
-//! while every queue is paused. A worker started with `--stop-when-empty` stops when all of its
+//! while every queue is paused. An application may also pause its workers itself, with
+//! [`QueueManager::pause_workers_asking`]. A worker started with `--stop-when-empty` stops when all of its
 //! queues are paused.
 
 pub(crate) use laravel_queue::queue::*;

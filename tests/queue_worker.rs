@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
@@ -1539,6 +1541,209 @@ mod sqlite {
 
         work(&app, "").await.assert_successful();
         assert_eq!(records(&app).await, ["after the restart"]);
+    }
+
+    /// What the application answers its workers, and how often they asked.
+    #[derive(Clone, Default)]
+    struct Maintenance {
+        is_down: Arc<AtomicBool>,
+        asked: Arc<AtomicUsize>,
+    }
+
+    impl Maintenance {
+        async fn of(app: &Application) -> Self {
+            let maintenance = Self::default();
+            let answers = maintenance.clone();
+            app.scope(async || {
+                laravel::queue::manager().pause_workers_asking(move || {
+                    answers.asked.fetch_add(1, Ordering::Relaxed);
+                    let is_down = answers.is_down.load(Ordering::Relaxed);
+                    async move { Ok(is_down) }
+                });
+            })
+            .await;
+            maintenance
+        }
+
+        fn down(&self, is_down: bool) {
+            self.is_down.store(is_down, Ordering::Relaxed);
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::Relaxed)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_application_pauses_its_workers_until_it_answers_otherwise() {
+        let (_directory, url) = sqlite("queue-application-pause");
+        let app = application(url).await;
+        let maintenance = Maintenance::of(&app).await;
+        maintenance.down(true);
+        dispatch(&app, Note("while down".into())).await;
+
+        let worker = serve(&app, "--sleep=1 --max-jobs=1");
+        let comes_up = async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert!(
+                records(&app).await.is_empty(),
+                "the worker took a job while it was paused"
+            );
+            assert_eq!(rows(&app).await, [row("default", 0, 0)]);
+            let lifecycle = app.resolve::<Lifecycle>().await.0.all();
+            assert!(lifecycle.is_empty(), "a paused worker doesn't loop: {lifecycle:?}");
+            assert!(
+                (2..=4).contains(&maintenance.asked()),
+                "asked {} times",
+                maintenance.asked()
+            );
+            maintenance.down(false);
+        };
+
+        let (worker, ()) = tokio::join!(worker, comes_up);
+        worker
+            .assert_successful()
+            .assert_error_output_contains("The application paused the worker.")
+            .assert_error_output_contains("The application resumed the worker.");
+        assert_eq!(records(&app).await, ["while down"]);
+    }
+
+    #[tokio::test]
+    async fn a_forced_worker_takes_jobs_without_asking_the_application() {
+        let (_directory, url) = sqlite("queue-application-pause-forced");
+        let app = application(url).await;
+        let maintenance = Maintenance::of(&app).await;
+        maintenance.down(true);
+        dispatch(&app, Note("forced".into())).await;
+
+        work(&app, "--force").await.assert_successful();
+
+        assert_eq!(records(&app).await, ["forced"]);
+        assert_eq!(maintenance.asked(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_paused_worker_finishes_the_jobs_it_took() {
+        let (_directory, url) = sqlite("queue-application-pause-running");
+        let app = application(url).await;
+        let maintenance = Maintenance::of(&app).await;
+        dispatch(&app, Hold).await;
+
+        let worker = serve(&app, "--sleep=1 --concurrency=2 --stop-when-empty");
+        let goes_down = async {
+            wait_for_reservation(&app, |_| true).await;
+            maintenance.down(true);
+            dispatch(&app, Note("after it went down".into())).await;
+            app.resolve::<Gate>().await.0.send_replace(true);
+        };
+
+        let (worker, ()) = tokio::join!(worker, goes_down);
+        worker.assert_successful().assert_error_output_contains("Hold  ");
+        // The worker may have looked for a second job before the application went down, but not after...
+        assert!(records(&app).await.is_empty());
+        assert_eq!(rows(&app).await, [row("default", 0, 0)]);
+    }
+
+    #[rstest::rstest]
+    #[case::when_empty("--stop-when-empty --sleep=0", 1000)]
+    #[case::when_empty_for_a_while("--stop-when-empty-for=1 --sleep=1", 1000)]
+    #[case::after_one_look("--once --sleep=0", 0)]
+    #[case::after_one_look_and_its_sleep("--once --sleep=1", 1000)]
+    #[case::after_its_time("--max-time=1 --sleep=1", 1000)]
+    #[tokio::test]
+    async fn a_paused_worker_still_stops(#[case] options: &str, #[case] at_least: u64) {
+        let (_directory, url) = sqlite("queue-application-pause-stops");
+        let app = application(url).await;
+        Maintenance::of(&app).await.down(true);
+        dispatch(&app, Note("never".into())).await;
+
+        let started = std::time::Instant::now();
+        serve(&app, options).await.assert_successful();
+
+        assert!(
+            started.elapsed() >= Duration::from_millis(at_least),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(records(&app).await.is_empty());
+        assert_eq!(rows(&app).await, [row("default", 0, 0)]);
+    }
+
+    #[tokio::test]
+    async fn a_paused_worker_notices_restarts_and_signals() {
+        let (_directory, url) = sqlite("queue-application-pause-signals");
+        let app = application(url).await;
+        Maintenance::of(&app).await.down(true);
+
+        let restart = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            app.command("queue:restart").await.assert_successful();
+        };
+        let (worker, ()) = tokio::join!(serve(&app, "--sleep=1"), restart);
+        worker
+            .assert_successful()
+            .assert_error_output_contains("Restart signal received.");
+
+        // A signal ends the wait, however long it is...
+        let stopped = app
+            .command("queue:work --sleep=3600")
+            .sends_signal(laravel::console::Signal::Interrupt);
+        tokio::time::timeout(Duration::from_secs(10), stopped)
+            .await
+            .expect("the signal should stop the worker")
+            .assert_successful();
+    }
+
+    #[tokio::test]
+    async fn an_application_pauses_its_workers_from_the_time_it_boots() {
+        let (_directory, url) = sqlite("queue-application-pause-booted");
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_config(move |config, _| {
+                config.queue.default = "database".into();
+                config.database.default = "primary".into();
+                let connections = &mut config.database.connections;
+                connections.insert("primary".into(), ConnectionConfig::new(url));
+            })
+            .booted(|app| async move {
+                app.resolve::<laravel::queue::QueueManager>()
+                    .await?
+                    .pause_workers_asking(|| async { Ok(true) });
+                Ok(())
+            })
+            .create();
+
+        serve(&app, "--once --sleep=0")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("The application paused the worker.");
+    }
+
+    #[rstest::rstest]
+    #[case::a_worker_that_keeps_running("")]
+    #[case::a_worker_that_looks_once("--once")]
+    #[tokio::test]
+    async fn a_worker_takes_no_job_and_fails_when_the_application_cant_answer(#[case] options: &str) {
+        let (_directory, url) = sqlite("queue-application-pause-fails");
+        let app = application(url).await;
+        app.scope(async || {
+            laravel::queue::manager()
+                .pause_workers_asking(|| async { Err(std::io::Error::other("the cache is down").into()) });
+        })
+        .await;
+        dispatch(&app, Note("unanswered".into())).await;
+
+        serve(&app, options)
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("the cache is down");
+        assert!(records(&app).await.is_empty());
+        assert_eq!(rows(&app).await, [row("default", 0, 0)]);
+
+        // Without the question, the job is still there to run...
+        work(&app, "--force").await.assert_successful();
+        assert_eq!(records(&app).await, ["unanswered"]);
     }
 
     #[tokio::test]

@@ -44,6 +44,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `Console::notify_ready` lets [a long-running command of your own](docs/deployment.md#restarting-without-dropping-connections) tell its process manager that it's ready. `console::shutdown_signal` waits for Ctrl+C or `SIGTERM` in code without a `Console`.
 * `SERVER_IGNORE_INVALID_JSON` treats [a malformed JSON body](docs/requests.md#the-raw-body-and-json) as no input, as PHP Laravel does, instead of responding with `400`.
 * [Parameter constraints](docs/routing.md#restricting-parameter-values), such as `where_number("id")` and `where_matches("name", "[a-z]+")`, leave a request whose value doesn't fit to the next route that matches.
+* `queue::manager().pause_workers_asking(..)` lets your application [pause its workers](docs/queues.md#pausing-workers-from-your-application), such as during maintenance. `queue:work --force` takes jobs anyway.
 
 ### Changed
 

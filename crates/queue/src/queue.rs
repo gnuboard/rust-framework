@@ -313,6 +313,9 @@ pub use laravel_rust_queue_macros::queue_callback as callback;
 /// A connection whose driver its factory creates on first use.
 type LazyConnection = LazyDriver<ConnectionDefinition, Arc<dyn ErasedDriver>>;
 
+/// Answers whether workers pause, from [`QueueManager::pause_workers_asking`].
+type AskPaused = Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, Result<bool>> + Send + Sync>;
+
 /// The application's queue connections, by name.
 ///
 /// Resolve the manager with [`manager`] or inject it with `Inject<QueueManager>`. The manager
@@ -328,6 +331,8 @@ pub struct QueueManager {
     fakes: Arc<fake::Fakes>,
     drivers: Factories,
     created: Mutex<HashMap<String, Arc<LazyConnection>>>,
+    /// Whether workers pause, which [`pause_workers_asking`](Self::pause_workers_asking) asks.
+    asked_pause: std::sync::RwLock<Option<AskPaused>>,
     services: Container,
     /// Whether the application runs in the `testing` environment, where every job goes to the
     /// default connection.
@@ -373,6 +378,7 @@ impl QueueManagerInternals for QueueManager {
             fakes: Arc::default(),
             drivers,
             created: Mutex::default(),
+            asked_pause: std::sync::RwLock::default(),
             services,
         }
     }
@@ -430,6 +436,49 @@ impl QueueManager {
         name.clone_into(&mut self.default.write().unwrap_or_else(std::sync::PoisonError::into_inner));
 
         Ok(())
+    }
+
+    /// Pause the application's workers while `paused` answers `true`, such as in maintenance mode,
+    /// as PHP Laravel's workers pause while the application is down. Without this call, only
+    /// `queue:pause` pauses them.
+    ///
+    /// `queue:work` asks each time it's about to look for a job. While the answer is `true`, the
+    /// worker takes no job and asks again after its `--sleep`, and the jobs it already took run to
+    /// their end. A worker started with `--force` never asks. If `paused` fails, the worker takes no
+    /// more jobs and exits with the error, as PHP Laravel's does, and its supervisor starts it again.
+    ///
+    /// A busy worker asks before every job, so keep the answer cheap, such as whether a file exists
+    /// or a single read of the cache. Call this while the application boots, such as in
+    /// [`ApplicationBuilder::booted`](crate::foundation::ApplicationBuilder::booted), before workers
+    /// start. A later call replaces an earlier one, and running workers follow it.
+    ///
+    /// ```
+    /// use std::path::Path;
+    ///
+    /// use laravel::Application;
+    /// use laravel::queue::QueueManager;
+    ///
+    /// Application::configure()
+    ///     .booted(|app| async move {
+    ///         app.resolve::<QueueManager>()
+    ///             .await?
+    ///             .pause_workers_asking(|| async { Ok(Path::new("storage/framework/down").exists()) });
+    ///         Ok(())
+    ///     })
+    ///     # ;
+    /// ```
+    pub fn pause_workers_asking<F, Fut>(&self, paused: F)
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<bool>> + Send + 'static,
+    {
+        let asked: AskPaused = Arc::new(move || Box::pin(paused()));
+        *self.asked_pause.write().unwrap_or_else(PoisonError::into_inner) = Some(asked);
+    }
+
+    /// The function that answers whether workers pause, when the application has one.
+    pub(crate) fn asked_pause(&self) -> Option<AskPaused> {
+        self.asked_pause.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Whether the `sync` connection dispatches the worker's events, as the configuration's
