@@ -39,6 +39,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `#[derive(laravel::Enum)]` exposes `VARIANTS` in declaration order. [#439](https://github.com/laravel/rust-framework/pull/439)
 * Packages can [register additional service providers](docs/packages.md#registering-additional-providers) without asking applications to register each one. [#976](https://github.com/laravel/rust-framework/pull/976)
 * A process manager can [restart the server without dropping connections](docs/deployment.md#restarting-without-dropping-connections). `serve` and `reverb:start` accept connections on a socket passed with `LISTEN_FDS`, the long-running commands report readiness to `NOTIFY_SOCKET`, and `LARAVEL_STOP_ON_STDIN_CLOSE=1` stops them gracefully once standard input closes, which also works on Windows.
+* [`Schema::tables`](docs/schema.md#inspecting-the-schema) returns each table's `size` in bytes on MySQL and MariaDB.
 
 ### Changed
 

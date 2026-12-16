@@ -29,6 +29,9 @@ pub struct Table {
     pub collation: Option<String>,
     /// Whether the table is partitioned, on PostgreSQL, MySQL, and MariaDB.
     pub partitioned: bool,
+    /// The bytes that the table's rows and indexes take, on MySQL and MariaDB. The database keeps
+    /// an estimate for an InnoDB table, and MySQL may take a day to refresh it.
+    pub size: Option<u64>,
 }
 
 /// A column that [`Schema::columns`] returns.
@@ -585,7 +588,8 @@ impl<'a> Schema<'a> {
             let sql = match on.driver() {
                 Driver::Postgres => {
                     "select c.relname as name, n.nspname as schema, obj_description(c.oid, 'pg_class') as comment, \
-                     null as engine, null as collation, (c.relkind = 'p')::int as partitioned from pg_class c \
+                     null as engine, null as collation, (c.relkind = 'p')::int as partitioned, null::bigint as size \
+                     from pg_class c \
                      join pg_namespace n on n.oid = c.relnamespace \
                      where c.relkind in ('r', 'p') and n.nspname = any(current_schemas(false)) \
                      order by n.nspname, c.relname"
@@ -593,12 +597,13 @@ impl<'a> Schema<'a> {
                 Driver::MySql | Driver::MariaDb => {
                     "select table_name as `name`, table_schema as `schema`, nullif(table_comment, '') as `comment`, \
                      `engine` as `engine`, table_collation as `collation`, \
-                     (coalesce(create_options, '') like '%partitioned%') as `partitioned` from information_schema.tables \
+                     (coalesce(create_options, '') like '%partitioned%') as `partitioned`, \
+                     cast(data_length + index_length as signed) as `size` from information_schema.tables \
                      where table_schema = database() and table_type in ('BASE TABLE', 'SYSTEM VERSIONED') \
                      order by table_name"
                 }
                 Driver::Sqlite => {
-                    "select name, schema, null as comment, null as engine, null as collation, 0 as partitioned \
+                    "select name, schema, null as comment, null as engine, null as collation, 0 as partitioned, null as size \
                      from pragma_table_list where schema = 'main' and type in ('table', 'virtual') \
                      and name not like 'sqlite\\_%' escape '\\' order by name"
                 }
@@ -613,6 +618,9 @@ impl<'a> Schema<'a> {
                         engine: row.try_get("engine")?,
                         collation: row.try_get("collation")?,
                         partitioned: row.try_get::<Option<i64>>("partitioned")?.unwrap_or(0) != 0,
+                        size: row
+                            .try_get::<Option<i64>>("size")?
+                            .and_then(|size| u64::try_from(size).ok()),
                     })
                 })
                 .collect::<Result<_>>()

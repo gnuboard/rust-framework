@@ -2337,8 +2337,11 @@ async fn inspection_details_contract(db: &Connection) -> laravel::Result<()> {
         assert_eq!(table.comment.as_deref(), Some("Price list"));
         assert_eq!(table.engine.as_deref(), Some("InnoDB"));
         assert!(table.collation.is_some());
+        // InnoDB allots pages of 16 KB, and each index of an empty table takes one...
+        assert!(table.size.is_some_and(|size| size >= 3 * 16 * 1024), "{table:?}");
     } else {
         assert_eq!((table.comment.as_deref(), table.engine.as_deref()), (None, None));
+        assert_eq!(table.size, None);
     }
 
     let columns = db.schema().columns("sb_details").await?;
