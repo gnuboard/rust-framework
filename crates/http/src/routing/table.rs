@@ -19,7 +19,8 @@ use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
 use super::assets::{Assets, ServeAssets};
-use super::dispatch::DomainParams;
+use super::constraint::Accepted;
+use super::dispatch::{DomainParams, MethodRoutes, RouteMatch, Shape};
 use super::domain::Domain;
 use super::handler::{HandlerId, RouteHandler};
 use super::model::__Parameter;
@@ -748,6 +749,14 @@ fn partition(files: RouteFiles, middleware: &MiddlewareConfig) -> (RouteTable, I
     (table, domains)
 }
 
+/// One of the paths a route matches, while the routes of a host are compiled.
+struct PathOfRoute {
+    path: String,
+    /// The route's index in its host's routes.
+    route: usize,
+    accepted: Accepted,
+}
+
 fn compile_host<B: BoundaryLayer>(
     pattern: Option<&str>,
     routes: &DomainRoutes,
@@ -762,42 +771,70 @@ fn compile_host<B: BoundaryLayer>(
         .map_err(|error| vec![format!("domain `{}`: {error}", pattern.unwrap_or_default())])?;
 
     let mut problems = Vec::new();
-    let mut by_method: IndexMap<&Method, IndexMap<String, usize>> = IndexMap::new();
+    let mut by_method: IndexMap<&Method, IndexMap<String, Vec<PathOfRoute>>> = IndexMap::new();
     for (index, (_, route)) in routes.routes.iter().enumerate() {
         let Some(paths) = check(route, domain.as_ref(), &mut problems) else {
             continue;
         };
         for path in paths {
             for method in &route.methods {
-                if let Some(other) = by_method.entry(method).or_default().insert(path.clone(), index) {
+                let accepted = Accepted::new(&path, domain.as_ref(), &route.constraints);
+                let same_shape = by_method
+                    .entry(method)
+                    .or_default()
+                    .entry(super::pattern::shape(&path))
+                    .or_default();
+                // The earlier route answers every request that this one would...
+                let other = same_shape.iter().find(|other| {
+                    other.path == path && (!other.accepted.is_constrained() || other.accepted.is_same(&accepted))
+                });
+                if let Some(other) = other {
                     problems.push(format!(
                         "`{method} {}` is registered twice: by {} and by {}",
-                        route.uri, routes.routes[other].1.target, route.target
+                        route.uri, routes.routes[other.route].1.target, route.target
                     ));
+                    continue;
                 }
+                same_shape.push(PathOfRoute {
+                    path: path.clone(),
+                    route: index,
+                    accepted,
+                });
             }
         }
     }
 
     let mut trees = Vec::new();
-    for by_path in by_method.values() {
+    for by_shape in by_method.values() {
         let mut tree = matchit::Router::new();
-        for (path, &index) in by_path {
-            let (order, route) = &routes.routes[index];
-            let api = (route.group == Some(Group::Api)).then(|| identity(route, route_middleware(route, middleware)));
-            let matched = super::dispatch::RouteMatch {
-                order: *order,
-                pattern: path.as_str().into(),
-                api,
-            };
-            if let Err(error) = tree.insert(path, matched) {
-                let problem = format!("`{}` ({}) can't be registered: {error}", route.uri, route.target);
-                if !problems.contains(&problem) {
-                    problems.push(problem);
+        let mut overlapping = Vec::new();
+        let is_constrained = |paths: &[PathOfRoute]| paths.iter().any(|path| path.accepted.is_constrained());
+        for (shape, paths) in by_shape.values().enumerate() {
+            // A route after one that accepts every value conflicts with it, and the tree says how...
+            let reachable = paths
+                .iter()
+                .position(|path| !path.accepted.is_constrained())
+                .map_or(paths.len(), |last| last + 1);
+            for path in paths[..1].iter().chain(&paths[reachable..]) {
+                if let Err(error) = tree.insert(path.path.as_str(), shape) {
+                    // A constraint decides between two paths that the tree can't tell apart...
+                    if let matchit::InsertError::Conflict { with } = &error
+                        && let Some((other, _, other_paths)) = by_shape.get_full(&super::pattern::shape(with))
+                        && other != shape
+                        && (is_constrained(paths) || is_constrained(other_paths))
+                    {
+                        overlapping.push(shape);
+                        continue;
+                    }
+                    let route = &routes.routes[path.route].1;
+                    let problem = format!("`{}` ({}) can't be registered: {error}", route.uri, route.target);
+                    if !problems.contains(&problem) {
+                        problems.push(problem);
+                    }
                 }
             }
         }
-        trees.push(tree);
+        trees.push((tree, overlapping));
     }
 
     let mut fallbacks = matchit::Router::new();
@@ -831,12 +868,33 @@ fn compile_host<B: BoundaryLayer>(
     let methods = by_method
         .into_iter()
         .zip(trees)
-        .map(|((method, by_path), paths)| super::dispatch::MethodRoutes {
+        .map(|((method, by_shape), (paths, overlapping))| MethodRoutes {
             method: method.clone(),
             paths,
-            router: by_path.into_iter().fold(axum::Router::new(), |router, (path, index)| {
-                router.route(&path, compiled[index].clone())
-            }),
+            overlapping,
+            shapes: by_shape
+                .into_values()
+                .map(|paths| {
+                    let mut path = matchit::Router::new();
+                    path.insert(paths[0].path.as_str(), ())
+                        .expect("the tree of every path accepted it");
+                    let routes = paths.into_iter().map(|path| {
+                        let (order, route) = &routes.routes[path.route];
+                        RouteMatch {
+                            order: *order,
+                            pattern: path.path.as_str().into(),
+                            accepted: path.accepted,
+                            api: (route.group == Some(Group::Api))
+                                .then(|| identity(route, route_middleware(route, middleware))),
+                            router: axum::Router::new().route(&path.path, compiled[path.route].clone()),
+                        }
+                    });
+                    Shape {
+                        path,
+                        routes: routes.collect(),
+                    }
+                })
+                .collect(),
         })
         .collect();
 
@@ -1194,6 +1252,20 @@ fn check(route: &Route, domain: Option<&Domain>, problems: &mut Vec<String>) -> 
             Some((placeholder.name, placeholder.optional))
         })
         .collect();
+    let parameters: Vec<_> = path_parameters
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(domain.into_iter().flat_map(Domain::parameters))
+        .collect();
+    let constraint_problems = route.constraints.problems(&parameters);
+    if !constraint_problems.is_empty() {
+        problems.extend(
+            constraint_problems
+                .into_iter()
+                .map(|problem| format!("`{}` ({}): {problem}", route.uri, route.target)),
+        );
+        return None;
+    }
     if let Some(domain) = domain {
         for name in domain
             .parameters()

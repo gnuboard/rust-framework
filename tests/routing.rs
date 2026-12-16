@@ -1580,3 +1580,219 @@ async fn each_method_matches_its_own_paths_across_domains_and_api_routes() {
         .assert_status(405)
         .assert_header("allow", "GET, HEAD, POST");
 }
+
+/// Answers with the names and values of the route's parameters.
+async fn given(request: Request) -> String {
+    let route = request.current_route().expect("a route matched");
+    let values = route.params().iter().map(|(name, value)| format!("{name}={value}"));
+
+    values.collect::<Vec<_>>().join(" ")
+}
+
+#[tokio::test]
+async fn a_value_that_doesnt_fit_its_constraint_is_left_to_the_next_route() {
+    let app = configure(|route| {
+        route.get("/users/{id}", given).where_number("id");
+        route.get("/users/{name}", given).where_matches("name", "[a-z-]+");
+        route.get("/users/{*rest}", given);
+        route.get("/memos/{id}", given).where_number("id");
+    })
+    .create();
+
+    app.get("/users/42").await.assert_see("id=42");
+    app.get("/users/taylor-o").await.assert_see("name=taylor-o");
+    app.get("/users/Taylor").await.assert_see("rest=Taylor");
+    app.get("/users/42a").await.assert_see("rest=42a");
+    app.get("/users/42/posts").await.assert_see("rest=42/posts");
+    // The whole value has to match, once it's decoded...
+    app.get("/memos/%34%32").await.assert_see("id=42");
+    for path in ["/memos/abc", "/memos/4x2", "/memos/42%0A", "/memos/%FF", "/memos/"] {
+        app.get(path).await.assert_not_found();
+    }
+}
+
+#[tokio::test]
+async fn a_wildcard_beside_a_constrained_parameter_works_in_either_order() {
+    let wildcard_first = configure(|route| {
+        route.get("/files/{*rest}", given);
+        route.get("/files/{id}", given).where_number("id");
+        route.get("/files/new", || async { "new" });
+    })
+    .create();
+    let wildcard_last = configure(|route| {
+        route.get("/files/new", || async { "new" });
+        route.get("/files/{id}", given).where_number("id");
+        route.get("/files/{*rest}", given);
+    })
+    .create();
+
+    for app in [wildcard_first, wildcard_last] {
+        app.get("/files/new").await.assert_see("new");
+        app.get("/files/7").await.assert_see("id=7");
+        app.get("/files/seven").await.assert_see("rest=seven");
+        app.get("/files/7/8").await.assert_see("rest=7/8");
+        app.get("/files").await.assert_not_found();
+        app.post("/files/seven").await.assert_status(405);
+    }
+
+    // Without a constraint, the two still conflict...
+    let error = configure(|route| {
+        route.get("/files/{id}", given);
+        route.get("/files/{*rest}", given);
+    })
+    .try_create()
+    .unwrap_err();
+    assert!(error.to_string().contains("can't be registered"), "{error}");
+}
+
+#[tokio::test]
+async fn each_conventional_constraint_accepts_what_laravels_does() {
+    let app = configure(|route| {
+        route.get("/number/{v}", given).where_number("v");
+        route.get("/alpha/{v}", given).where_alpha("v");
+        route.get("/alnum/{v}", given).where_alpha_numeric("v");
+        route.get("/uuid/{v}", given).where_uuid("v");
+        route.get("/ulid/{v}", given).where_ulid("v");
+        route.get("/in/{v}", given).where_in("v", ["movie", "a.b"]);
+    })
+    .create();
+
+    for path in [
+        "/number/0012",
+        "/alpha/Ab",
+        "/alnum/a1B2",
+        "/uuid/0199e6e0-6f0a-7c3e-9a55-3F2504E04F89",
+        "/ulid/01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "/in/movie",
+        "/in/a.b",
+    ] {
+        app.get(path).await.assert_ok();
+    }
+    for path in [
+        "/number/-1",
+        "/number/%D9%A1",
+        "/alpha/a1",
+        "/alnum/a-1",
+        "/uuid/0199e6e0",
+        "/ulid/81ARZ3NDEKTSV4RRFFQ69G5FAV",
+        "/in/movies",
+        "/in/aXb",
+    ] {
+        app.get(path).await.assert_not_found();
+    }
+}
+
+#[tokio::test]
+async fn an_encoded_slash_fits_only_a_parameter_that_allows_it() {
+    let app = configure(|route| {
+        route.get("/lang/{locale}", given);
+        route.get("/search/{term}", given).where_matches("term", ".*");
+        route.get("/files/{*path}", given);
+        route.get("/teams/{team}/edit", given);
+    })
+    .create();
+
+    app.get("/lang/ko").await.assert_see("locale=ko");
+    app.get("/lang/..%252Fenv").await.assert_see("locale=..%2Fenv");
+    for path in ["/lang/..%2F..%2F.env", "/lang/a%2fb", "/lang/%2F", "/teams/a%2Fb/edit"] {
+        app.get(path).await.assert_not_found();
+    }
+    app.get("/search/a%2Fb").await.assert_see("term=a/b");
+    app.get("/files/a%2Fb/c").await.assert_see("path=a/b/c");
+}
+
+#[tokio::test]
+async fn a_method_is_refused_only_where_a_route_accepts_the_path() {
+    let app = configure(|route| {
+        route.get("/users/{id}", given).where_number("id");
+        route.delete("/users/{name}", given).where_alpha("name");
+    })
+    .create();
+
+    app.post("/users/42")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, HEAD");
+    app.post("/users/taylor")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "DELETE");
+    app.post("/users/a%2Fb").await.assert_not_found();
+    app.post("/users/t4ylor").await.assert_not_found();
+}
+
+#[tokio::test]
+async fn a_groups_constraints_apply_to_the_routes_that_have_the_parameter() {
+    let app = configure(|route| {
+        route
+            .prefix("/teams/{team}")
+            .where_number("team")
+            .where_number("page")
+            .group(|route| {
+                route.get("/", given);
+                route.get("/list/{page?}", given);
+                route.get("/any", given).where_matches("team", "[a-z]+");
+            });
+        route
+            .domain("{account}.example.com")
+            .where_in("account", ["acme", "globex"])
+            .group(|route| {
+                route.get("/", given);
+            });
+        route.get("/", || async { "any other host" });
+    })
+    .create();
+
+    app.get("/teams/7").await.assert_see("team=7");
+    app.get("/teams/seven").await.assert_not_found();
+    app.get("/teams/7/list").await.assert_see("team=7");
+    app.get("/teams/7/list/2").await.assert_see("team=7");
+    app.get("/teams/7/list/two").await.assert_not_found();
+    app.get("/teams/seven/any").await.assert_see("team=seven");
+    app.get("/teams/7/any").await.assert_not_found();
+
+    app.get("/")
+        .header("host", "acme.example.com")
+        .await
+        .assert_see("account=acme");
+    app.get("/")
+        .header("host", "other.example.com")
+        .await
+        .assert_see("any other host");
+}
+
+#[rstest::rstest]
+#[case::an_unknown_parameter(
+    |route: &mut Router| { route.get("/users/{user}", given).where_number("id"); },
+    "there's no parameter `id` to constrain"
+)]
+#[case::an_invalid_pattern(
+    |route: &mut Router| { route.get("/users/{user}", given).where_matches("user", "a)(b"); },
+    "the constraint `a)(b` of `user` is invalid"
+)]
+#[case::a_route_after_one_that_accepts_everything(
+    |route: &mut Router| {
+        route.get("/users/{user}", given);
+        route.get("/users/{user}", given).where_number("user");
+    },
+    "registered twice"
+)]
+#[case::another_name_after_one_that_accepts_everything(
+    |route: &mut Router| {
+        route.get("/users/{user}", given);
+        route.get("/users/{id}", given).where_number("id");
+    },
+    "can't be registered"
+)]
+#[case::the_same_constraint_twice(
+    |route: &mut Router| {
+        route.get("/users/{user}", given).where_number("user");
+        route.get("/users/{user}", given).where_number("user");
+    },
+    "registered twice"
+)]
+fn constraints_that_cant_work_stop_the_application(#[case] routes: fn(&mut Router), #[case] expected: &str) {
+    let error = configure(routes).try_create().unwrap_err();
+
+    assert!(error.to_string().contains(expected), "{error}");
+}

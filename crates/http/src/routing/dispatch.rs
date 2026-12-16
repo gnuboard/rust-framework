@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -7,6 +8,7 @@ use axum::routing::MethodRouter;
 use http::{HeaderValue, Method, StatusCode, header};
 use tower::ServiceExt;
 
+use super::constraint::Accepted;
 use super::domain::Domain;
 use super::table::{RouteIdentity, attach_current_route};
 use crate::error::routing::{method_not_allowed, sort_methods};
@@ -21,54 +23,111 @@ pub(super) struct HostRoutes {
 }
 
 impl HostRoutes {
-    fn match_method(&self, method: &Method, path: &str) -> Option<(usize, &axum::Router)> {
+    fn match_method<'r>(&'r self, method: &Method, path: &str, domain: &[(String, String)]) -> Option<&'r RouteMatch> {
         let lookup = |target: &Method| {
             let entry = self.methods.iter().find(|entry| entry.method == *target)?;
-            let matched = entry.paths.at(path).ok()?;
-            Some((matched.value, &entry.router))
+            entry.find(path, domain).map(|(route, _)| route)
         };
 
         let found = lookup(method);
         if *method != Method::HEAD {
-            return found.map(|(matched, router)| (matched.order, router));
+            return found;
         }
 
         // A `GET` route also answers `HEAD`, so compare both trees and keep `HEAD` on a tie...
-        let (matched, router) = match (found, lookup(&Method::GET)) {
-            (Some(head), Some(get)) if is_more_specific(&get.0.pattern, &head.0.pattern) => get,
-            (Some(head), _) => head,
-            (None, get) => get?,
-        };
-
-        Some((matched.order, router))
+        match (found, lookup(&Method::GET)) {
+            (Some(head), Some(get)) if compare_specificity(&get.pattern, &head.pattern).is_gt() => Some(get),
+            (Some(head), _) => Some(head),
+            (None, get) => get,
+        }
     }
 }
 
-/// Whether `left` outranks `right` in `matchit` for a path both patterns match: static segments
+/// How `left` ranks against `right` in `matchit` for a path both patterns match: static segments
 /// beat wildcards, longer static prefixes beat shorter ones, and `{param}` beats `{*catchall}`.
-fn is_more_specific(left: &str, right: &str) -> bool {
+fn compare_specificity(left: &str, right: &str) -> Ordering {
     let rank = |segment: &str| match segment.find('{') {
         None => (usize::MAX, true),
         Some(prefix) => (prefix, !segment[prefix + 1..].starts_with('*')),
     };
 
-    left.split('/').map(rank).gt(right.split('/').map(rank))
+    left.split('/').map(rank).cmp(right.split('/').map(rank))
 }
 
 /// One method's routes, matched apart from other methods' so that a static path on one method
 /// can't hide a parameter on another.
 pub(super) struct MethodRoutes {
     pub(super) method: Method,
-    pub(super) paths: matchit::Router<RouteMatch>,
-    pub(super) router: axum::Router,
+    /// The index in `shapes` of the most specific path that matches.
+    pub(super) paths: matchit::Router<usize>,
+    pub(super) shapes: Vec<Shape>,
+    /// The indexes of the shapes that `paths` can't hold beside another one, such as
+    /// `/users/{*path}` beside `/users/{id}`.
+    pub(super) overlapping: Vec<usize>,
+}
+
+/// The routes whose paths match the same requests, because only their parameters differ.
+pub(super) struct Shape {
+    /// Matches the routes' path alone.
+    pub(super) path: matchit::Router<()>,
+    /// The routes, in registration order. Each but the last is constrained.
+    pub(super) routes: Vec<RouteMatch>,
+}
+
+impl MethodRoutes {
+    /// The route for a path, with the values of the path's parameters. That's the first route of the
+    /// most specific path, or else of the next path, that accepts the values.
+    fn find<'r, 'p>(
+        &'r self,
+        path: &'p str,
+        domain: &[(String, String)],
+    ) -> Option<(&'r RouteMatch, matchit::Params<'r, 'p>)> {
+        let overlaps = || {
+            self.overlapping
+                .iter()
+                .any(|&shape| self.shapes[shape].path.at(path).is_ok())
+        };
+        match self.paths.at(path) {
+            Ok(best) => {
+                if let Some(route) = self.shapes[*best.value].accepting(&best.params, domain)
+                    && !overlaps()
+                {
+                    return Some((route, best.params));
+                }
+            }
+            Err(_) if !overlaps() => return None,
+            Err(_) => {}
+        }
+
+        // Rare: the path has an encoded `/`, or a value that every route of the path turns down, or
+        // it matches a path that the tree can't hold beside another...
+        self.shapes
+            .iter()
+            .filter_map(|shape| {
+                let matched = shape.path.at(path).ok()?;
+                Some((shape.accepting(&matched.params, domain)?, matched.params))
+            })
+            .min_by(|(left, _), (right, _)| compare_specificity(&right.pattern, &left.pattern))
+    }
+}
+
+impl Shape {
+    fn accepting(&self, params: &matchit::Params<'_, '_>, domain: &[(String, String)]) -> Option<&RouteMatch> {
+        self.routes
+            .iter()
+            .find(|route| route.accepted.accepts(params.iter().map(|(_, value)| value), domain))
+    }
 }
 
 pub(super) struct RouteMatch {
     pub(super) order: usize,
     /// The path the route was registered with, such as `/posts/{post}`.
     pub(super) pattern: Box<str>,
+    pub(super) accepted: Accepted,
     /// The route, when it's an API route, so a `405` for its path renders as JSON.
     pub(super) api: Option<Arc<RouteIdentity>>,
+    /// The route alone, at this path.
+    pub(super) router: axum::Router,
 }
 
 #[derive(Clone)]
@@ -118,10 +177,10 @@ async fn dispatch(
 
     let mut selected = None;
     for (routes, params) in hosts() {
-        if let Some((order, router)) = routes.match_method(method, path) {
-            let priority = (routes.domain.is_none(), order);
+        if let Some(route) = routes.match_method(method, path, &params) {
+            let priority = (routes.domain.is_none(), route.order);
             if selected.as_ref().is_none_or(|(current, _, _)| priority < *current) {
-                selected = Some((priority, router, params));
+                selected = Some((priority, &route.router, params));
             }
         }
     }
@@ -136,34 +195,24 @@ async fn dispatch(
     let mut refused = None;
     for (routes, params) in hosts() {
         for entry in &routes.methods {
-            let Ok(matched) = entry.paths.at(path) else {
+            let Some((route, values)) = entry.find(path, &params) else {
                 continue;
             };
             allowed.push(entry.method.clone());
             if entry.method == Method::GET {
                 allowed.push(Method::HEAD);
             }
-            let priority = (
-                routes.domain.is_none(),
-                matched.value.api.is_none(),
-                matched.value.order,
-            );
+            let priority = (routes.domain.is_none(), route.api.is_none(), route.order);
             if refused.as_ref().is_none_or(|(current, _, _)| priority < *current) {
-                refused = Some((priority, matched, params.clone()));
+                let values = route.accepted.named(values.iter().map(|(_, value)| value));
+                refused = Some((priority, route.api.clone(), [params.clone(), values].concat()));
             }
         }
     }
     // The host whose route refused the method answers, so an API route's `405` is JSON, and the...
     // response allows the methods of every host...
-    if let Some((_, matched, mut params)) = refused {
+    if let Some((_, api, params)) = refused {
         let options = method == Method::OPTIONS;
-        let api = matched.value.api.clone();
-        params.extend(
-            matched
-                .params
-                .iter()
-                .map(|(key, value)| (key.to_owned(), value.to_owned())),
-        );
         let (mut parts, _) = request.into_parts();
         if let Some(route) = api
             && let Some(response) = attach_current_route(&mut parts, route, params, None, Limits::default())

@@ -43,6 +43,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * [`console::command_crate`](docs/console.md#registering-commands) returns the crate that defines a command, whether the command is a function or a struct.
 * `Console::notify_ready` lets [a long-running command of your own](docs/deployment.md#restarting-without-dropping-connections) tell its process manager that it's ready. `console::shutdown_signal` waits for Ctrl+C or `SIGTERM` in code without a `Console`.
 * `SERVER_IGNORE_INVALID_JSON` treats [a malformed JSON body](docs/requests.md#the-raw-body-and-json) as no input, as PHP Laravel does, instead of responding with `400`.
+* [Parameter constraints](docs/routing.md#restricting-parameter-values), such as `where_number("id")` and `where_matches("name", "[a-z]+")`, leave a request whose value doesn't fit to the next route that matches.
 
 ### Changed
 
@@ -52,6 +53,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `.env` files now [follow PHP Laravel's syntax](docs/configuration.md#environment-configuration). Only `${NAME}` refers to a variable, so a password such as `pa$sword` or `abc$` reads as written. The [upgrade guide](docs/upgrade.md#unreleased) lists what else reads differently.
 * `Decimal::round` rounds halfway values away from zero. [#386](https://github.com/laravel/rust-framework/pull/386)
 * `Console::is_interactive` returns `true` in a test that [scripts answers](docs/console.md#testing-commands), so you can test what a command asks only when someone is there to answer.
+* Route parameters such as `{user}` no longer accept a value with [an encoded slash](docs/routing.md#encoded-slashes). Read the [upgrade guide](docs/upgrade.md#unreleased) if your routes need one.
 
 ### Fixed
 

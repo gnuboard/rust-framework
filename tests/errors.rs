@@ -477,11 +477,11 @@ async fn failures_raised_with_abort_show_their_message_only_as_json() {
 #[tokio::test]
 async fn messages_on_the_built_in_error_page_are_escaped() {
     quiet_app()
-        .get("/names/%3Cscript%3Ealert(1)%3C%2Fscript%3E")
+        .get("/names/%3Cimg%20onerror=alert(1)%3E")
         .await
         .assert_forbidden()
-        .assert_see_html("The name &lt;script&gt;alert(1)&lt;/script&gt; is taken.")
-        .assert_dont_see_html("<script>alert(1)");
+        .assert_see_html("The name &lt;img onerror=alert(1)&gt; is taken.")
+        .assert_dont_see_html("<img onerror=alert(1)>");
 }
 
 #[tokio::test]

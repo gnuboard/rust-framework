@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 
+use super::constraint::{self, Constraints};
 use super::handler::{Handler, HandlerId};
 use super::redirect;
 use super::resource::{Resource, ResourceRoutes};
@@ -54,8 +55,12 @@ use crate::http::{IntoMiddleware, MiddlewareGroup};
 /// with optional parameters counts as one route for URL generation and `route:list`, so
 /// registering another route for one of its paths with the same method is an error.
 ///
+/// A parameter accepts any segment unless you constrain its values with
+/// [`Route::where_matches`], or with a method such as [`Route::where_number`]. A value with an
+/// encoded `/` fits only a wildcard, such as `{*path}`, or a constraint that allows it.
+///
 /// The application checks its routes when it starts. It fails to start if two routes share a
-/// method, domain, and URI, or if the router can't tell two URIs apart.
+/// method, domain, and URI, or if the router can't tell two URIs apart, unless constraints do.
 ///
 /// A request that matches no route and no file in `public/` reaches the
 /// [`fallback`](Self::fallback), or else gets a `404`. A request with the wrong method for a route
@@ -78,6 +83,7 @@ struct Attributes {
     excluded: Vec<TypeId>,
     scoped_bindings: ScopedBindings,
     precognitive: bool,
+    constraints: Constraints,
 }
 
 /// Which nested model bindings of a route must belong to the model of the parameter before them.
@@ -418,6 +424,7 @@ impl Router {
             excluded: self.attributes.excluded.clone(),
             scoped_bindings: self.attributes.scoped_bindings,
             precognitive: self.attributes.precognitive,
+            constraints: self.attributes.constraints.inherited(),
             target,
             problem: None,
             handler,
@@ -572,6 +579,67 @@ impl<'a> RouteGroup<'a> {
         self
     }
 
+    /// Accept only values of the parameter `name` that match a regular expression, as Laravel's
+    /// `where` does. A request whose value doesn't match is left to the next route that matches its
+    /// path, or gets a `404` when there's none.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// # async fn show_user() -> &'static str { "" }
+    /// # async fn edit_user() -> &'static str { "" }
+    /// fn routes(route: &mut Router) {
+    ///     route.prefix("/users/{user}").where_number("user").group(|route| {
+    ///         route.get("/", show_user);
+    ///         route.get("/edit", edit_user);
+    ///     });
+    /// }
+    /// ```
+    ///
+    /// The pattern uses the [`regex`](https://docs.rs/regex) crate's syntax, has to match the whole
+    /// value, and sees the value percent-decoded. A later constraint on the same parameter replaces
+    /// an earlier one. A parameter without a constraint accepts any segment, but not an encoded `/`
+    /// (`%2F`). One whose pattern matches a `/` accepts that too.
+    ///
+    /// Routes in the group without the parameter ignore the constraint, and a route's own constraint
+    /// replaces its group's.
+    pub fn where_matches(mut self, name: &str, pattern: &str) -> Self {
+        self.attributes.constraints.set(name, pattern.to_owned());
+        self
+    }
+
+    /// Accept only ASCII digits for the parameter `name`, as Laravel's `whereNumber` does. Read
+    /// [`where_matches`](Self::where_matches) to learn more.
+    pub fn where_number(self, name: &str) -> Self {
+        self.where_matches(name, "[0-9]+")
+    }
+
+    /// Accept only ASCII letters for the parameter `name`, as Laravel's `whereAlpha` does.
+    pub fn where_alpha(self, name: &str) -> Self {
+        self.where_matches(name, "[a-zA-Z]+")
+    }
+
+    /// Accept only ASCII letters and digits for the parameter `name`, as Laravel's
+    /// `whereAlphaNumeric` does.
+    pub fn where_alpha_numeric(self, name: &str) -> Self {
+        self.where_matches(name, "[a-zA-Z0-9]+")
+    }
+
+    /// Accept only UUIDs for the parameter `name`, as Laravel's `whereUuid` does.
+    pub fn where_uuid(self, name: &str) -> Self {
+        self.where_matches(name, "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+    }
+
+    /// Accept only ULIDs for the parameter `name`, as Laravel's `whereUlid` does.
+    pub fn where_ulid(self, name: &str) -> Self {
+        self.where_matches(name, "[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}")
+    }
+
+    /// Accept only the given values for the parameter `name`, as Laravel's `whereIn` does.
+    pub fn where_in<V: AsRef<str>>(self, name: &str, values: impl IntoIterator<Item = V>) -> Self {
+        self.where_matches(name, &constraint::any_of(values))
+    }
+
     /// Register the group's routes.
     pub fn group(self, routes: impl FnOnce(&mut Router)) {
         let mut group = Router {
@@ -602,6 +670,7 @@ pub struct Route {
     pub(crate) excluded: Vec<TypeId>,
     pub(crate) scoped_bindings: ScopedBindings,
     pub(crate) precognitive: bool,
+    pub(crate) constraints: Constraints,
     pub(crate) target: Target,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
@@ -669,6 +738,67 @@ impl Route {
     pub fn name(&mut self, name: &str) -> &mut Self {
         self.name = Some(format!("{}{name}", self.name_prefix));
         self
+    }
+
+    /// Accept only values of the parameter `name` that match a regular expression, as Laravel's
+    /// `where` does. A request whose value doesn't match is left to the next route that matches its
+    /// path, or gets a `404` when there's none.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// # async fn show_user() -> &'static str { "" }
+    /// # async fn show_profile() -> &'static str { "" }
+    /// fn routes(route: &mut Router) {
+    ///     // `/users/42` shows a user, and `/users/taylor` a profile...
+    ///     route.get("/users/{id}", show_user).where_number("id");
+    ///     route.get("/users/{name}", show_profile).where_matches("name", "[a-z]+");
+    /// }
+    /// ```
+    ///
+    /// The pattern uses the [`regex`](https://docs.rs/regex) crate's syntax, has to match the whole
+    /// value, and sees the value percent-decoded. A later constraint on the same parameter replaces
+    /// an earlier one. A parameter without a constraint accepts any segment, but not an encoded `/`
+    /// (`%2F`). One whose pattern matches a `/` accepts that too.
+    ///
+    /// Routes whose paths differ only in their parameters are tried in the order you register them.
+    /// The application fails to start when a pattern is invalid, when the route has no parameter
+    /// `name`, or when a route comes after one that accepts every value.
+    pub fn where_matches(&mut self, name: &str, pattern: &str) -> &mut Self {
+        self.constraints.set(name, pattern.to_owned());
+        self
+    }
+
+    /// Accept only ASCII digits for the parameter `name`, as Laravel's `whereNumber` does. Read
+    /// [`where_matches`](Self::where_matches) to learn more.
+    pub fn where_number(&mut self, name: &str) -> &mut Self {
+        self.where_matches(name, "[0-9]+")
+    }
+
+    /// Accept only ASCII letters for the parameter `name`, as Laravel's `whereAlpha` does.
+    pub fn where_alpha(&mut self, name: &str) -> &mut Self {
+        self.where_matches(name, "[a-zA-Z]+")
+    }
+
+    /// Accept only ASCII letters and digits for the parameter `name`, as Laravel's
+    /// `whereAlphaNumeric` does.
+    pub fn where_alpha_numeric(&mut self, name: &str) -> &mut Self {
+        self.where_matches(name, "[a-zA-Z0-9]+")
+    }
+
+    /// Accept only UUIDs for the parameter `name`, as Laravel's `whereUuid` does.
+    pub fn where_uuid(&mut self, name: &str) -> &mut Self {
+        self.where_matches(name, "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+    }
+
+    /// Accept only ULIDs for the parameter `name`, as Laravel's `whereUlid` does.
+    pub fn where_ulid(&mut self, name: &str) -> &mut Self {
+        self.where_matches(name, "[0-7][0-9a-hjkmnp-tv-zA-HJKMNP-TV-Z]{25}")
+    }
+
+    /// Accept only the given values for the parameter `name`, as Laravel's `whereIn` does.
+    pub fn where_in<V: AsRef<str>>(&mut self, name: &str, values: impl IntoIterator<Item = V>) -> &mut Self {
+        self.where_matches(name, &constraint::any_of(values))
     }
 
     /// Enable live validation. A Precognition request extracts the handler's arguments,

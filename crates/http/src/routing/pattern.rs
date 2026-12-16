@@ -52,6 +52,19 @@ pub(super) fn paths(uri: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// An encoded path without its parameters' names. Two paths with the same shape match the same
+/// requests.
+pub(super) fn shape(path: &str) -> String {
+    path.split('/')
+        .map(|segment| match segment.split_once('{') {
+            Some((text, placeholder)) if placeholder.starts_with('*') => format!("{text}{{*}}"),
+            Some((text, _)) => format!("{text}{{}}"),
+            None => segment.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn encode(uri: &str) -> String {
     uri.split('/')
         .map(|segment| Segment::parse(segment).encoded())

@@ -308,6 +308,42 @@ pub async fn show(Params(category): Params<Category>) -> &'static str {
 
 With this handler on `/categories/{category}`, `/categories/songs` reaches the handler and `/categories/podcasts` is a `404`.
 
+A type is checked once the route has matched, so the request never reaches another route. When a value that doesn't fit should go to the next route instead, constrain the parameter on the route. `where_matches` takes a regular expression that the whole value has to match, and there are shorter methods for common patterns:
+
+```rust
+route.get("/users/{id}", users::show).where_number("id");
+route.get("/users/{name}", profiles::show).where_matches("name", "[a-z-]+");
+```
+
+Here, `/users/42` shows a user, `/users/taylor` shows a profile, and `/users/Taylor` is a `404`. Laravel tries routes whose URIs differ only in their parameters in the order you register them, so each of them but the last needs a constraint.
+
+| Method | Values it accepts |
+| --- | --- |
+| `where_matches("name", "[a-z-]+")` | Those that match the [regular expression](https://docs.rs/regex/latest/regex/#syntax) |
+| `where_number("id")` | Digits |
+| `where_alpha("name")` | Letters |
+| `where_alpha_numeric("name")` | Letters and digits |
+| `where_uuid("id")`, `where_ulid("id")` | UUIDs and ULIDs |
+| `where_in("category", ["movie", "song"])` | The ones in the list |
+
+You may also call these methods on a [route group](#route-groups), to constrain a parameter on each of the group's routes that has it:
+
+```rust
+route.prefix("/teams/{team}").where_number("team").group(|route| {
+    route.get("/", teams::show);
+    route.get("/members", members::index);
+});
+```
+
+<a name="encoded-slashes"></a>
+#### Encoded slashes
+
+A parameter holds one segment of the URI, so it never receives a value with a `/` in it, even one that the request encodes as `%2F`. For example, `/users/a%2Fb` doesn't match `/users/{user}`. To accept values with slashes, use a wildcard parameter. To accept only encoded ones, use a constraint that matches a slash:
+
+```rust
+route.get("/search/{term}", search::show).where_matches("term", ".*");
+```
+
 <a name="records-in-route-parameters"></a>
 ### Models in route parameters
 
