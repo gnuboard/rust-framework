@@ -1635,6 +1635,36 @@ async fn scripted_prompts_drive_the_real_handler_without_terminal_output() {
     assert_eq!(result.error_output(), "Sent.\n");
 }
 
+/// Delete the drafts, after asking when someone is there to answer.
+#[laravel::console::command("drafts:clear")]
+async fn clear_drafts(console: &mut Console) -> laravel::Result<u8> {
+    if !console.is_interactive() {
+        console.error("Pass `--force` to delete the drafts unattended.");
+        return Ok(1);
+    }
+    let confirmed = console.confirm("Delete the drafts?").await?;
+    console.line(if confirmed { "Deleted." } else { "Cancelled." });
+
+    Ok(0)
+}
+
+#[tokio::test]
+async fn scripted_answers_make_a_test_interactive() {
+    let app = configure()
+        .with_commands(|commands, _| {
+            commands.add::<clear_drafts>();
+        })
+        .create();
+
+    app.command("drafts:clear")
+        .expects_confirmation("Delete the drafts?", false)
+        .await
+        .assert_successful()
+        .assert_output_contains("Cancelled.");
+    app.command("drafts:clear").await.assert_exit_code(1);
+    app.command("drafts:clear --no-interaction").await.assert_exit_code(1);
+}
+
 #[tokio::test]
 async fn noninteractive_prompts_use_explicit_defaults_or_fail_without_waiting() {
     let app = prompting_app();

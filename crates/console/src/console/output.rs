@@ -285,9 +285,10 @@ impl Console {
 
     /// Whether an interactive terminal is available, for drawing a terminal UI of your own.
     ///
-    /// Returns `false` in tests, with `--no-interaction`, and when stdin or stderr is redirected.
-    /// Tests can still answer the built-in prompts with scripted answers when this method returns
-    /// `false`.
+    /// Returns `false` with `--no-interaction`, and when stdin or stderr is redirected. A test is
+    /// interactive when it scripts answers, such as with
+    /// [`expects_confirmation`](crate::testing::TestCommand::expects_confirmation), as if a person
+    /// were there to type them.
     ///
     /// ```no_run
     /// # fn example(console: &mut laravel::console::Console) {
@@ -300,7 +301,14 @@ impl Console {
     /// ```
     #[must_use]
     pub fn is_interactive(&self) -> bool {
-        !self.is_captured() && !self.no_interaction && io::stdin().is_terminal() && io::stderr().is_terminal()
+        if self.no_interaction {
+            return false;
+        }
+        if self.is_captured() {
+            return self.script.is_some();
+        }
+
+        io::stdin().is_terminal() && io::stderr().is_terminal()
     }
 
     /// The output level selected by the global `-q` and `-v` flags.

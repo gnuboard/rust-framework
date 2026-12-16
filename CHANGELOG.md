@@ -50,6 +50,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `queue:clear` asks for confirmation in production. Pass `--force` in unattended scripts. [#826](https://github.com/laravel/rust-framework/pull/826)
 * `.env` files now [follow PHP Laravel's syntax](docs/configuration.md#environment-configuration). Only `${NAME}` refers to a variable, so a password such as `pa$sword` or `abc$` reads as written. The [upgrade guide](docs/upgrade.md#unreleased) lists what else reads differently.
 * `Decimal::round` rounds halfway values away from zero. [#386](https://github.com/laravel/rust-framework/pull/386)
+* `Console::is_interactive` returns `true` in a test that [scripts answers](docs/console.md#testing-commands), so you can test what a command asks only when someone is there to answer.
 
 ### Fixed
 
