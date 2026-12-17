@@ -9,7 +9,7 @@ use futures_util::StreamExt;
 use tokio::io::AsyncReadExt;
 
 use super::disk::TEMPORARY_PREFIX;
-use super::{ByteStream, EntryStream, Metadata, ReadFile, error};
+use super::{ByteStream, EntryStream, Metadata, ReadFile, WriteOptions, error};
 use crate::Result;
 use crate::config::filesystems::{LocalDisk, Permissions};
 use crate::context::Internals;
@@ -129,7 +129,8 @@ impl Local {
         .await?
     }
 
-    pub async fn write(&self, path: &str, mut stream: ByteStream) -> Result<()> {
+    /// Writes a stream to a file, which keeps none of the options a bucket stores.
+    pub async fn write(&self, path: &str, mut stream: ByteStream, _: &WriteOptions) -> Result<()> {
         let dir = self.dir().await?;
         let path = PathBuf::from(path);
         let lifetime = self.lifetime();

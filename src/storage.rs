@@ -48,6 +48,7 @@
 //! | Write | Primary |
 //! | List or create a directory | Primary only |
 //! | Existence or metadata | Primary, then fallback, without copying |
+//! | [Read part of a file](Disk::read_range) | Primary, then fallback, without copying |
 //! | Public or temporary download URL | Primary if the file exists there, otherwise fallback, without copying |
 //! | Temporary upload URL | Primary |
 //! | Local filesystem path | Primary |
@@ -82,8 +83,8 @@ pub(crate) use laravel_http::storage::*;
 #[doc(inline)]
 pub use laravel_http::storage::{
     ByteStream, Bytes, Contents, Disk, EntryStream, FakeDisk, FileResponse, InvalidPath, Metadata, NotFound, ReadFile,
-    SignedRequest, StorageManager, TooLarge, all_directories, all_files, build, copy, default_disk, delete,
-    delete_directory, directories, directory_exists, disk, download, exists, fake, fake_from_now, files, get,
+    SignedRequest, StorageManager, TooLarge, WriteOptions, all_directories, all_files, build, copy, default_disk,
+    delete, delete_directory, directories, directory_exists, disk, download, exists, fake, fake_from_now, files, get,
     get_with_limit, json, last_modified, make_directory, manager, metadata, mime_type, missing, move_to, path, put,
     put_file, put_file_as, read_stream, response, size, temporary_upload_url, temporary_upload_url_with_type,
     temporary_url, url, write_stream,

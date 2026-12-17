@@ -1,7 +1,7 @@
 //! What the S3 and Laravel Cloud drivers share. Both store objects in a bucket with S3's API, so
 //! each driver sends the API's requests, and this module reads, writes, and lists through them.
 
-use super::{ByteStream, EntryStream, Metadata, ReadFile, error};
+use super::{ByteStream, EntryStream, Metadata, ReadFile, WriteOptions, error};
 use crate::{Error, Result};
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt, TryStreamExt};
@@ -57,7 +57,8 @@ pub(super) trait Bucket: Clone + Send + Sync + 'static {
 
     fn get(&self, key: &str, range: Option<&Range>) -> impl Future<Output = Result<Object>> + Send;
 
-    fn put(&self, key: &str, body: Bytes) -> impl Future<Output = Result<()>> + Send;
+    /// Stores an object in one request, with the headers of `options`.
+    fn put(&self, key: &str, body: Bytes, options: &WriteOptions) -> impl Future<Output = Result<()>> + Send;
 
     fn delete(&self, key: &str) -> impl Future<Output = Result<()>> + Send;
 
@@ -70,8 +71,8 @@ pub(super) trait Bucket: Clone + Send + Sync + 'static {
         token: Option<&str>,
     ) -> impl Future<Output = Result<ListPage>> + Send;
 
-    /// Starts a multipart upload and returns its ID.
-    fn start_upload(&self, key: &str) -> impl Future<Output = Result<String>> + Send;
+    /// Starts a multipart upload of an object with the headers of `options`, and returns its ID.
+    fn start_upload(&self, key: &str, options: &WriteOptions) -> impl Future<Output = Result<String>> + Send;
 
     /// Uploads the part with this number, counting from 1, and returns its ETag.
     fn upload_part(
@@ -134,18 +135,18 @@ pub(super) trait Bucket: Clone + Send + Sync + 'static {
 
     /// Writes a stream to an object. A stream of up to one part is a single `PUT`, and a longer
     /// one is a multipart upload, which a failure aborts.
-    fn write(&self, key: &str, stream: ByteStream) -> impl Future<Output = Result<()>> + Send {
+    fn write(&self, key: &str, stream: ByteStream, options: &WriteOptions) -> impl Future<Output = Result<()>> + Send {
         async move {
             let mut parts = std::pin::pin!(parts(stream));
             let first = parts.try_next().await?.unwrap_or_default();
             if first.len() < PART {
-                return self.put(key, first).await;
+                return self.put(key, first, options).await;
             }
 
             let mut upload = Upload {
                 bucket: self,
                 key,
-                id: Some(self.start_upload(key).await?),
+                id: Some(self.start_upload(key, options).await?),
             };
             let id = upload.id.clone().expect("the upload is active");
             let mut etags = Vec::new();
@@ -169,7 +170,10 @@ pub(super) trait Bucket: Clone + Send + Sync + 'static {
     /// Writes an empty object named after the directory with a trailing `/`, since a bucket has
     /// no directories, only shared key prefixes.
     fn make_directory(&self, path: &str) -> impl Future<Output = Result<()>> + Send {
-        async move { self.put(&format!("{path}/"), Bytes::new()).await }
+        async move {
+            self.put(&format!("{path}/"), Bytes::new(), &WriteOptions::default())
+                .await
+        }
     }
 
     fn directory_exists(&self, path: &str) -> impl Future<Output = Result<bool>> + Send {

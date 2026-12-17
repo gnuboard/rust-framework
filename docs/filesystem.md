@@ -11,6 +11,7 @@
     - [On-demand disks](#on-demand-disks)
     - [Changing disks while running](#changing-disks-while-running)
 - [Retrieving files](#retrieving-files)
+    - [Reading part of a file](#reading-part-of-a-file)
     - [Downloading files](#downloading-files)
     - [File URLs](#file-urls)
     - [Temporary URLs](#temporary-urls)
@@ -18,6 +19,7 @@
     - [File metadata](#file-metadata)
 - [Storing files](#storing-files)
     - [Streaming large files](#streaming-large-files)
+    - [Headers of stored files](#headers-of-stored-files)
     - [Copying and moving files](#copying-and-moving-files)
     - [File uploads](#file-uploads)
 - [Deleting files](#deleting-files)
@@ -352,6 +354,28 @@ pub async fn show(Params(name): Params<String>) -> laravel::Result<Bytes> {
 }
 ```
 
+<a name="reading-part-of-a-file"></a>
+### Reading part of a file
+
+To read only part of a file, such as the end of a large log or one segment of a video, pass a range of byte offsets to a disk's `read_range`. It streams the bytes in the range without reading the ones before it, on local disks and buckets alike:
+
+```rust
+use laravel::storage;
+use laravel::stream::TryStreamExt;
+
+let mut part = storage::disk("s3")?
+    .read_range("videos/intro.mp4", 1_048_576..2_097_152)
+    .await?;
+
+let size = part.metadata.size; // The whole file's size...
+
+while let Some(chunk) = part.stream.try_next().await? {
+    // Process each chunk of bytes...
+}
+```
+
+A range may leave out its start or end, as `..1024` and `1024..` do. A range that ends after the file does reads to its end, and a range that starts there yields no bytes. To answer a browser's range requests, return a [download](#downloading-files) instead, which supports them already.
+
 <a name="downloading-files"></a>
 ### Downloading files
 
@@ -507,6 +531,26 @@ storage::disk("s3")?
 ```
 
 To stream a file out of storage in chunks, call `read_stream`. Its `stream` field yields the file's bytes, which you can pipe directly into `write_stream` on another disk.
+
+<a name="headers-of-stored-files"></a>
+### Headers of stored files
+
+A file's [public URL](#file-urls) on a bucket or its CDN doesn't pass through your application, so the bucket decides the response's headers. It sends the `Content-Type` of the file's extension unless you choose the headers when you write the file. Pass `WriteOptions` to `put_with_options`, or to `write_stream_with_options` for a stream:
+
+```rust
+use laravel::storage::{self, WriteOptions};
+
+let options = WriteOptions::new()
+    .content_type("application/pdf")
+    .content_disposition("attachment")
+    .cache_control("public, max-age=86400");
+
+storage::disk("s3")?
+    .put_with_options("guides/setup.pdf", pdf, options)
+    .await?;
+```
+
+Use `content_disposition("attachment")` for files that your users upload, so a browser downloads an HTML or SVG file instead of running its scripts on your bucket's domain. Local disks don't keep headers and ignore the options. Copying a file within S3 keeps its headers, but copying it to another disk writes it again without them.
 
 <a name="copying-and-moving-files"></a>
 ### Copying and moving files

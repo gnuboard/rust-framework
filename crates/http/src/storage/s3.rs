@@ -1,5 +1,5 @@
 use super::bucket::{Bucket, Head, ListPage, Object, Range, backend, invalid_response};
-use super::{Metadata, error};
+use super::{Metadata, WriteOptions, error};
 use crate::Result;
 use crate::config::filesystems::S3Disk;
 use aws_sdk_s3::{
@@ -10,6 +10,7 @@ use aws_sdk_s3::{
 };
 use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use bytes::Bytes;
+use http::{HeaderMap, HeaderName, header};
 use std::{sync::Arc, time::SystemTime};
 
 #[derive(Clone)]
@@ -240,13 +241,16 @@ impl Bucket for S3 {
         })
     }
 
-    async fn put(&self, key: &str, body: Bytes) -> Result<()> {
+    async fn put(&self, key: &str, body: Bytes, options: &WriteOptions) -> Result<()> {
+        let headers = options.headers(key)?;
         self.client()
             .await
             .put_object()
             .bucket(&self.config.bucket)
             .key(self.key(key))
-            .set_content_type(content_type(key))
+            .set_content_type(text(&headers, &header::CONTENT_TYPE))
+            .set_content_disposition(text(&headers, &header::CONTENT_DISPOSITION))
+            .set_cache_control(text(&headers, &header::CACHE_CONTROL))
             .body(AwsStream::from(body))
             .send()
             .await
@@ -301,14 +305,17 @@ impl Bucket for S3 {
         })
     }
 
-    async fn start_upload(&self, key: &str) -> Result<String> {
+    async fn start_upload(&self, key: &str, options: &WriteOptions) -> Result<String> {
+        let headers = options.headers(key)?;
         let output = self
             .client()
             .await
             .create_multipart_upload()
             .bucket(&self.config.bucket)
             .key(self.key(key))
-            .set_content_type(content_type(key))
+            .set_content_type(text(&headers, &header::CONTENT_TYPE))
+            .set_content_disposition(text(&headers, &header::CONTENT_DISPOSITION))
+            .set_cache_control(text(&headers, &header::CACHE_CONTROL))
             .send()
             .await
             .map_err(backend)?;
@@ -383,8 +390,12 @@ fn metadata(length: Option<i64>, content_type: Option<&str>, last_modified: Opti
     }
 }
 
-fn content_type(key: &str) -> Option<String> {
-    mime_guess::from_path(key).first_raw().map(str::to_owned)
+/// A header of [`WriteOptions::headers`], which holds only text.
+fn text(headers: &HeaderMap, name: &HeaderName) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
 }
 
 /// A part's number, which [`Bucket::write`] keeps within 10,000.

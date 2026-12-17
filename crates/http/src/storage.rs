@@ -5,6 +5,7 @@ mod disk;
 mod error;
 mod laravel_cloud;
 mod local;
+mod options;
 #[cfg(feature = "s3")]
 mod s3;
 mod testing;
@@ -16,6 +17,7 @@ use self::disk::{Backend, Store};
 pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile};
 pub use self::error::{InvalidPath, NotFound, TooLarge};
 use self::local::{Fake, Local};
+pub use self::options::WriteOptions;
 pub use self::testing::{FakeDisk, fake, fake_from_now};
 pub use self::web::{FileResponse, SignedRequest};
 use crate::{

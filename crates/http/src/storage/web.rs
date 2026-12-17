@@ -681,7 +681,7 @@ pub(super) fn byte_range(range: Option<&str>, size: u64) -> Result<Option<(u64, 
     Ok(Some((start, end - start + 1)))
 }
 
-fn slice(stream: ByteStream, skip: u64, remaining: u64) -> ByteStream {
+pub(super) fn slice(stream: ByteStream, skip: u64, remaining: u64) -> ByteStream {
     Box::pin(stream::try_unfold(
         (stream, skip, remaining),
         |(mut stream, mut skip, remaining)| async move {

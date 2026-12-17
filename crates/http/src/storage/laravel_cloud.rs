@@ -3,7 +3,7 @@
 //! so the driver needs neither the AWS SDK nor a Cargo feature.
 
 use super::bucket::{Bucket, Head, ListPage, Object, Range, backend, invalid_response};
-use super::{Metadata, error};
+use super::{Metadata, WriteOptions, error};
 use crate::Result;
 use crate::config::filesystems::LaravelCloudDisk;
 use bytes::Bytes;
@@ -122,8 +122,10 @@ impl LaravelCloud {
         }
         let mut signed = BTreeMap::from([("host".to_owned(), host(&url))]);
         for (name, value) in &headers {
-            let value = value.to_str().map_err(backend)?.trim().to_owned();
-            signed.insert(name.as_str().to_owned(), value);
+            signed.insert(
+                name.as_str().to_owned(),
+                canonical_value(value.to_str().map_err(backend)?),
+            );
         }
         let scope = scope(&date, &self.config.region);
         let (names, signature) = sign(
@@ -218,12 +220,7 @@ impl LaravelCloud {
         let mut required = HeaderMap::new();
         if let super::web::Operation::Upload(Some(value)) = operation {
             required.insert(header::CONTENT_TYPE, HeaderValue::try_from(value)?);
-            let canonical = value
-                .split(' ')
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            headers.insert("content-type".into(), canonical);
+            headers.insert("content-type".into(), canonical_value(value));
         }
         let names = signed_header_names(&headers);
         let date = amz_date(now)?;
@@ -287,8 +284,8 @@ impl Bucket for LaravelCloud {
         })
     }
 
-    async fn put(&self, key: &str, body: Bytes) -> Result<()> {
-        self.send(Method::PUT, key, &[], content_type(key), body).await?;
+    async fn put(&self, key: &str, body: Bytes, options: &WriteOptions) -> Result<()> {
+        self.send(Method::PUT, key, &[], options.headers(key)?, body).await?;
         Ok(())
     }
 
@@ -322,9 +319,15 @@ impl Bucket for LaravelCloud {
         })
     }
 
-    async fn start_upload(&self, key: &str) -> Result<String> {
+    async fn start_upload(&self, key: &str, options: &WriteOptions) -> Result<String> {
         let response = self
-            .send(Method::POST, key, &[("uploads", "")], content_type(key), Bytes::new())
+            .send(
+                Method::POST,
+                key,
+                &[("uploads", "")],
+                options.headers(key)?,
+                Bytes::new(),
+            )
             .await?;
         let xml = response.text().await.map_err(backend)?;
         element(&xml, "UploadId").ok_or_else(|| invalid_response("didn't return a multipart upload ID"))
@@ -401,12 +404,13 @@ fn response_metadata(headers: &HeaderMap) -> Metadata {
     }
 }
 
-fn content_type(path: &str) -> HeaderMap {
-    let mut headers = HeaderMap::new();
-    if let Some(mime) = mime_guess::from_path(path).first_raw() {
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    }
-    headers
+/// A header's value as SigV4 signs it: trimmed, with each run of spaces as one space.
+fn canonical_value(value: &str) -> String {
+    value
+        .split(' ')
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The `x-amz-date` form of a time, such as `20130524T000000Z`.

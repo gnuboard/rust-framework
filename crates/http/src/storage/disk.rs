@@ -1,10 +1,11 @@
+use std::ops::{Bound, RangeBounds};
 use std::{fmt, path::PathBuf, pin::Pin, sync::Arc, time::SystemTime};
 
 use bytes::{Bytes, BytesMut};
 use futures_util::future::BoxFuture;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
-use super::{NotFound, bucket::Bucket as _, error, local::Local};
+use super::{NotFound, WriteOptions, bucket::Bucket as _, error, local::Local};
 use crate::Result;
 use crate::config::filesystems::Promotion;
 use crate::stream::{Stream, StreamExt, TryStreamExt};
@@ -28,13 +29,15 @@ pub struct Metadata {
     pub last_modified: Option<SystemTime>,
 }
 
-/// An open file, which [`Disk::read_stream`] returns. Its metadata describes the same file that
-/// the stream reads, even when another writer replaces the file while it is being read.
+/// An open file, which [`Disk::read_stream`] and [`Disk::read_range`] return. Its metadata
+/// describes the same file that the stream reads, even when another writer replaces the file
+/// while it is being read.
 #[non_exhaustive]
 pub struct ReadFile {
     /// The file's size, MIME type, and modification time.
     pub metadata: Metadata,
-    /// The file's contents. A read that fails partway yields an error.
+    /// The file's contents, or the part of them that [`Disk::read_range`] selects. A read that
+    /// fails partway yields an error.
     pub stream: ByteStream,
 }
 
@@ -145,6 +148,64 @@ impl Disk {
         })
     }
 
+    /// Opens part of a file for streaming: the bytes whose offsets are in `range`. A local disk
+    /// seeks to the range, and a bucket sends only the range, so reading the end of a large file
+    /// doesn't read what comes before it. The returned
+    /// [`metadata`](ReadFile::metadata) still describes the whole file.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::storage;
+    ///
+    /// let videos = storage::disk("s3")?;
+    /// let first_mebibyte = videos.read_range("intro.mp4", ..1024 * 1024).await?;
+    /// let rest = videos.read_range("intro.mp4", 1024 * 1024..).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// A range that ends after the file does reads to the end of the file. A range that starts
+    /// there, an empty range, and any range of an empty file read nothing, so the stream ends
+    /// without yielding bytes.
+    ///
+    /// A read-through disk reads the range from its primary, or from its fallback when the primary
+    /// doesn't have the file, and never copies the file.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`NotFound`](super::NotFound) when the file doesn't exist, with
+    /// [`InvalidPath`](super::InvalidPath) for an invalid path, or when the disk can't be read. On
+    /// a bucket, also fails when the file is replaced between the request for its size and the
+    /// request for the range.
+    ///
+    /// # Panics
+    ///
+    /// On a local disk, panics outside an application context.
+    #[track_caller]
+    pub fn read_range(
+        &self,
+        path: &str,
+        range: impl RangeBounds<u64>,
+    ) -> impl Future<Output = Result<ReadFile>> + Send {
+        let span = Span::new(&range);
+
+        crate::error::returned_here(async move {
+            let path = normalize(path, false)?;
+            self.read_span(&path, span).await
+        })
+    }
+
+    fn read_span<'a>(&'a self, path: &'a str, span: Span) -> BoxFuture<'a, Result<ReadFile>> {
+        Box::pin(async move {
+            match &*self.0 {
+                Backend::Store(store) => store.read_span(path, span).await,
+                Backend::ReadThrough { primary, fallback, .. } => match primary.read_span(path, span).await {
+                    Err(error) if error.is::<NotFound>() => fallback.read_span(path, span).await,
+                    result => result,
+                },
+            }
+        })
+    }
+
     fn read<'a>(&'a self, path: &'a str) -> BoxFuture<'a, Result<ReadFile>> {
         Box::pin(async move {
             match &*self.0 {
@@ -187,7 +248,8 @@ impl Disk {
         }
 
         let upload = spool.try_clone().await?;
-        if let Err(error) = self.write_boxed(path, super::local::stream_file(upload)).await {
+        let upload = super::local::stream_file(upload);
+        if let Err(error) = self.write_boxed(path, upload, &WriteOptions::default()).await {
             if promotion == Promotion::Required {
                 return Err(error);
             }
@@ -201,9 +263,9 @@ impl Disk {
         })
     }
 
-    async fn write_boxed(&self, path: &str, stream: ByteStream) -> Result<()> {
+    async fn write_boxed(&self, path: &str, stream: ByteStream, options: &WriteOptions) -> Result<()> {
         let path = normalize(path, false)?;
-        self.write_store().write(&path, stream).await
+        self.write_store().write(&path, stream, options).await
     }
 
     /// Writes a stream to `path`, replacing any file there. A local disk replaces the file only after
@@ -223,7 +285,50 @@ impl Disk {
         S: Stream<Item = std::result::Result<Bytes, E>> + Send + 'static,
         E: Into<crate::Error> + 'static,
     {
-        crate::error::returned_here(async move { self.write_boxed(path, Box::pin(stream.map_err(Into::into))).await })
+        self.write_stream_with_options(path, stream, WriteOptions::default())
+    }
+
+    /// Writes a stream as [`write_stream`](Self::write_stream) does, and has a bucket store
+    /// `options`, such as a `Content-Disposition`, with the file. A local disk ignores them.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::storage::{self, WriteOptions};
+    ///
+    /// let export = storage::disk("local")?.read_stream("exports/orders.csv").await?;
+    /// storage::disk("s3")?
+    ///     .write_stream_with_options(
+    ///         "exports/orders.csv",
+    ///         export.stream,
+    ///         WriteOptions::new().content_disposition("attachment"),
+    ///     )
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when [`write_stream`](Self::write_stream) fails, or on a bucket when an option isn't
+    /// a valid header value.
+    ///
+    /// # Panics
+    ///
+    /// On a local disk, panics outside an application context.
+    #[track_caller]
+    pub fn write_stream_with_options<S, E>(
+        &self,
+        path: &str,
+        stream: S,
+        options: WriteOptions,
+    ) -> impl Future<Output = Result<()>> + Send
+    where
+        S: Stream<Item = std::result::Result<Bytes, E>> + Send + 'static,
+        E: Into<crate::Error> + 'static,
+    {
+        crate::error::returned_here(async move {
+            self.write_boxed(path, Box::pin(stream.map_err(Into::into)), &options)
+                .await
+        })
     }
 
     /// Writes `contents` to `path`, replacing any file there.
@@ -238,11 +343,33 @@ impl Disk {
     /// On a local disk, panics outside an application context.
     #[track_caller]
     pub fn put(&self, path: &str, contents: impl Contents) -> impl Future<Output = Result<()>> + Send {
+        self.put_with_options(path, contents, WriteOptions::default())
+    }
+
+    /// Writes `contents` as [`put`](Self::put) does, and has a bucket store `options`, such as a
+    /// `Content-Type` or `Content-Disposition`, with the file. A local disk ignores them.
+    /// [`WriteOptions`] shows an example.
+    ///
+    /// # Errors
+    ///
+    /// Fails when [`put`](Self::put) fails, or on a bucket when an option isn't a valid header
+    /// value.
+    ///
+    /// # Panics
+    ///
+    /// On a local disk, panics outside an application context.
+    #[track_caller]
+    pub fn put_with_options(
+        &self,
+        path: &str,
+        contents: impl Contents,
+        options: WriteOptions,
+    ) -> impl Future<Output = Result<()>> + Send {
         let contents = contents.into_bytes();
 
         crate::error::returned_here(async move {
-            self.write_boxed(path, Box::pin(futures_util::stream::once(async { Ok(contents) })))
-                .await
+            let contents: ByteStream = Box::pin(futures_util::stream::once(async { Ok(contents) }));
+            self.write_boxed(path, contents, &options).await
         })
     }
 
@@ -306,7 +433,8 @@ impl Disk {
                 format!("{directory}/{name}")
             };
             let source = tokio::fs::File::open(file.path()).await?;
-            self.write_boxed(&path, super::local::stream_file(source)).await?;
+            self.write_boxed(&path, super::local::stream_file(source), &WriteOptions::default())
+                .await?;
             Ok(path)
         })
     }
@@ -736,7 +864,9 @@ impl Disk {
             return Ok(());
         }
         let read = self.read_stream(&path).await?;
-        destination.write_boxed(&destination_path, read.stream).await?;
+        destination
+            .write_boxed(&destination_path, read.stream, &WriteOptions::default())
+            .await?;
         if delete {
             self.delete(&path).await?;
         }
@@ -922,8 +1052,30 @@ impl Store {
             .map_err(|error| self.failed("read", path, error))
     }
 
-    async fn write(&self, path: &str, stream: ByteStream) -> Result<()> {
-        on_driver!(self, driver => driver.write(path, stream).await).map_err(|error| self.failed("write", path, error))
+    async fn read_span(&self, path: &str, span: Span) -> Result<ReadFile> {
+        if span.is_empty() {
+            return Ok(ReadFile {
+                metadata: self.metadata(path).await?,
+                stream: Box::pin(futures_util::stream::empty()),
+            });
+        }
+
+        let mut file = self.read_range(path, span.header().as_deref()).await?;
+        let (start, length) = span.within(file.metadata.size);
+        file.stream = if length == 0 {
+            Box::pin(futures_util::stream::empty())
+        } else {
+            // The driver starts the stream at the range, but a local disk reads on to the file's end...
+            debug_assert!(start == span.start, "a range that selects bytes starts within the file");
+            super::web::slice(file.stream, 0, length)
+        };
+
+        Ok(file)
+    }
+
+    async fn write(&self, path: &str, stream: ByteStream, options: &WriteOptions) -> Result<()> {
+        on_driver!(self, driver => driver.write(path, stream, options).await)
+            .map_err(|error| self.failed("write", path, error))
     }
 
     async fn metadata(&self, path: &str) -> Result<Metadata> {
@@ -1032,6 +1184,53 @@ impl Store {
     }
 }
 
+/// The byte offsets that a [`Disk::read_range`] selects: from `start` up to `end`, or to the end
+/// of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    start: u64,
+    end: Option<u64>,
+}
+
+impl Span {
+    fn new(range: &impl RangeBounds<u64>) -> Self {
+        // No file reaches the last offset, so an end past it is the end of the file...
+        let start = match range.start_bound() {
+            Bound::Included(start) => *start,
+            Bound::Excluded(start) => start.saturating_add(1),
+            Bound::Unbounded => 0,
+        };
+        let end = match range.end_bound() {
+            Bound::Included(end) => end.checked_add(1),
+            Bound::Excluded(end) => Some(*end),
+            Bound::Unbounded => None,
+        };
+
+        Self { start, end }
+    }
+
+    fn is_empty(self) -> bool {
+        self.end.is_some_and(|end| end <= self.start)
+    }
+
+    /// The `Range` header that selects the span, or `None` when it's the whole file.
+    fn header(self) -> Option<String> {
+        match self {
+            Self { start: 0, end: None } => None,
+            Self { start, end: None } => Some(format!("bytes={start}-")),
+            Self { start, end: Some(end) } => Some(format!("bytes={start}-{}", end.saturating_sub(1))),
+        }
+    }
+
+    /// The first offset and the number of the span's bytes in a file of `size` bytes.
+    fn within(self, size: u64) -> (u64, u64) {
+        let start = self.start.min(size);
+        let end = self.end.unwrap_or(size).min(size);
+
+        (start, end.saturating_sub(start))
+    }
+}
+
 /// The name prefix of a local write's temporary file, which paths can't use.
 pub(super) const TEMPORARY_PREFIX: &str = ".laravel-storage-";
 
@@ -1103,5 +1302,40 @@ impl Contents for &Bytes {
 impl<const N: usize> Contents for &[u8; N] {
     fn into_bytes(self) -> Bytes {
         Bytes::copy_from_slice(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spans_select_the_bytes_their_range_does() {
+        let excluded = (Bound::Excluded(3), Bound::Included(5));
+        for (span, header, within) in [
+            (Span::new(&(..)), None, (0, 10)),
+            (Span::new(&(0..)), None, (0, 10)),
+            (Span::new(&(4..)), Some("bytes=4-"), (4, 6)),
+            (Span::new(&(4..8)), Some("bytes=4-7"), (4, 4)),
+            (Span::new(&(4..=8)), Some("bytes=4-8"), (4, 5)),
+            (Span::new(&(..4)), Some("bytes=0-3"), (0, 4)),
+            (Span::new(&excluded), Some("bytes=4-5"), (4, 2)),
+            (Span::new(&(4..100)), Some("bytes=4-99"), (4, 6)),
+            (Span::new(&(10..20)), Some("bytes=10-19"), (10, 0)),
+            (Span::new(&(2..=u64::MAX)), Some("bytes=2-"), (2, 8)),
+        ] {
+            assert!(!span.is_empty(), "{span:?}");
+            assert_eq!(span.header().as_deref(), header, "{span:?}");
+            assert_eq!(span.within(10), within, "{span:?}");
+        }
+        assert_eq!(Span::new(&(..)).within(0), (0, 0));
+    }
+
+    #[test]
+    fn empty_and_reversed_spans_select_nothing() {
+        for (start, end) in [(4, 4), (0, 0), (7, 3)] {
+            let span = Span::new(&(start..end));
+            assert!(span.is_empty(), "{span:?}");
+        }
     }
 }

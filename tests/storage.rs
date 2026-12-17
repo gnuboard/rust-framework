@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt};
 use laravel::config::filesystems::{Filesystems, LocalDisk, ReadThroughDisk};
-use laravel::storage::{Disk, InvalidPath, NotFound, StorageManager, TooLarge};
+use laravel::storage::{Disk, InvalidPath, NotFound, StorageManager, TooLarge, WriteOptions};
 
 fn application() -> laravel::Application {
     laravel::Application::configure()
@@ -267,6 +267,112 @@ async fn a_blocked_file_open_does_not_block_the_request_worker() {
         unblock.join().unwrap(),
         "a blocked filesystem open stalled the Tokio worker"
     );
+}
+
+async fn read_all(mut file: laravel::storage::ReadFile) -> String {
+    let mut contents = Vec::new();
+    while let Some(chunk) = file.stream.next().await {
+        contents.extend_from_slice(&chunk.unwrap());
+    }
+
+    String::from_utf8(contents).unwrap()
+}
+
+#[laravel::test(app = crate::storage::application)]
+async fn ranges_read_part_of_a_local_file(_app: laravel::Application) {
+    let (_root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    disk.put("digits.txt", "0123456789").await.unwrap();
+    disk.put("empty.txt", "").await.unwrap();
+
+    assert_eq!(
+        read_all(disk.read_range("digits.txt", ..).await.unwrap()).await,
+        "0123456789"
+    );
+    assert_eq!(
+        read_all(disk.read_range("digits.txt", 2..5).await.unwrap()).await,
+        "234"
+    );
+    assert_eq!(
+        read_all(disk.read_range("digits.txt", 2..=5).await.unwrap()).await,
+        "2345"
+    );
+    assert_eq!(read_all(disk.read_range("digits.txt", ..3).await.unwrap()).await, "012");
+    assert_eq!(read_all(disk.read_range("digits.txt", 9..).await.unwrap()).await, "9");
+    // An end past the file's stops there, and a start at or past it reads nothing...
+    assert_eq!(
+        read_all(disk.read_range("digits.txt", 7..100).await.unwrap()).await,
+        "789"
+    );
+    assert_eq!(
+        read_all(disk.read_range("digits.txt", 7..=u64::MAX).await.unwrap()).await,
+        "789"
+    );
+    assert_eq!(read_all(disk.read_range("digits.txt", 10..).await.unwrap()).await, "");
+    for (start, end) in [(50, 60), (4, 4), (7, 3)] {
+        assert_eq!(
+            read_all(disk.read_range("digits.txt", start..end).await.unwrap()).await,
+            ""
+        );
+    }
+    assert_eq!(read_all(disk.read_range("empty.txt", ..).await.unwrap()).await, "");
+    assert_eq!(read_all(disk.read_range("empty.txt", 0..5).await.unwrap()).await, "");
+
+    let part = disk.read_range("digits.txt", 2..5).await.unwrap();
+    assert_eq!(part.metadata.size, 10, "the metadata describes the whole file");
+    assert_eq!(part.metadata.content_type.as_deref(), Some("text/plain"));
+
+    for (start, end) in [(0, 5), (4, 4)] {
+        let missing = disk.read_range("missing.txt", start..end).await.unwrap_err();
+        assert!(missing.is::<NotFound>(), "{missing}");
+    }
+    let outside = disk.read_range("../digits.txt", ..).await.unwrap_err();
+    assert!(outside.is::<InvalidPath>(), "{outside}");
+}
+
+#[laravel::test(app = crate::storage::application)]
+async fn ranges_of_a_fallbacks_file_do_not_promote_it(_app: laravel::Application) {
+    let (_root, manager) = fixture();
+    let primary = manager.disk("primary").unwrap();
+    let through = manager.disk("through").unwrap();
+    manager
+        .disk("fallback")
+        .unwrap()
+        .put("file.txt", "fallback")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        read_all(through.read_range("file.txt", 4..).await.unwrap()).await,
+        "back"
+    );
+    assert!(primary.missing("file.txt").await.unwrap());
+    primary.put("file.txt", "primary").await.unwrap();
+    assert_eq!(
+        read_all(through.read_range("file.txt", ..4).await.unwrap()).await,
+        "prim"
+    );
+    let missing = through.read_range("missing.txt", ..4).await.unwrap_err();
+    assert!(missing.is::<NotFound>(), "{missing}");
+}
+
+#[laravel::test(app = crate::storage::application)]
+async fn local_disks_ignore_write_options(_app: laravel::Application) {
+    let (_root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    let options = WriteOptions::new()
+        .content_type("application/pdf")
+        .content_disposition("attachment")
+        .cache_control("no-store");
+
+    disk.put_with_options("a.txt", "put", options.clone()).await.unwrap();
+    let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"streamed"))]);
+    disk.write_stream_with_options("b.txt", chunks, options).await.unwrap();
+
+    assert_eq!(disk.get("a.txt").await.unwrap(), "put");
+    assert_eq!(disk.get("b.txt").await.unwrap(), "streamed");
+    assert_eq!(disk.mime_type("a.txt").await.unwrap().as_deref(), Some("text/plain"));
+    assert_eq!(disk.files("").try_collect::<Vec<_>>().await.unwrap().len(), 2);
 }
 
 #[laravel::test(app = crate::storage::application)]
