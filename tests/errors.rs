@@ -2382,7 +2382,8 @@ async fn turning_debug_mode_off_hides_every_detail_of_later_errors() {
                 .await
                 .assert_internal_server_error()
                 .text();
-            for detail in ["secret", "boom", "tests/errors.rs", "causes"] {
+            // The page's style sheet names the list of causes even when there is none...
+            for detail in ["secret", "boom", "tests/errors.rs", "Caused by", "\"causes\""] {
                 assert!(!text.contains(detail), "`{path}` as {accept} shows `{detail}`: {text}");
             }
         }

@@ -144,11 +144,13 @@ pub fn notify_ready() {
     };
     let message = format!("READY=1\nMAINPID={}\n", std::process::id());
     if let Err(error) = notify(socket, message.as_bytes()) {
-        tracing::warn!(
-            target: "laravel::console",
-            "Couldn't tell the supervisor at `{}` that this process is ready: {error}",
-            socket.to_string_lossy(),
-        );
+        crate::foundation::telemetry::logging(&error, || {
+            tracing::warn!(
+                target: "laravel::console",
+                "Couldn't tell the supervisor at `{}` that this process is ready: {error}",
+                socket.to_string_lossy(),
+            );
+        });
     }
 }
 
@@ -180,10 +182,12 @@ fn watch_stdin() -> watch::Receiver<bool> {
             closed.send_replace(true);
         });
     if let Err(error) = reading {
-        tracing::warn!(
-            target: "laravel::console",
-            "Couldn't watch standard input, so closing it won't stop this process: {error}",
-        );
+        crate::foundation::telemetry::logging(&error, || {
+            tracing::warn!(
+                target: "laravel::console",
+                "Couldn't watch standard input, so closing it won't stop this process: {error}",
+            );
+        });
     }
     receiver
 }

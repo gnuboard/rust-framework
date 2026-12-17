@@ -296,7 +296,9 @@ impl TrustProxies {
                 Ok(Self::All) => return Self::All,
                 Ok(Self::Networks(parsed)) => networks.extend(parsed),
                 Ok(Self::Unset) => {}
-                Err(error) => tracing::debug!(%error, "skipping a trusted proxy that can't be read"),
+                Err(error) => crate::foundation::telemetry::logging(&error, || {
+                    tracing::debug!(%error, "skipping a trusted proxy that can't be read");
+                }),
             }
         }
 
