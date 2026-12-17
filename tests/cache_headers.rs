@@ -47,6 +47,100 @@ fn app() -> Application {
         .create()
 }
 
+#[tokio::test]
+async fn the_remaining_directives_are_written_and_merged() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                let headers = || {
+                    CacheHeaders::new()
+                        .no_transform()
+                        .proxy_revalidate()
+                        .stale_while_revalidate(Duration::from_millis(60_999))
+                        .stale_if_error(1.day())
+                };
+                route.get("/plain", || async { "plain" }).middleware(headers());
+                route
+                    .get("/merged", || async {
+                        ([(header::CACHE_CONTROL, "stale-if-error=5, public")], "merged")
+                    })
+                    .middleware(headers().stale_if_error(0.seconds()).merging());
+            });
+        })
+        .create();
+
+    app.get("/api/plain").await.assert_header(
+        "cache-control",
+        "no-transform, proxy-revalidate, stale-while-revalidate=60, stale-if-error=86400",
+    );
+    app.get("/api/merged").await.assert_header(
+        "cache-control",
+        "stale-if-error=0, public, no-transform, proxy-revalidate, stale-while-revalidate=60",
+    );
+}
+
+#[tokio::test]
+async fn a_given_etag_is_quoted_and_answers_not_modified() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route
+                    .get("/release", || async { ([(header::ETAG, "\"own\"")], "release") })
+                    .middleware(CacheHeaders::new().etag_value("v2").etag());
+                route
+                    .get("/weak", || async { Streamed::new(laravel::stream::iter(["a", "b"])) })
+                    .middleware(CacheHeaders::new().etag_value("W/\"v3\""));
+                route
+                    .get("/quoted", || async { "quoted" })
+                    .middleware(CacheHeaders::new().etag_value("\"v4\""));
+                route
+                    .get("/missing", || async { Err::<(), _>(laravel::abort(404)) })
+                    .middleware(CacheHeaders::new().etag_value("v5"));
+            });
+        })
+        .create();
+
+    // The given tag replaces the handler's...
+    app.get("/api/release")
+        .await
+        .assert_ok()
+        .assert_header("etag", "\"v2\"")
+        .assert_see("release");
+    let again = app
+        .get("/api/release")
+        .header("if-none-match", "\"v1\", W/\"v2\"")
+        .await;
+    again
+        .assert_status(304)
+        .assert_header("etag", "\"v2\"")
+        .assert_header_missing("content-type");
+    assert!(again.text().is_empty());
+    app.get("/api/release")
+        .header("if-none-match", "\"own\"")
+        .await
+        .assert_ok();
+
+    // ...streams get one too, weak tags stay weak, and quoted ones aren't quoted twice.
+    app.get("/api/weak")
+        .await
+        .assert_header("etag", "W/\"v3\"")
+        .assert_see("ab");
+    app.get("/api/weak")
+        .header("if-none-match", "\"v3\"")
+        .await
+        .assert_status(304);
+    app.get("/api/quoted").await.assert_header("etag", "\"v4\"");
+    app.get("/api/missing").await.assert_header_missing("etag");
+}
+
+#[test]
+#[should_panic(expected = "isn't a valid ETag")]
+fn an_etag_with_a_line_break_is_a_mistake() {
+    let _ = CacheHeaders::new().etag_value("v2\r\nset-cookie: a=b");
+}
+
 const CHANGED: &str = "Mon, 05 Oct 2026 09:00:00 GMT";
 
 fn revalidating() -> Application {

@@ -40,7 +40,8 @@ use crate::http::{Request, Response};
 /// With `etag`, a `200` response whose body is in memory and at most 1 MB gets an `ETag` computed
 /// from its contents, unless it already has one. A request whose `If-None-Match` header lists that
 /// tag gets a `304 Not Modified` response with no body. An Inertia page gets its tag once it's
-/// rendered. Streamed responses and files get no tag.
+/// rendered. Streamed responses and files get no tag. [`etag_value`](CacheHeaders::etag_value)
+/// tags every successful response with a tag of your own instead.
 ///
 /// The `web` group sets cookies on its responses, such as the session cookie, and shared caches
 /// shouldn't keep a response that sets cookies. Use `public` only on routes outside the `web`
@@ -55,7 +56,12 @@ pub struct CacheHeaders {
     max_age: Option<Duration>,
     s_maxage: Option<Duration>,
     immutable: bool,
+    no_transform: bool,
+    proxy_revalidate: bool,
+    stale_while_revalidate: Option<Duration>,
+    stale_if_error: Option<Duration>,
     etag: bool,
+    given_etag: Option<HeaderValue>,
     last_modified: Option<Timestamp>,
     merge: bool,
 }
@@ -112,6 +118,20 @@ impl CacheHeaders {
         self
     }
 
+    /// Add `no-transform`, so proxies must not change the response, such as by recompressing an
+    /// image.
+    pub fn no_transform(mut self) -> Self {
+        self.no_transform = true;
+        self
+    }
+
+    /// Add `proxy-revalidate`, so shared caches must check with the server once the response is
+    /// stale. Unlike [`must_revalidate`](Self::must_revalidate), it doesn't bind browsers.
+    pub fn proxy_revalidate(mut self) -> Self {
+        self.proxy_revalidate = true;
+        self
+    }
+
     /// Set `max-age`, how long the response stays fresh, such as `5.minutes()`. The header holds
     /// whole seconds, rounded down. When you call this more than once, the last age wins.
     pub fn max_age(mut self, age: impl Into<ZonedDateTimeArithmetic>) -> Self {
@@ -126,10 +146,70 @@ impl CacheHeaders {
         self
     }
 
+    /// Set `stale-while-revalidate`, how long after the response goes stale a cache may still serve
+    /// it while it fetches a new one in the background. The header holds whole seconds, rounded
+    /// down. When you call this more than once, the last age wins.
+    ///
+    /// ```
+    /// use laravel::http::middleware::CacheHeaders;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let headers = CacheHeaders::new()
+    ///     .public()
+    ///     .max_age(5.minutes())
+    ///     .stale_while_revalidate(1.minute())
+    ///     .stale_if_error(1.day());
+    /// ```
+    pub fn stale_while_revalidate(mut self, age: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.stale_while_revalidate = Some(crate::clock::exact_duration(age));
+        self
+    }
+
+    /// Set `stale-if-error`, how long after the response goes stale a cache may still serve it when
+    /// the server answers with an error. The header holds whole seconds, rounded down. When you
+    /// call this more than once, the last age wins.
+    pub fn stale_if_error(mut self, age: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.stale_if_error = Some(crate::clock::exact_duration(age));
+        self
+    }
+
     /// Give responses an `ETag` computed from their contents, and answer a request whose
     /// `If-None-Match` header lists that tag with a `304 Not Modified`.
     pub const fn etag(mut self) -> Self {
         self.etag = true;
+        self
+    }
+
+    /// Give every response this `ETag`, such as a release's version, and answer a request whose
+    /// `If-None-Match` header lists it with a `304 Not Modified`, as PHP Laravel's `etag=value`
+    /// option does.
+    ///
+    /// The tag is put in double quotes unless it has them already, as `"v2"` and the weak tag
+    /// `W/"v2"` do. It replaces an `ETag` that the handler set, and [`etag`](Self::etag) computes
+    /// none beside it. Streamed responses, files, and responses of any size get it too.
+    ///
+    /// ```
+    /// use laravel::http::middleware::CacheHeaders;
+    ///
+    /// let headers = CacheHeaders::new().public().etag_value("v2");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the tag can't be a header's value, such as one with a line break. Routes are
+    /// registered when the application starts, so this panic happens at startup.
+    #[track_caller]
+    pub fn etag_value(mut self, tag: impl AsRef<str>) -> Self {
+        let tag = tag.as_ref();
+        let quoted = if tag.starts_with('"') || tag.starts_with("W/\"") {
+            tag.to_owned()
+        } else {
+            format!("\"{tag}\"")
+        };
+        match HeaderValue::from_str(&quoted) {
+            Ok(value) => self.given_etag = Some(value),
+            Err(_) => panic!("`{}` isn't a valid ETag", tag.escape_debug()),
+        }
         self
     }
 
@@ -182,6 +262,18 @@ impl CacheHeaders {
         }
         if self.immutable {
             directives.push(("immutable", None));
+        }
+        if self.no_transform {
+            directives.push(("no-transform", None));
+        }
+        if self.proxy_revalidate {
+            directives.push(("proxy-revalidate", None));
+        }
+        if let Some(age) = self.stale_while_revalidate {
+            directives.push(("stale-while-revalidate", Some(age.as_secs().to_string())));
+        }
+        if let Some(age) = self.stale_if_error {
+            directives.push(("stale-if-error", Some(age.as_secs().to_string())));
         }
 
         directives
@@ -401,15 +493,21 @@ impl Middleware for CacheHeaders {
             response.headers_mut().insert(header::LAST_MODIFIED, value);
         }
 
-        if self.etag {
+        if self.etag || self.given_etag.is_some() {
             // Inertia renders its page after the route's middleware, so tag the page after rendering...
             #[cfg(feature = "inertia")]
             if ::inertia::axum::is_render(&response) {
-                response.extensions_mut().insert(PendingEtag(if_none_match));
+                response.extensions_mut().insert(PendingEtag {
+                    given: self.given_etag.clone(),
+                    if_none_match,
+                });
                 return Ok(response);
             }
 
-            response = tag(response, if_none_match.as_deref()).await?;
+            response = match &self.given_etag {
+                Some(etag) => tag_as(response, etag, if_none_match.as_deref()),
+                None => tag(response, if_none_match.as_deref()).await?,
+            };
         }
 
         // The tags decide when the request sends them and the response has one...
@@ -464,14 +562,35 @@ fn not_modified(response: Response) -> Response {
 
 #[cfg(feature = "inertia")]
 #[derive(Debug, Clone)]
-struct PendingEtag(Option<String>);
+struct PendingEtag {
+    given: Option<HeaderValue>,
+    if_none_match: Option<String>,
+}
 
 #[cfg(feature = "inertia")]
 pub(crate) async fn tag_rendered(mut response: Response) -> Result<Response> {
     match response.extensions_mut().remove::<PendingEtag>() {
-        Some(PendingEtag(if_none_match)) => tag(response, if_none_match.as_deref()).await,
+        Some(PendingEtag {
+            given: Some(etag),
+            if_none_match,
+        }) => Ok(tag_as(response, &etag, if_none_match.as_deref())),
+        Some(PendingEtag {
+            given: None,
+            if_none_match,
+        }) => tag(response, if_none_match.as_deref()).await,
         None => Ok(response),
     }
+}
+
+/// The response with the tag `etag`, or `304 Not Modified` when the request lists that tag.
+fn tag_as(mut response: Response, etag: &HeaderValue, if_none_match: Option<&str>) -> Response {
+    response.headers_mut().insert(header::ETAG, etag.clone());
+
+    let matches = match (if_none_match, etag.to_str()) {
+        (Some(tags), Ok(etag)) => matches_etag(tags, etag.trim_start_matches("W/")),
+        _ => false,
+    };
+    if matches { not_modified(response) } else { response }
 }
 
 async fn tag(response: Response, if_none_match: Option<&str>) -> Result<Response> {
