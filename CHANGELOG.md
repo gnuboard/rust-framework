@@ -1,6 +1,31 @@
 # Laravel Rust Changelog
 
-## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.3.0...0.x)
+## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.4.0...0.x)
+
+### Lost database connections
+
+Before reusing a database connection, Laravel now pings it if it has been idle for more than one second instead of one minute. Laravel sends no pings while the pool is idle.
+
+Laravel now retries reads and writes once on a new connection if the database connection drops. Remove calls to `retry_on_lost_connection()`. Laravel skips the retry for cursors and queries inside transactions. If the database committed a write before the connection dropped, the retry can apply it twice.
+
+### Added
+
+* A process manager can [restart the server without dropping connections](docs/deployment.md#restarting-without-dropping-connections). `serve` and `reverb:start` accept connections on a socket passed with `LISTEN_FDS`, the long-running commands report readiness to `NOTIFY_SOCKET`, and `LARAVEL_STOP_ON_STDIN_CLOSE=1` stops them gracefully once standard input closes, which also works on Windows.
+* [`Schema::tables`](docs/schema.md#inspecting-the-schema) returns each table's `size` in bytes on MySQL and MariaDB.
+* [`console::command_crate`](docs/console.md#registering-commands) returns the crate that defines a command, whether the command is a function or a struct.
+* `Console::notify_ready` lets [a long-running command of your own](docs/deployment.md#restarting-without-dropping-connections) tell its process manager that it's ready. `console::shutdown_signal` waits for Ctrl+C or `SIGTERM` in code without a `Console`.
+* `SERVER_IGNORE_INVALID_JSON` treats [a malformed JSON body](docs/requests.md#the-raw-body-and-json) as no input, as PHP Laravel does, instead of responding with `400`.
+* [Parameter constraints](docs/routing.md#restricting-parameter-values), such as `where_number("id")` and `where_matches("name", "[a-z]+")`, leave a request whose value doesn't fit to the next route that matches.
+* `queue::manager().pause_workers_asking(..)` lets your application [pause its workers](docs/queues.md#pausing-workers-from-your-application), such as during maintenance. `queue:work --force` takes jobs anyway.
+* `SERVER_VALIDATE_LISTS_LIKE_PHP_LARAVEL` checks [the items of a list that failed its own rules](docs/validation.md#database-records), and orders their errors, as PHP Laravel does.
+
+### Changed
+
+* `.env` files now [follow PHP Laravel's syntax](docs/configuration.md#environment-configuration). Only `${NAME}` refers to a variable, so a password such as `pa$sword` or `abc$` reads as written. The [upgrade guide](docs/upgrade.md#unreleased) lists what else reads differently.
+* `Console::is_interactive` returns `true` in a test that [scripts answers](docs/console.md#testing-commands), so you can test what a command asks only when someone is there to answer.
+* Route parameters such as `{user}` no longer accept a value with [an encoded slash](docs/routing.md#encoded-slashes). Read the [upgrade guide](docs/upgrade.md#unreleased) if your routes need one.
+
+## [v0.4.0](https://github.com/laravel/rust-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 
 ### Unique jobs
 
@@ -51,27 +76,17 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * [Social login](docs/social-login.md#dynamic-client-credentials) can use a different OAuth client and callback URL for each login, such as a client stored in your database. Pass it to `social::provider(..).client(..)` before `redirect()` and `user()`. [#1205](https://github.com/laravel/rust-framework/pull/1205)
 * `#[derive(laravel::Enum)]` exposes `VARIANTS` in declaration order. [#439](https://github.com/laravel/rust-framework/pull/439)
 * Packages can [register additional service providers](docs/packages.md#registering-additional-providers) without asking applications to register each one. [#976](https://github.com/laravel/rust-framework/pull/976)
-* A process manager can [restart the server without dropping connections](docs/deployment.md#restarting-without-dropping-connections). `serve` and `reverb:start` accept connections on a socket passed with `LISTEN_FDS`, the long-running commands report readiness to `NOTIFY_SOCKET`, and `LARAVEL_STOP_ON_STDIN_CLOSE=1` stops them gracefully once standard input closes, which also works on Windows.
-* [`Schema::tables`](docs/schema.md#inspecting-the-schema) returns each table's `size` in bytes on MySQL and MariaDB.
-* [`console::command_crate`](docs/console.md#registering-commands) returns the crate that defines a command, whether the command is a function or a struct.
-* `Console::notify_ready` lets [a long-running command of your own](docs/deployment.md#restarting-without-dropping-connections) tell its process manager that it's ready. `console::shutdown_signal` waits for Ctrl+C or `SIGTERM` in code without a `Console`.
-* `SERVER_IGNORE_INVALID_JSON` treats [a malformed JSON body](docs/requests.md#the-raw-body-and-json) as no input, as PHP Laravel does, instead of responding with `400`.
-* [Parameter constraints](docs/routing.md#restricting-parameter-values), such as `where_number("id")` and `where_matches("name", "[a-z]+")`, leave a request whose value doesn't fit to the next route that matches.
-* `queue::manager().pause_workers_asking(..)` lets your application [pause its workers](docs/queues.md#pausing-workers-from-your-application), such as during maintenance. `queue:work --force` takes jobs anyway.
-* `SERVER_VALIDATE_LISTS_LIKE_PHP_LARAVEL` checks [the items of a list that failed its own rules](docs/validation.md#database-records), and orders their errors, as PHP Laravel does.
+* [Reverb middleware](docs/websockets.md#middleware) runs in front of the `reverb:start` server. Register it with `with_reverb(|reverb, _| { reverb.middleware(...); })`. It takes the same `#[middleware]` functions as `with_middleware` and runs before the WebSocket upgrade and the HTTP API. [#1163](https://github.com/laravel/rust-framework/pull/1163)
 * [`console.search`](docs/console.md#searching) runs a query each time the user types and returns the value of the result they pick, such as a user's ID. Commands no longer need to load every record into a `choice` menu. Tests answer it with `expects_search`.
 
 ### Changed
 
 * [Transactions](docs/database.md#transactions) on writable SQLite connections now use `BEGIN IMMEDIATE` so competing writers wait before reading data they plan to update. [#1208](https://github.com/laravel/rust-framework/pull/1208)
-* `one_of`, `not_one_of`, `contains`, and `doesnt_contain` now take an array in `#[validate]` attributes, including for a single value. You can pass [enum variants](docs/validation.md#enum-and-id-fields) directly. See the [upgrade guide](docs/upgrade.md#unreleased). [#1201](https://github.com/laravel/rust-framework/pull/1201)
-* `laravel::str::Ulid` now displays and stores lowercase values. Check the [upgrade guide](docs/upgrade.md#unreleased) before querying existing uppercase keys on case-sensitive databases. The guide also covers models that already use the name `load_where`. [#988](https://github.com/laravel/rust-framework/pull/988), [#1111](https://github.com/laravel/rust-framework/pull/1111)
+* `one_of`, `not_one_of`, `contains`, and `doesnt_contain` now take an array in `#[validate]` attributes, including for a single value. You can pass [enum variants](docs/validation.md#enum-and-id-fields) directly. See the [upgrade guide](docs/upgrade.md#v0-4-0). [#1201](https://github.com/laravel/rust-framework/pull/1201)
+* `laravel::str::Ulid` now displays and stores lowercase values. Check the [upgrade guide](docs/upgrade.md#v0-4-0) before querying existing uppercase keys on case-sensitive databases. The guide also covers models that already use the name `load_where`. [#988](https://github.com/laravel/rust-framework/pull/988), [#1111](https://github.com/laravel/rust-framework/pull/1111)
 * `first_or_create` and `update_or_create` now require a lookup condition at compile time. [#1066](https://github.com/laravel/rust-framework/pull/1066)
 * `queue:clear` asks for confirmation in production. Pass `--force` in unattended scripts. [#826](https://github.com/laravel/rust-framework/pull/826)
-* `.env` files now [follow PHP Laravel's syntax](docs/configuration.md#environment-configuration). Only `${NAME}` refers to a variable, so a password such as `pa$sword` or `abc$` reads as written. The [upgrade guide](docs/upgrade.md#unreleased) lists what else reads differently.
 * `Decimal::round` rounds halfway values away from zero. [#386](https://github.com/laravel/rust-framework/pull/386)
-* `Console::is_interactive` returns `true` in a test that [scripts answers](docs/console.md#testing-commands), so you can test what a command asks only when someone is there to answer.
-* Route parameters such as `{user}` no longer accept a value with [an encoded slash](docs/routing.md#encoded-slashes). Read the [upgrade guide](docs/upgrade.md#unreleased) if your routes need one.
 * Multipart bodies not read as a Laravel form, such as with Axum's `Multipart`, are now held to `LimitBody` instead of `LimitUploads`.
 
 ### Fixed

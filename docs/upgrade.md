@@ -9,6 +9,18 @@ When upgrading across multiple versions, apply each version section between your
 <a name="unreleased"></a>
 ## Unreleased
 
+### Behavioral changes and optional cleanups
+
+- **Encoded slashes in route parameters.** A route such as `/users/{user}` no longer matches a value with an encoded slash, such as `/users/a%2Fb`, as in PHP Laravel. A handler that uses the value as a file name, for example, can't be led to another directory. If a route needs such values, [allow them](routing.md#encoded-slashes) with `where_matches("user", ".*")`, or use a wildcard parameter.
+- **`.env` syntax.** Laravel now reads `.env` by the same rules as PHP Laravel. Check your file for lines that read differently:
+    - `$NAME` without braces stays as written. Write `${NAME}` to refer to a variable.
+    - `${NAME}` stays as written when the variable isn't set, instead of becoming empty.
+    - In an unquoted value, a `#` starts a comment even without a space before it, and a backslash is an ordinary character.
+    - When a variable is assigned more than once, the last assignment wins instead of the first.
+
+<a name="v0-4-0"></a>
+## v0.4.0
+
 ### Breaking API changes
 
 #### Validation rules take an array of choices
@@ -48,12 +60,6 @@ Keys that earlier versions stored are in uppercase, and a `Ulid` is now bound in
 ### Behavioral changes and optional cleanups
 
 - **Remember me.** Laravel now checks the expiration date in each "remember me" cookie. Cookies from earlier versions have no expiration date in their contents, so users who selected "remember me" will need to sign in again when their sessions expire.
-- **Encoded slashes in route parameters.** A route such as `/users/{user}` no longer matches a value with an encoded slash, such as `/users/a%2Fb`, as in PHP Laravel. A handler that uses the value as a file name, for example, can't be led to another directory. If a route needs such values, [allow them](routing.md#encoded-slashes) with `where_matches("user", ".*")`, or use a wildcard parameter.
-- **`.env` syntax.** Laravel now reads `.env` by the same rules as PHP Laravel. Check your file for lines that read differently:
-    - `$NAME` without braces stays as written. Write `${NAME}` to refer to a variable.
-    - `${NAME}` stays as written when the variable isn't set, instead of becoming empty.
-    - In an unquoted value, a `#` starts a comment even without a space before it, and a backslash is an ordinary character.
-    - When a variable is assigned more than once, the last assignment wins instead of the first.
 
 ---
 
