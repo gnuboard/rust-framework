@@ -1,6 +1,7 @@
 //! Query diagnostics, listeners, guards, error context, and error classification helpers.
 
 use std::panic::Location;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::Result;
@@ -8,12 +9,14 @@ use crate::error::ErrorInternals as _;
 use crate::time::ExactDuration;
 
 use super::driver::DatabaseError;
-use super::{Connection, DatabaseManager, Driver, Entry};
+use super::raw_sql::raw_sql;
+use super::{Connection, DatabaseManager, Driver, Entry, Value};
 
 /// A bound value as query listeners see it.
 ///
-/// A listener always sees the value's Rust type. It sees the value itself only when the query bound
-/// it with `bind_visible`.
+/// A listener always sees the value's Rust type. It sees the value itself here only when the query
+/// bound it with `bind_visible`. To see every query's values, check out
+/// [`show_bound_values`](super::show_bound_values).
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Binding {
@@ -47,9 +50,73 @@ pub struct QueryInfo {
     /// Where the application built the query, such as its `db::query!` call. A transaction's begin,
     /// commit, rollback, or savepoint points inside Laravel.
     pub location: &'static Location<'static>,
+    /// The bound values, while the application shows them to listeners.
+    pub(super) values: ShownValues,
+}
+
+/// The bound values of a query, or nothing unless the application
+/// [shows them](DatabaseManager::show_bound_values). Debug output never holds them.
+#[derive(Clone, Default)]
+pub(super) struct ShownValues(Option<Arc<Shown>>);
+
+struct Shown {
+    values: Vec<Value<'static>>,
+    /// How many digits of a second's fraction the connection sends.
+    precision: u8,
+}
+
+impl std::fmt::Debug for ShownValues {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(if self.0.is_some() {
+            "[shown to listeners]"
+        } else {
+            "[hidden]"
+        })
+    }
 }
 
 impl QueryInfo {
+    /// The bound values in placeholder order, or `None` unless the application
+    /// [shows them](super::show_bound_values).
+    ///
+    /// The values may be password hashes, tokens, or personal data, so take care where they go.
+    #[must_use]
+    pub fn values(&self) -> Option<&[Value<'static>]> {
+        self.values.0.as_deref().map(|shown| shown.values.as_slice())
+    }
+
+    /// The SQL with the bound values written in place of its placeholders, as PHP Laravel's
+    /// `QueryExecuted::toRawSql` returns it, or `None` unless the application
+    /// [shows the values](super::show_bound_values).
+    ///
+    /// ```
+    /// # #[cfg(feature = "database-sqlite")]
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> laravel::Result<()> {
+    /// use laravel::config::database::{ConnectionConfig, Database};
+    /// use laravel::db::DatabaseManager;
+    ///
+    /// let manager = DatabaseManager::new(&Database::default(), "/tmp");
+    /// manager.show_bound_values(true);
+    /// manager.listen(|query| {
+    ///     assert_eq!(query.to_raw_sql().as_deref(), Some("select 'O''Brien', 7"));
+    /// });
+    ///
+    /// let connection = manager.connect(ConnectionConfig::new("sqlite::memory:"))?;
+    /// connection.query("select ?, ?").bind("O'Brien").bind(7).select().await?;
+    /// # Ok(()) }
+    /// # #[cfg(not(feature = "database-sqlite"))]
+    /// # fn main() {}
+    /// ```
+    ///
+    /// The text is for people to read, such as in a log. Run the query with its bindings instead.
+    #[must_use]
+    pub fn to_raw_sql(&self) -> Option<String> {
+        let shown = self.values.0.as_deref()?;
+
+        Some(raw_sql(self.driver, &self.sql, &shown.values, shown.precision))
+    }
+
     /// The query's error, located where the application built the query.
     pub(super) fn error(&self, error: DatabaseError) -> crate::Error {
         let reason = match error.as_server_error() {
@@ -58,7 +125,10 @@ impl QueryInfo {
         };
         let context = QueryError {
             reason,
-            query: self.clone(),
+            query: Self {
+                values: ShownValues::default(),
+                ..self.clone()
+            },
         };
 
         self.locate(crate::Error::wrap(error, context).stating_its_causes())
@@ -143,11 +213,14 @@ struct Hooks {
 }
 
 #[derive(Default)]
-pub(super) struct Diagnostics(Mutex<Hooks>);
+pub(super) struct Diagnostics {
+    hooks: Mutex<Hooks>,
+    shows_values: AtomicBool,
+}
 
 impl Diagnostics {
     fn hooks(&self) -> MutexGuard<'_, Hooks> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.hooks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn listen(&self, callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
@@ -169,6 +242,18 @@ impl Entry {
             callback(&self.name, level)?;
         }
         Ok(())
+    }
+
+    /// The query's values for its listeners, when the application shows them.
+    pub(super) fn shown_values(&self, values: &[Value<'static>]) -> ShownValues {
+        if !self.global_diagnostics.shows_values.load(Ordering::Relaxed) {
+            return ShownValues::default();
+        }
+
+        ShownValues(Some(Arc::new(Shown {
+            values: values.to_vec(),
+            precision: self.config.time_precision,
+        })))
     }
 
     pub(super) fn before_query(&self, info: &QueryInfo) -> Result<()> {
@@ -205,6 +290,12 @@ impl DatabaseManager {
     /// Call `callback` after each successful query on every connection. See [`db::listen`](super::listen).
     pub fn listen(&self, callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
         self.diagnostics.listen(callback);
+    }
+
+    /// Show the bound values of queries on every connection to query listeners, or hide them
+    /// again. See [`db::show_bound_values`](super::show_bound_values).
+    pub fn show_bound_values(&self, show: bool) {
+        self.diagnostics.shows_values.store(show, Ordering::Relaxed);
     }
 
     /// Call `callback` before every query on every connection runs, before the query acquires a

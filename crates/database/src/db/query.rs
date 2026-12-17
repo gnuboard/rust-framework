@@ -16,6 +16,7 @@ use crate::context::Internals as _;
 use crate::error::ErrorInternals as _;
 use crate::{Error, Result};
 
+use super::diagnostics::ShownValues;
 #[cfg(any(feature = "database-mysql", feature = "database-sqlite"))]
 use super::driver::LastInsertId;
 use super::driver::{DatabaseError, DriverConn, DriverResult};
@@ -957,6 +958,10 @@ fn start(ready: &mut ReadyQuery<'_>, read: bool) -> Result<(QueryInfo, Arc<Entry
         joined_transaction: false,
         elapsed: crate::time::ExactDuration::default(),
         location: ready.location,
+        values: match &ready.params {
+            Ok(params) => entry.shown_values(params),
+            Err(_) => ShownValues::default(),
+        },
     };
     ready.source.resolve(&info.sql).map_err(|error| info.locate(error))?;
     info.joined_transaction = ready.source.joined();

@@ -15,6 +15,7 @@ mod literal;
 pub mod migrations;
 mod pools;
 mod query;
+mod raw_sql;
 mod row;
 mod sanitize;
 pub(crate) use laravel_core::db::routing;
@@ -620,6 +621,38 @@ where
 #[track_caller]
 pub fn listen(callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
     manager().listen(callback);
+}
+
+/// Show the bound values of every query to query listeners, or hide them again.
+///
+/// Values are hidden until you call this with `true`, and each query asks again, so an
+/// application can switch them on and off while it runs. While they're shown,
+/// [`QueryInfo::values`] and [`QueryInfo::to_raw_sql`] return them to callbacks given to [`listen`]
+/// and [`DatabaseManager::before_executing`]. Errors, traces, and `Debug` output never hold them.
+///
+/// The values include whatever the application binds, such as password hashes, tokens, and
+/// personal data. Log them only while you debug, to a file that only you can read.
+///
+/// ```no_run
+/// use laravel::db;
+///
+/// # fn boot(log_queries: bool) {
+/// db::show_bound_values(log_queries);
+/// db::listen(|query| {
+///     if let Some(sql) = query.to_raw_sql() {
+///         let milliseconds = query.elapsed.as_secs_f64() * 1000.0;
+///         tracing::info!("Query ({milliseconds:.2}ms): {sql}");
+///     }
+/// });
+/// # }
+/// ```
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[track_caller]
+pub fn show_bound_values(show: bool) {
+    manager().show_bound_values(show);
 }
 
 /// Run `future` with `name` as its default connection.

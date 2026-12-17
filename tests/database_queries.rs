@@ -279,6 +279,54 @@ async fn query_errors_preserve_native_classification_and_binding_privacy() -> la
 }
 
 #[tokio::test]
+async fn bound_values_are_shown_to_listeners_only_while_asked_for() -> laravel::Result<()> {
+    let manager = DatabaseManager::new(&Database::default(), "/tmp");
+    let mut config = ConnectionConfig::new("sqlite::memory:");
+    config.max_connections = 1;
+    let connection = manager.connect(config)?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    manager.listen({
+        let seen = Arc::clone(&seen);
+        move |query| {
+            assert!(!format!("{query:?}").contains("secret-hash"), "{query:?}");
+            assert!(query.bindings.iter().all(|binding| binding.value.is_none()));
+            assert_eq!(query.values().is_some(), query.to_raw_sql().is_some());
+            seen.lock().unwrap().push(query.to_raw_sql());
+        }
+    });
+    let query = || connection.query("select ?, ?, '?'").bind("secret-hash's").bind(7_i64);
+
+    query().select().await?;
+    manager.show_bound_values(true);
+    query().select().await?;
+    // A cursor and a transaction's commands reach listeners too...
+    assert_eq!(query().cursor().try_collect::<Vec<_>>().await?.len(), 1);
+    connection
+        .transaction(async |tx| tx.query("select ?").bind(None::<i64>).select().await)
+        .await?;
+    // ...and a failed query's error keeps the values to itself.
+    let error = connection
+        .query("select ? from missing")
+        .bind("secret-hash")
+        .select()
+        .await
+        .unwrap_err();
+    assert!(!format!("{error:?} {error}").contains("secret-hash"), "{error:?}");
+    let failed = &error.downcast_ref::<QueryError>().unwrap().query;
+    assert!(failed.values().is_none() && failed.to_raw_sql().is_none());
+    manager.show_bound_values(false);
+    query().select().await?;
+
+    let raw = || Some("select 'secret-hash''s', 7, '?'".to_owned());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[..3], [None, raw(), raw()]);
+    assert!(seen.contains(&Some("select null".to_owned())), "{seen:?}");
+    assert!(seen.contains(&Some("COMMIT".to_owned())), "{seen:?}");
+    assert_eq!(seen.last(), Some(&None));
+    Ok(())
+}
+
+#[tokio::test]
 async fn query_listeners_and_guards_preserve_context_and_reject_queries() -> laravel::Result<()> {
     let connection = connection()?;
     let app = Application::configure().replace_env(Env::default()).create();

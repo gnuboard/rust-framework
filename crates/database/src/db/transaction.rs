@@ -878,6 +878,7 @@ impl Locked {
             joined_transaction: false,
             elapsed: elapsed.into(),
             location: Location::caller(),
+            values: entry.shown_values(&[]),
         })
     }
 }

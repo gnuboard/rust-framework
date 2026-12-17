@@ -1261,6 +1261,31 @@ use laravel::time::ToSpan;
 
 The listener receives a `QueryInfo` for every successful query across all connections, including the begins, commits, rollbacks, and savepoints of [transactions](#transactions), exposing `connection`, `sql`, `elapsed`, `location`, and `bindings`. Each entry in `query.bindings` provides the parameter's Rust `type_name` while leaving `value` as `None` by default so passwords and tokens stay out of your logs.
 
+<a name="showing-bound-values"></a>
+### Showing bound values
+
+While you debug, you may want to see each query with its values, as PHP Laravel's `toRawSql` shows it. Call `db::show_bound_values(true)`, and `query.to_raw_sql()` returns the SQL with the values written into it. `query.values()` returns the values themselves, if you'd rather format them your own way:
+
+```rust
+.booted(async |_| {
+    db::show_bound_values(true);
+    db::listen(|query| {
+        if let Some(sql) = query.to_raw_sql() {
+            let milliseconds = query.elapsed.as_secs_f64() * 1000.0;
+
+            tracing::info!("Query ({milliseconds:.2}ms): {sql}");
+        }
+    });
+})
+```
+
+You can't remove a listener, but you may call `show_bound_values` again at any time, such as when an administrator flips a setting. While it's `false`, which is the default, both methods return `None`, and the values aren't copied. To keep the queries out of your main log, write them to a [channel](logging.md) of their own.
+
+> [!WARNING]
+> The values include everything your application binds, such as password hashes, session and API tokens, and personal data. Turn this on only while you debug, keep the log file private, and delete it when you're done.
+
+Only listeners and `before_executing` callbacks see the values. Errors, traces, and `Debug` output never hold them.
+
 <a name="testing"></a>
 ## Testing
 
