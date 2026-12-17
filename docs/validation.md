@@ -662,6 +662,8 @@ When your frontend sends a live validation request (identified by the `Precognit
 
 Once validation finishes, Laravel stops before calling your route handler. If the fields pass, Laravel responds with an empty `204 No Content` response; if they fail, it returns a `422` JSON response containing the error messages so Inertia can display them next to the form inputs. Because the handler itself never executes, your database writes and other side effects stay untouched, and any manual `request.validate()` calls inside the handler won't run during live validation.
 
+The response of a live validation request carries no session or `XSRF-TOKEN` cookie. An application ported from PHP Laravel may set `SERVER_PRECOGNITION_LIKE_PHP_LARAVEL` to `true` to send both, and to answer a failed validation with JSON only when the request asks for it. To learn more, check out [precognitive requests](middleware.md#precognitive-requests).
+
 <a name="validating-form-fields"></a>
 #### Validating form fields
 

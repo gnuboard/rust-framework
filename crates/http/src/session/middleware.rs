@@ -92,7 +92,18 @@ impl Middleware for StartSession {
         }
 
         if request.is_precognitive() {
-            return Ok(next.run(request).await);
+            let mut response = next.run(request).await;
+            // PHP Laravel sends the session's cookie without saving the session. The cookie driver's
+            // cookie is the session itself, so sending it would save it...
+            if shared.server.precognition_like_php_laravel && matches!(backend, Backend::Store(_)) {
+                let lifetime = session.lifetime().unwrap_or(*config.lifetime);
+                let cookie = session_cookie(&shared, &config.cookie, session.id(), lifetime).build();
+                if let Some(value) = crate::cookie::to_header(&cookie) {
+                    response.headers_mut().append(header::SET_COOKIE, value);
+                }
+            }
+
+            return Ok(response);
         }
 
         let remember = *request.method() == Method::GET

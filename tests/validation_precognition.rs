@@ -249,6 +249,104 @@ async fn precognition_preserves_flash_and_skips_handlers_in_a_group() {
         .assert_json(json!("saved"));
 }
 
+/// An application with a form that takes live validation, and the notice that `/start` flashes.
+fn live_form(driver: Driver, like_php_laravel: bool) -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = driver;
+            config.server.precognition_like_php_laravel = like_php_laravel;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/start", |request: Request| async move {
+                    request.session().unwrap().flash("notice", "saved");
+                });
+                route
+                    .post("/edit", |_: ValidRequest<Registration>| async { "saved" })
+                    .precognitive();
+                route.get("/notice", |request: Request| async move {
+                    Json(request.session().unwrap().get::<String>("notice"))
+                });
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn precognition_like_php_laravel_sends_the_cookies_without_saving_the_session() {
+    let app = live_form(Driver::Memory, true);
+    let start = app.get("/start").await;
+    let id = start.cookie("laravel_session").expect("a session cookie");
+
+    for email in ["bad", "a@example.com"] {
+        let response = app
+            .post("/edit")
+            .with_cookies_from(&start)
+            .precognitive()
+            .header("precognition-validate-only", "email")
+            .form([("email", email)])
+            .await;
+
+        response.assert_status(if email == "bad" { 422 } else { 204 });
+        response.assert_cookie_present("XSRF-TOKEN");
+        assert_eq!(response.cookie("laravel_session"), Some(id.clone()));
+    }
+
+    // The flashed notice is still there, so neither request aged the session...
+    app.get("/notice")
+        .with_cookies_from(&start)
+        .await
+        .assert_json(json!("saved"));
+}
+
+#[tokio::test]
+async fn precognition_like_php_laravel_expects_json_only_when_asked() {
+    let invalid = async |app: &Application| {
+        app.post("/edit")
+            .header("sec-fetch-site", "same-origin")
+            .header("precognition", "true")
+            .header("accept", "text/html")
+            .form([("email", "bad")])
+            .await
+    };
+
+    let app = live_form(Driver::Memory, true);
+    invalid(&app)
+        .await
+        .assert_redirect()
+        .assert_header("precognition", "true");
+    app.post("/edit")
+        .header("sec-fetch-site", "same-origin")
+        .precognitive()
+        .form([("email", "bad")])
+        .await
+        .assert_status(422);
+
+    let app = live_form(Driver::Memory, false);
+    invalid(&app)
+        .await
+        .assert_status(422)
+        .assert_cookie_missing("XSRF-TOKEN")
+        .assert_cookie_missing("laravel_session");
+}
+
+#[tokio::test]
+async fn precognition_like_php_laravel_never_sends_the_cookie_drivers_session() {
+    let app = live_form(Driver::Cookie, true);
+    let start = app.get("/start").await;
+
+    app.post("/edit")
+        .with_cookies_from(&start)
+        .precognitive()
+        .form([("email", "bad")])
+        .await
+        .assert_status(422)
+        .assert_cookie_present("XSRF-TOKEN")
+        .assert_cookie_missing("laravel_session");
+}
+
 #[tokio::test]
 async fn precognition_handles_large_wildcard_validate_only_headers() {
     #[derive(serde::Deserialize, laravel::validation::Validate)]

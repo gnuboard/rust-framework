@@ -64,6 +64,16 @@ pub struct Server {
     /// can't run a query for each item.
     #[env("SERVER_VALIDATE_LISTS_LIKE_PHP_LARAVEL", default = false)]
     pub validate_lists_like_php_laravel: bool,
+    /// Whether precognitive requests, which validate a form before it's submitted, get the cookies
+    /// and the kind of response they get in PHP Laravel. The session cookie and the `XSRF-TOKEN`
+    /// cookie are then sent as on any other request, though the session still isn't saved, and the
+    /// request expects JSON only when it asks for it, so a failed validation may redirect back.
+    /// The `cookie` session driver keeps the session in its cookie, so it sends only `XSRF-TOKEN`.
+    ///
+    /// By default, the response of a precognitive request carries neither cookie, and the request
+    /// always expects JSON.
+    #[env("SERVER_PRECOGNITION_LIKE_PHP_LARAVEL", default = false)]
+    pub precognition_like_php_laravel: bool,
 }
 
 fn host_from_env(env: &Env) -> Option<String> {
