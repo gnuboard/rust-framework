@@ -36,6 +36,9 @@ Laravel now retries reads and writes once on a new connection if the database co
 * `SERVER_PRECOGNITION_LIKE_PHP_LARAVEL` sends the session and `XSRF-TOKEN` cookies on precognitive responses and lets them redirect back.
 * `Client::proxy` and `PendingRequest::proxy` send requests through HTTP, SOCKS4, and SOCKS5 proxies.
 * `db::show_bound_values`, `QueryInfo::values`, and `QueryInfo::to_raw_sql` log queries with their values while debugging.
+* An SMTP mailer whose scheme isn't `smtp` or `smtps`, such as a mistyped `MAIL_SCHEME`, fails each send before it connects, instead of sending without encryption.
+* `CacheHeaders::revalidating` compares the request with an `ETag` or `Last-Modified` header that the handler set, and leaves empty responses alone, as PHP Laravel does.
+* A session cookie that is too large for browsers follows the mode that `config::replace_app_debug` set.
 
 ### Changed
 

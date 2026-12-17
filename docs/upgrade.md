@@ -40,6 +40,7 @@ When upgrading across multiple versions, apply each version section between your
 - **`REDIS_PREFIX`.** Laravel now reads this variable. If your environment already sets it, such as for a PHP Laravel application, keys stored without the prefix are no longer found, including queued jobs and sessions. Remove the variable, or empty your queues before you deploy.
 - **Reading debug mode.** If your application calls `config::replace_app_debug`, read the mode with `config::current_app_debug()` instead of `laravel::config().app.debug`, which keeps the value from startup. Applications that don't call it need no change.
 - **Paths with `HandleCors::like_php_laravel`.** A pattern in the `cors` section's `paths` now also matches the request's whole URL, as in PHP Laravel, so `*/api/*` matches `/api/users`. The path is percent-decoded before it's compared, and the home page is `/` rather than an empty string.
+- **SMTP schemes.** A `MAIL_SCHEME` other than `smtp` or `smtps` used to connect as `smtp`. Each send now fails. Set it to `smtps` to encrypt from the start, or remove it.
 
 <a name="v0-4-0"></a>
 ## v0.4.0
