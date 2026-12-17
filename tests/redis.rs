@@ -914,3 +914,205 @@ async fn cluster_connections_route_concurrent_commands_across_nodes() {
         connection.del(key.as_str()).await.unwrap();
     }
 }
+
+/// Starts a server that answers every command, and returns its URL and the commands it receives, each as one line.
+/// Commands that a connection sends while it opens are left out.
+async fn recording_server() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{}", listener.local_addr().unwrap());
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&recorded);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let log = Arc::clone(&log);
+            tokio::spawn(async move {
+                let (reader, mut writer) = socket.into_split();
+                let mut reader = tokio::io::BufReader::new(reader);
+                while let Some(parts) = read_command_args(&mut reader).await {
+                    let name = parts[0].to_uppercase();
+                    if !matches!(name.as_str(), "CLIENT" | "HELLO" | "SELECT" | "PING") {
+                        log.lock().unwrap().push(parts.join(" "));
+                    }
+                    let bulk = |text: &str| format!("${}\r\n{text}\r\n", text.len());
+                    let reply = match name.as_str() {
+                        "GET" | "HGET" => bulk("Taylor"),
+                        "MGET" => format!("*2\r\n{}$-1\r\n", bulk("Taylor")),
+                        "INCRBY" | "PUBLISH" | "EVALSHA" | "DEL" => ":1\r\n".to_owned(),
+                        "EXEC" => "*2\r\n+OK\r\n:1\r\n".to_owned(),
+                        "KEYS" => format!("*1\r\n{}", bulk("shop:name")),
+                        "SCAN" => format!("*2\r\n{}*1\r\n{}", bulk("0"), bulk("shop:name")),
+                        "SSCAN" => format!("*2\r\n{}*1\r\n{}", bulk("0"), bulk("rust")),
+                        "BLPOP" => format!("*2\r\n{}{}", bulk(&parts[1]), bulk("job")),
+                        "SUBSCRIBE" => format!(
+                            "*3\r\n{}{}:1\r\n*3\r\n{}{}{}",
+                            bulk("subscribe"),
+                            bulk(&parts[1]),
+                            bulk("message"),
+                            bulk(&parts[1]),
+                            bulk("shipped")
+                        ),
+                        "PSUBSCRIBE" => format!(
+                            "*3\r\n{}{}:1\r\n*4\r\n{}{}{}{}",
+                            bulk("psubscribe"),
+                            bulk(&parts[1]),
+                            bulk("pmessage"),
+                            bulk(&parts[1]),
+                            bulk("shop:users.1"),
+                            bulk("joined")
+                        ),
+                        _ => "+OK\r\n".to_owned(),
+                    };
+                    if writer.write_all(reply.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    (url, recorded)
+}
+
+fn prefixed_manager(url: &str, prefix: &str) -> RedisManager {
+    let mut config = Redis::default();
+    config.add_connection("default", ConnectionConfig::new(url));
+    config.prefix = prefix.into();
+
+    RedisManager::new(&config)
+}
+
+#[tokio::test]
+async fn every_way_to_run_a_command_adds_the_prefix_to_its_keys() {
+    let (url, recorded) = recording_server().await;
+    let manager = prefixed_manager(&url, "shop:");
+    let mut connection = manager.default_connection().unwrap();
+    assert_eq!(connection.prefix(), "shop:");
+
+    assert_eq!(connection.get("name").await.unwrap().as_deref(), Some("Taylor"));
+    connection.set_ex("name", "name", 60).await.unwrap();
+    let names: Vec<Option<String>> = connection.mget(&["name", "missing"]).await.unwrap();
+    assert_eq!(names, [Some("Taylor".to_owned()), None]);
+    let _: String = connection.command("HGET").arg("user:1").arg("name").await.unwrap();
+    let _: i64 = connection
+        .eval("return 1")
+        .key("counter")
+        .key("total")
+        .arg("name")
+        .await
+        .unwrap();
+    let (_, visits): (String, i64) = connection
+        .transaction(|tx| {
+            tx.set("name", "Taylor").incr("visits", 1);
+        })
+        .await
+        .unwrap();
+    assert_eq!(visits, 1);
+    let () = connection
+        .pipeline(|pipe| {
+            pipe.set("a", 1).ignore().set("b", 2).ignore();
+        })
+        .await
+        .unwrap();
+    connection.publish("orders", "shipped").await.unwrap();
+    let mut tags = Vec::new();
+    let mut iterator = connection.sscan::<_, String>("tags").await.unwrap();
+    while let Some(tag) = iterator.next_item().await {
+        tags.push(tag.unwrap());
+    }
+    drop(iterator);
+    assert_eq!(tags, ["rust"]);
+
+    let sent = std::mem::take(&mut *recorded.lock().unwrap());
+    let (script, others): (Vec<String>, Vec<String>) = sent.into_iter().partition(|line| line.starts_with("EVALSHA"));
+    assert!(script[0].ends_with(" 2 shop:counter shop:total name"), "{script:?}");
+    assert_eq!(
+        others,
+        [
+            "GET shop:name",
+            "SETEX shop:name 60 name",
+            "MGET shop:name shop:missing",
+            "HGET shop:user:1 name",
+            "MULTI",
+            "SET shop:name Taylor",
+            "INCRBY shop:visits 1",
+            "EXEC",
+            "SET shop:a 1",
+            "SET shop:b 2",
+            "PUBLISH shop:orders shipped",
+            "SSCAN shop:tags 0",
+        ]
+    );
+
+    // A connection added later shares the prefix...
+    manager.add_connection("reports", ConnectionConfig::new(url));
+    manager.connection("reports").unwrap().get("latest").await.unwrap();
+    assert_eq!(*recorded.lock().unwrap(), ["GET shop:latest"]);
+}
+
+#[tokio::test]
+async fn replies_and_the_pattern_of_scan_are_left_alone() {
+    let (url, recorded) = recording_server().await;
+    let mut connection = prefixed_manager(&url, "shop:").default_connection().unwrap();
+
+    let keys: Vec<String> = connection.keys("na*").await.unwrap();
+    assert_eq!(keys, ["shop:name"]);
+    let (_, scanned): (u64, Vec<String>) = client::cmd("SCAN")
+        .arg(0)
+        .arg("MATCH")
+        .arg("na*")
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(scanned, ["shop:name"]);
+
+    let mut worker = connection.dedicated().await.unwrap();
+    let job = worker.blpop("jobs", 1.0).await.unwrap();
+    assert_eq!(job, Some(["shop:jobs".to_owned(), "job".to_owned()]));
+
+    let recorded = recorded.lock().unwrap();
+    assert_eq!(recorded[..2], ["KEYS shop:na*", "SCAN 0 MATCH na*"]);
+    assert!(recorded[2].starts_with("BLPOP shop:jobs 1"), "{recorded:?}");
+}
+
+#[tokio::test]
+async fn subscriptions_add_the_prefix_to_channels_and_patterns() {
+    let (url, recorded) = recording_server().await;
+    let connection = prefixed_manager(&url, "shop:").default_connection().unwrap();
+
+    let order = next(&mut connection.subscribe("orders").await.unwrap()).await;
+    let user = next(&mut connection.psubscribe("users.*").await.unwrap()).await;
+
+    assert_eq!((order.channel(), order.text().as_ref()), ("shop:orders", "shipped"));
+    assert_eq!((user.channel(), user.pattern()), ("shop:users.1", Some("shop:users.*")));
+    assert_eq!(
+        *recorded.lock().unwrap(),
+        ["SUBSCRIBE shop:orders", "PSUBSCRIBE shop:users.*"]
+    );
+}
+
+#[tokio::test]
+async fn the_cache_keeps_its_own_prefix_after_the_connections() {
+    let (url, recorded) = recording_server().await;
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("CACHE_STORE", "redis"),
+            ("CACHE_PREFIX", "cache:"),
+            ("REDIS_PREFIX", "shop:"),
+            ("REDIS_URL", url.as_str()),
+        ]))
+        .create();
+
+    app.scope(async || {
+        laravel::cache::put("visits", 1, Duration::from_secs(60)).await.unwrap();
+        let lock = laravel::cache::lock("report", Duration::from_secs(60)).unwrap();
+        assert!(lock.acquire().await.unwrap());
+    })
+    .await;
+
+    let recorded = recorded.lock().unwrap();
+    assert!(
+        recorded[0].starts_with("PSETEX shop:cache:visits 60000 "),
+        "{recorded:?}"
+    );
+    assert!(recorded[1].starts_with("SET shop:cache:report "), "{recorded:?}");
+}

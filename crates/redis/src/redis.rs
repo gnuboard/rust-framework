@@ -2,12 +2,14 @@
 
 mod commands;
 mod connection;
+mod dedicated;
 mod message;
 mod pending;
+mod prefix;
 mod subscription;
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::Result;
 use crate::config::redis::{ConnectionConfig, Redis as RedisConfig};
@@ -18,6 +20,7 @@ pub use self::commands::{
     set_ex, set_nx, sismember, smembers, srem, ttl, zadd, zrange, zrem, zscore,
 };
 pub use self::connection::Connection;
+pub use self::dedicated::DedicatedConnection;
 pub use self::message::Message;
 pub use self::pending::{PendingCommand, PendingScript};
 pub use self::subscription::Subscription;
@@ -37,6 +40,8 @@ pub struct RedisManager {
     /// The default connection's name, which [`set_default_connection`](Self::set_default_connection)
     /// may change.
     default: std::sync::RwLock<String>,
+    /// The prefix of every connection's keys, from `config.redis.prefix`.
+    prefix: Arc<str>,
     registry: Mutex<Registry>,
 }
 
@@ -50,6 +55,7 @@ impl RedisManager {
     pub fn new(config: &RedisConfig) -> Self {
         Self {
             default: std::sync::RwLock::new(config.default.clone()),
+            prefix: config.prefix.as_str().into(),
             registry: Mutex::new(Registry {
                 definitions: config.connections.clone(),
                 connections: BTreeMap::new(),
@@ -112,14 +118,15 @@ impl RedisManager {
             .definitions
             .get(name)
             .ok_or_else(|| crate::error::fail(format!("Redis connection `{name}` isn't defined")))?;
-        let connection = Connection::new(name, config)?;
+        let connection = Connection::new(name, config, &self.prefix)?;
         registry.connections.insert(name.to_owned(), connection.clone());
 
         Ok(connection)
     }
 
     /// Add a connection, or replace the connection that has the same name, for future lookups. Handles to a
-    /// replaced connection keep working, and the replaced connection closes once they're all dropped.
+    /// replaced connection keep working, and the replaced connection closes once they're all dropped. Its keys get
+    /// the same prefix as every other connection's, from `config.redis.prefix`.
     ///
     /// ```no_run
     /// # async fn example() {

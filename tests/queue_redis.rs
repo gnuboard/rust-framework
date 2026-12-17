@@ -310,6 +310,44 @@ async fn failed_attempts_wait_out_their_backoff_then_fail_for_good() {
 
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn a_key_prefix_separates_queues_and_still_wakes_a_waiting_worker() {
+    let prefix = key("shop:");
+    let (builder, queue) = configure(Some(Duration::from_secs(5)));
+    let app = builder
+        .with_config({
+            let prefix = prefix.clone();
+            move |config, _| config.redis.prefix = prefix
+        })
+        .create();
+
+    // The worker finds nothing, waits for a token, and gets the job that arrives while it waits...
+    let (result, ()) = tokio::join!(work(&app, "--max-jobs=1"), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        dispatch(&app, Note("prefixed".into())).await;
+    });
+
+    result.assert_successful();
+    assert_eq!(records(&app).await, ["prefixed as attempt 1"]);
+    assert_eq!(state(&app, &queue).await, empty());
+
+    // Jobs are stored under the prefix, where a connection without one doesn't see them...
+    dispatch(&app, Note("stored".into())).await;
+    assert_eq!(state(&app, &queue).await.available, ["stored"]);
+    let mut config = laravel::config::redis::Redis::default();
+    config.add_connection("default", ConnectionConfig::new(server()).database(14));
+    let mut plain = RedisManager::new(&config).default_connection().unwrap();
+    for (key, length) in [
+        (format!("queues:{{{queue}}}"), 0),
+        (format!("{prefix}queues:{{{queue}}}"), 1),
+    ] {
+        let stored: i64 = client::cmd("LLEN").arg(&key).query_async(&mut plain).await.unwrap();
+        assert_eq!(stored, length, "{key}");
+    }
+    work(&app, "").await.assert_successful();
+}
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
 async fn released_jobs_go_to_the_back_of_the_queue_and_delayed_jobs_wait() {
     let (app, queue) = application(None);
     dispatch(&app, ReleaseOnce).await;

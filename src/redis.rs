@@ -24,7 +24,8 @@
 
 #[doc(inline)]
 pub use laravel_redis::redis::{
-    Commands, Connection, Message, PendingCommand, PendingScript, RedisManager, Subscription, client, connection, decr,
-    default_connection, del, exists, expire, get, hdel, hget, hgetall, hset, incr, llen, lpop, lpush, lrange, manager,
-    rpop, rpush, sadd, set, set_ex, set_nx, sismember, smembers, srem, ttl, zadd, zrange, zrem, zscore,
+    Commands, Connection, DedicatedConnection, Message, PendingCommand, PendingScript, RedisManager, Subscription,
+    client, connection, decr, default_connection, del, exists, expire, get, hdel, hget, hgetall, hset, incr, llen,
+    lpop, lpush, lrange, manager, rpop, rpush, sadd, set, set_ex, set_nx, sismember, smembers, srem, ttl, zadd, zrange,
+    zrem, zscore,
 };

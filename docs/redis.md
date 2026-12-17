@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)
+    - [Key prefix](#key-prefix)
     - [Clusters](#clusters)
 - [Running commands](#running-commands)
     - [Choosing a connection](#choosing-a-connection)
@@ -76,7 +77,26 @@ mod redis;
 By default, connections use a 1-second connect timeout and a 5-second response timeout. You can override either on `ConnectionConfig`, such as `.response_timeout(10.seconds())`.
 
 > [!WARNING]
-> Queue keys, such as `queues:{default}`, and the keys you store yourself have no application prefix. If your production and staging environments share a Redis server, give each its own databases with `REDIS_DB` and `REDIS_CACHE_DB`. Otherwise one environment's queue workers run the other's jobs.
+> Queue keys, such as `queues:{default}`, and the keys you store yourself have no application prefix unless you [set one](#key-prefix). If your production and staging environments share a Redis server, give each its own prefix, or its own databases with `REDIS_DB` and `REDIS_CACHE_DB`. Otherwise one environment's queue workers run the other's jobs.
+
+<a name="key-prefix"></a>
+### Key prefix
+
+When several applications share a Redis server, set `REDIS_PREFIX` to keep their keys apart:
+
+```ini
+REDIS_PREFIX=shop-database-
+```
+
+Every connection then adds the prefix to the keys of the commands it runs, so `redis::get("name")` reads `shop-database-name`. This covers your own commands, pipelines, scripts, and Pub / Sub channels, as well as the framework's cache, locks, rate limits, sessions, and queues. The [cache's own prefix](cache.md) follows it. There is no prefix by default. PHP Laravel names one after your application, so set `REDIS_PREFIX` to the same value in both applications when they share data.
+
+The prefix goes where PHP Laravel's `phpredis` client puts it:
+
+- Keys, channels, and the pattern of `KEYS` get the prefix. In a Lua script, the keys you pass with `key` do, and the values you pass with `arg` don't.
+- The pattern of `SCAN`, the `BY`, `GET`, and `STORE` keys of `SORT`, and the commands of Redis modules are sent as you write them. Add `connection.prefix()` yourself.
+- Replies aren't changed, so the keys that `KEYS`, `SCAN`, and `BLPOP` return, and a message's `channel()`, start with the prefix. Remove it with `key.strip_prefix(connection.prefix())` before you pass a key to another command.
+
+Changing the prefix of a running application hides the keys it has stored, including queued jobs and sessions, so let the workers empty your queues first. `FLUSHDB`, and therefore clearing the cache, still deletes every key in the database, whatever its prefix.
 
 <a name="clusters"></a>
 ### Clusters

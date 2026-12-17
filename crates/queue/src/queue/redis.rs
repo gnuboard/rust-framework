@@ -22,8 +22,7 @@ use super::{Driver, QueueSizes, Reservation, ReservedJob};
 use crate::config::queue::RedisQueue;
 use crate::error::Result;
 use crate::redis::client::Script;
-use crate::redis::client::aio::MultiplexedConnection;
-use crate::redis::{Commands, Connection, RedisManager};
+use crate::redis::{Commands, Connection, DedicatedConnection, RedisManager};
 
 const BULK_JOBS: usize = 1000;
 
@@ -179,7 +178,7 @@ pub(crate) struct RedisDriver {
     lease: Duration,
     /// The dedicated connection for `BLPOP`. A wait takes it out and puts it back once Redis
     /// answers, so a wait that's dropped closes its connection instead of leaving it blocked.
-    blocking: Mutex<Option<MultiplexedConnection>>,
+    blocking: Mutex<Option<DedicatedConnection>>,
 }
 
 impl RedisDriver {
@@ -236,11 +235,11 @@ impl RedisDriver {
         Ok(None)
     }
 
-    async fn wait(&self, queues: &[String], block_for: Duration) -> Result<Option<String>> {
+    async fn wait(&self, connection: &Connection, queues: &[String], block_for: Duration) -> Result<Option<String>> {
         let taken = self.blocking.lock().unwrap_or_else(PoisonError::into_inner).take();
         let mut blocking = match taken {
             Some(blocking) => blocking,
-            None => self.connection()?.dedicated().await?,
+            None => connection.dedicated().await?,
         };
         let notify: Vec<String> = queues.iter().map(|queue| key(queue, ":notify")).collect();
 
@@ -260,7 +259,13 @@ impl RedisDriver {
             .replace(blocking);
         drop(previous);
 
-        Ok(notified.map(|[notify, _]| notify))
+        // Redis answers with the key it stores, which has the connection's prefix...
+        Ok(
+            notified.map(|[notify, _]| match notify.strip_prefix(connection.prefix()) {
+                Some(key) => key.to_owned(),
+                None => notify,
+            }),
+        )
     }
 
     async fn reserve_first(
@@ -285,10 +290,10 @@ impl RedisDriver {
         let notify = match stop.as_deref_mut() {
             Some(stop) => tokio::select! {
                 biased;
-                notified = self.wait(queues, block_for) => notified?,
+                notified = self.wait(&connection, queues, block_for) => notified?,
                 () = stopped(stop) => return Ok(None),
             },
-            None => self.wait(queues, block_for).await?,
+            None => self.wait(&connection, queues, block_for).await?,
         };
         let Some(notify) = notify else {
             return Ok(None);

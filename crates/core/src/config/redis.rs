@@ -14,6 +14,7 @@ use crate::time::ExactDuration;
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | None | `default` |
+/// | `prefix` | `REDIS_PREFIX` | None, so keys are stored as they're given |
 /// | `connections["default"]` | `REDIS_URL`, `REDIS_DB` | `redis://127.0.0.1:6379`, database 0 |
 /// | `connections["cache"]` | `REDIS_URL`, `REDIS_CACHE_DB` | `redis://127.0.0.1:6379`, database 1 |
 ///
@@ -40,6 +41,17 @@ use crate::time::ExactDuration;
 pub struct Redis {
     /// The name of the connection that `laravel::redis::default_connection()` uses.
     pub default: String,
+    /// The prefix that every connection adds to its keys and channels, including those of the cache, queues, and
+    /// sessions, so applications can share a Redis server. The cache's own prefix follows it. It's empty by
+    /// default. PHP Laravel calls it `redis.options.prefix`, and defaults to one named after the application.
+    ///
+    /// ```
+    /// use laravel::config::redis::Redis;
+    ///
+    /// let mut redis = Redis::default();
+    /// redis.prefix = "shop:".into();
+    /// ```
+    pub prefix: String,
     /// The connections, keyed by name.
     pub connections: BTreeMap<String, ConnectionConfig>,
 }
@@ -58,15 +70,22 @@ impl Redis {
     /// When `REDIS_URL` names a database, such as the `2` in `redis://redis.internal:6379/2`, both
     /// connections use that database, and `REDIS_DB` and `REDIS_CACHE_DB` are ignored.
     pub fn from_env(env: &Env) -> Self {
+        let prefix = env.get("REDIS_PREFIX").unwrap_or_default();
         let url: String = env.get("REDIS_URL").unwrap_or_else(|| LOCAL_URL.into());
         if selects_database(&url) {
-            return Self::on_server(&url, None, None);
+            return Self {
+                prefix,
+                ..Self::on_server(&url, None, None)
+            };
         }
 
         let database = env.get("REDIS_DB").unwrap_or(0);
         let cache_database = env.get("REDIS_CACHE_DB").unwrap_or(1);
 
-        Self::on_server(&url, Some(database), Some(cache_database))
+        Self {
+            prefix,
+            ..Self::on_server(&url, Some(database), Some(cache_database))
+        }
     }
 
     fn on_server(url: &str, database: Option<u32>, cache_database: Option<u32>) -> Self {
@@ -76,6 +95,7 @@ impl Redis {
         };
         let mut redis = Self {
             default: "default".into(),
+            prefix: String::new(),
             connections: BTreeMap::new(),
         };
         redis.add_connection("default", connection(database));
@@ -295,6 +315,20 @@ mod tests {
 
         let without = Redis::from_env(&Env::from_iter([("REDIS_URL", "redis://redis.internal:6379/")]));
         assert_eq!(without.connections["cache"].database, Some(1));
+    }
+
+    #[test]
+    fn the_prefix_comes_from_the_environment_and_is_empty_without_it() {
+        assert_eq!(Redis::from_env(&Env::default()).prefix, "");
+
+        let prefixed = Redis::from_env(&Env::from_iter([("REDIS_PREFIX", "shop-database-")]));
+        assert_eq!(prefixed.prefix, "shop-database-");
+
+        let with_database = Redis::from_env(&Env::from_iter([
+            ("REDIS_PREFIX", "shop-database-"),
+            ("REDIS_URL", "redis://redis.internal:6379/3"),
+        ]));
+        assert_eq!(with_database.prefix, "shop-database-");
     }
 
     #[test]
