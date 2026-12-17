@@ -20,11 +20,11 @@ mod transport;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::Result;
 use crate::config::mail::{Mail as MailConfig, MailerConfig};
-use crate::container::{Container, Inject};
+use crate::container::{Container, ContainerInternals as _, Inject};
 use crate::context::{Context, Internals};
 
 pub use self::address::{Address, Recipients};
@@ -126,6 +126,33 @@ pub fn mailer(name: impl Into<String>) -> PendingMail {
     PendingMail::new().mailer(name)
 }
 
+/// Start an email that a mailer made from `config` sends, such as to try the settings an
+/// administrator typed before saving them. The mailer sends this one email, and the application's
+/// own mailers, and email sent at the same time, aren't affected.
+///
+/// ```no_run
+/// use laravel::config::mail::Smtp;
+/// use laravel::mail::{self, Message};
+///
+/// # async fn example(host: String, sender: String, recipient: String) -> laravel::Result<()> {
+/// mail::build(Smtp::new(host, 587).credentials("mailer", "secret"))
+///     .from(sender)
+///     .to(recipient)
+///     .send(Message::new().subject("Test email").text("Your mail settings work."))
+///     .await?;
+/// # Ok(()) }
+/// ```
+///
+/// Any mailer's settings work, including those of a [custom driver](Drivers::extend), whose factory
+/// runs for this email alone. A failover mailer uses the application's mailers that it names. Logs
+/// and traces call the mailer `ondemand`.
+///
+/// If the settings aren't valid, the send fails. The email can't be [queued](PendingMail::queue),
+/// since a worker wouldn't have the mailer.
+pub fn build(config: impl Into<MailerConfig>) -> PendingMail {
+    PendingMail::new().built(config.into())
+}
+
 /// Send a mailable that sets its own recipients now, and wait for the provider.
 ///
 /// Awaiting it works as [`PendingMail::send`] does.
@@ -188,8 +215,9 @@ pub fn send_background<M: Mailable>(mailable: M) -> Result<()> {
 )]
 pub fn render<M: Mailable>(mailable: M) -> Result<Email> {
     let context = Context::expect("laravel::mail::render()");
+    let current = MailManager::of(&context).current();
 
-    pending::render(&context, &mailable, message::Envelope::default())
+    pending::render(&mailable, message::Envelope::default(), &current.config.from)
 }
 
 /// Reject text that would break a header onto another line.
@@ -225,13 +253,24 @@ fn check_token(value: &str, what: &str) -> Result<()> {
 ///
 /// A custom driver's factory runs on the first send through its mailer.
 pub struct MailManager {
-    default: std::sync::RwLock<String>,
-    mailers: BTreeMap<String, Mailer>,
+    /// What sends use now. A send takes it once, so a change never mixes two configurations in
+    /// one email.
+    current: RwLock<Arc<Current>>,
+    /// Held while the configuration changes, so that two changes at once both take effect.
+    changing: Mutex<()>,
+    drivers: Factories,
+    services: Container,
     fakes: Arc<fake::Fakes>,
 }
 
-/// The application's [`MailManager`], to read or change the default mailer while the application
-/// runs.
+/// The mail configuration, and the mailers built from it.
+pub(crate) struct Current {
+    pub(crate) config: Arc<MailConfig>,
+    mailers: Arc<BTreeMap<String, Mailer>>,
+}
+
+/// The application's [`MailManager`], to read or change the mail configuration while the
+/// application runs.
 ///
 /// ```no_run
 /// # fn example() -> laravel::Result<()> {
@@ -251,14 +290,16 @@ pub fn manager() -> Inject<MailManager> {
 
 impl MailManager {
     pub fn new(config: &MailConfig, drivers: &Factories, services: &Container) -> Self {
-        let mut mailers = BTreeMap::new();
-        for name in config.mailers.keys() {
-            build(name, config, drivers, services, &mut mailers);
-        }
+        let mailers = build_all(config, drivers, services);
 
         Self {
-            default: std::sync::RwLock::new(config.default.clone()),
-            mailers,
+            current: RwLock::new(Arc::new(Current {
+                config: Arc::new(config.clone()),
+                mailers: Arc::new(mailers),
+            })),
+            changing: Mutex::new(()),
+            drivers: Factories(drivers.0.clone()),
+            services: services.clone(),
             fakes: Arc::default(),
         }
     }
@@ -266,10 +307,7 @@ impl MailManager {
     /// The name of the mailer that sends email that names no mailer.
     #[must_use]
     pub fn default_mailer(&self) -> String {
-        self.default
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.current().config.default.clone()
     }
 
     /// Makes another defined mailer the default, for the email sent afterwards in this process,
@@ -280,15 +318,105 @@ impl MailManager {
     ///
     /// Fails when no mailer has the name. The default stays as it was then.
     pub fn set_default_mailer(&self, name: &str) -> Result<()> {
-        self.mailer(name)?;
-        name.clone_into(&mut self.default.write().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = self.current();
+        current.mailer(name)?;
+        let mut config = MailConfig::clone(&current.config);
+        name.clone_into(&mut config.default);
+        self.replace(Current {
+            config: Arc::new(config),
+            mailers: Arc::clone(&current.mailers),
+        });
 
         Ok(())
     }
 
-    /// The names of the mailers the configuration defines, in order.
-    pub fn mailers(&self) -> impl Iterator<Item = &str> {
-        self.mailers.keys().map(String::as_str)
+    /// The mail configuration that sends use now: the one the application started with, with the
+    /// changes of [`configure`](Self::configure) and
+    /// [`set_default_mailer`](Self::set_default_mailer). `laravel::config().mail` keeps the one it
+    /// started with.
+    #[must_use]
+    pub fn config(&self) -> Arc<MailConfig> {
+        Arc::clone(&self.current().config)
+    }
+
+    /// Changes the mail configuration while the application runs, such as after an administrator
+    /// saves an SMTP server or a sender. `change` edits a copy of the current configuration, and
+    /// all of its edits take effect at once, for the email sent afterwards in this process.
+    ///
+    /// ```no_run
+    /// use laravel::config::mail::Smtp;
+    /// use laravel::mail::{self, Address};
+    ///
+    /// # fn example(host: String, username: String, password: String) -> laravel::Result<()> {
+    /// mail::manager().configure(|mail| {
+    ///     mail.add_mailer("smtp", Smtp::new(host, 587).credentials(username, password));
+    ///     mail.default = "smtp".into();
+    ///     mail.from = Address::new("orders@example.com").with_name("Acme Orders");
+    /// })?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// Every mailer is built again, so a failover mailer uses the new settings of the mailers it
+    /// names, and the factory of a [custom driver](Drivers::extend) runs again on the next send,
+    /// with the new [`MailerDefinition`]. An email that is being sent finishes with the settings
+    /// it started with. A queued email keeps the sender it was rendered with and the name of its
+    /// mailer, and the worker sends it with the settings that mailer has in the worker's process.
+    ///
+    /// Each process keeps its own configuration, so call this in every process that should see the
+    /// change, such as your queue workers. The header of the mail views keeps showing the
+    /// [`logo`](crate::config::mail::Mail::logo) that the application started with.
+    ///
+    /// Don't call `configure` or `set_default_mailer` inside `change`, which would wait for itself.
+    ///
+    /// # Errors
+    ///
+    /// Fails, and keeps the old configuration, when the default mailer or a mailer that a failover
+    /// mailer names isn't defined, a mailer's driver isn't registered, a failover mailer fails over
+    /// to itself, or the new sender's address, queue connection, or SMTP scheme isn't valid. It
+    /// doesn't contact a provider, so a wrong host or password fails the next send instead. To try
+    /// settings before you save them, send an email with [`mail::build`](build).
+    pub fn configure(&self, change: impl FnOnce(&mut MailConfig)) -> Result<()> {
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = self.current();
+        let mut config = MailConfig::clone(&current.config);
+        change(&mut config);
+
+        self.drivers.check(&config).map_err(crate::error::fail)?;
+        // Settings that were there before don't stand in the way of a change to others...
+        if config.from != current.config.from {
+            recipients::check(&config.from, "sender")?;
+        }
+        for (name, mailer) in &config.mailers {
+            let scheme = smtp_scheme(mailer);
+            if scheme != current.config.mailers.get(name).and_then(smtp_scheme) {
+                check_scheme(name, scheme)?;
+            }
+        }
+        if config.queue_connection != current.config.queue_connection
+            && let Some(connection) = &config.queue_connection
+            && let Some(queue) = self.services.built::<crate::queue::QueueManager>()
+            && queue.connection_config(connection).is_none()
+        {
+            return Err(crate::error::fail(format!(
+                "mail queue connection `{connection}` isn't configured"
+            )));
+        }
+
+        let mailers = build_all(&config, &self.drivers, &self.services);
+        self.replace(Current {
+            config: Arc::new(config),
+            mailers: Arc::new(mailers),
+        });
+
+        Ok(())
+    }
+
+    /// The names of the mailers that are defined now, in order.
+    pub fn mailers(&self) -> impl Iterator<Item = String> {
+        let names: Vec<String> = self.current().mailers.keys().cloned().collect();
+
+        names.into_iter()
     }
 
     fn of(context: &Context) -> Inject<Self> {
@@ -300,16 +428,88 @@ impl MailManager {
         )
     }
 
-    fn mailer(&self, name: &str) -> Result<&Mailer> {
+    pub(crate) fn current(&self) -> Arc<Current> {
+        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn replace(&self, current: Current) {
+        let old = std::mem::replace(
+            &mut *self.current.write().unwrap_or_else(PoisonError::into_inner),
+            Arc::new(current),
+        );
+        // Dropped after the lock, since dropping a transport may run a driver's code...
+        drop(old);
+    }
+
+    /// Build the mailer of a [`mail::build`](build), which no other send uses.
+    fn on_demand(&self, settings: &MailerConfig, current: &Current) -> Result<Mailer> {
+        self.drivers
+            .check_mailer(ON_DEMAND, settings)
+            .map_err(crate::error::fail)?;
+        check_scheme(ON_DEMAND, smtp_scheme(settings))?;
+        if let MailerConfig::Failover(failover) = settings {
+            if failover.mailers.is_empty() {
+                return Err(crate::error::fail(format!(
+                    "failover mailer `{ON_DEMAND}` has no mailers"
+                )));
+            }
+            for member in &failover.mailers {
+                current.mailer(member)?;
+            }
+        }
+
+        Ok(create(ON_DEMAND, settings, &self.drivers, &self.services, |members| {
+            members.iter().map(|member| current.mailers[member].clone()).collect()
+        }))
+    }
+}
+
+impl Current {
+    fn mailer(&self, name: &str) -> Result<Mailer> {
         self.mailers
             .get(name)
+            .cloned()
             .ok_or_else(|| crate::error::fail(format!("mailer `{name}` isn't defined")))
     }
 }
 
-/// Build the named mailer and, first, the mailers it fails over to. Startup has checked that
-/// every driver is registered and every failover mailer is defined, without cycles.
-fn build(
+/// The name of a mailer that [`build`] makes, in logs and traces, as in PHP Laravel.
+const ON_DEMAND: &str = "ondemand";
+
+/// The scheme of an SMTP mailer, when it has one.
+fn smtp_scheme(mailer: &MailerConfig) -> Option<&str> {
+    match mailer {
+        MailerConfig::Smtp(smtp) => smtp.scheme.as_deref().filter(|scheme| !scheme.is_empty()),
+        _ => None,
+    }
+}
+
+/// Refuse a scheme that PHP Laravel's SMTP transport doesn't support. The transport here takes an
+/// unknown one for `smtp`, so a mistyped `smtps` would otherwise start without encryption.
+fn check_scheme(name: &str, scheme: Option<&str>) -> Result<()> {
+    match scheme {
+        Some(scheme) if !["smtp", "smtps"].iter().any(|known| scheme.eq_ignore_ascii_case(known)) => {
+            Err(crate::error::fail(format!(
+                "mailer `{name}` uses the scheme `{}`, which must be `smtp` or `smtps`",
+                scheme.escape_debug()
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn build_all(config: &MailConfig, drivers: &Factories, services: &Container) -> BTreeMap<String, Mailer> {
+    let mut mailers = BTreeMap::new();
+    for name in config.mailers.keys() {
+        build_named(name, config, drivers, services, &mut mailers);
+    }
+
+    mailers
+}
+
+/// Build the named mailer and, first, the mailers it fails over to. [`Factories::check`] has
+/// checked that every driver is registered and every failover mailer is defined, without cycles.
+fn build_named(
     name: &str,
     config: &MailConfig,
     drivers: &Factories,
@@ -319,7 +519,25 @@ fn build(
     if let Some(mailer) = mailers.get(name) {
         return mailer.clone();
     }
-    let settings = &config.mailers[name];
+    let mailer = create(name, &config.mailers[name], drivers, services, |members| {
+        members
+            .iter()
+            .map(|member| build_named(member, config, drivers, services, mailers))
+            .collect()
+    });
+    mailers.insert(name.to_owned(), mailer.clone());
+
+    mailer
+}
+
+/// Create a mailer from its settings. `members` returns the mailers that a failover mailer names.
+fn create(
+    name: &str,
+    settings: &MailerConfig,
+    drivers: &Factories,
+    services: &Container,
+    members: impl FnOnce(&[String]) -> Vec<Mailer>,
+) -> Mailer {
     let driver = settings.driver().to_ascii_lowercase();
     let transport: Arc<dyn ErasedTransport> = if let Some(factory) = drivers.0.get(&driver) {
         Arc::new(LazyTransport::new(
@@ -338,33 +556,24 @@ fn build(
             MailerConfig::Smtp(settings) => Arc::new(smtp::SmtpTransport::new(settings.clone())),
             MailerConfig::Mailgun(settings) => Arc::new(mailgun::MailgunTransport::new(settings.clone())),
             MailerConfig::Log => Arc::new(LogTransport),
-            MailerConfig::Failover(failover) => {
-                let members = failover
-                    .mailers
-                    .iter()
-                    .map(|member| build(member, config, drivers, services, mailers))
-                    .collect();
-                Arc::new(FailoverTransport::new(name, members))
-            }
-            MailerConfig::Custom(_) => unreachable!("startup rejects mailers whose driver isn't registered"),
+            MailerConfig::Failover(failover) => Arc::new(FailoverTransport::new(name, members(&failover.mailers))),
+            MailerConfig::Custom(_) => unreachable!("mailers whose driver isn't registered are rejected"),
             _ => unreachable!("every mailer the configuration defines is handled above"),
         }
     };
-    let mailer = Mailer {
+
+    Mailer {
         name: name.into(),
         driver: driver.into(),
         transport,
-    };
-    mailers.insert(name.to_owned(), mailer.clone());
-
-    mailer
+    }
 }
 
 impl fmt::Debug for MailManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MailManager")
             .field("default", &self.default_mailer())
-            .field("mailers", &self.mailers.keys().collect::<Vec<_>>())
+            .field("mailers", &self.mailers().collect::<Vec<_>>())
             .finish_non_exhaustive()
     }
 }

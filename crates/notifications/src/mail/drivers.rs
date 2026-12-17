@@ -7,7 +7,7 @@ use futures_util::future::BoxFuture;
 
 use super::Transport;
 use super::transport::ErasedTransport;
-use crate::config::mail::{CustomMailer, MailerConfig};
+use crate::config::mail::{CustomMailer, Mail, MailerConfig};
 use crate::config::{Config, DriverSettings};
 use crate::container::Container;
 use crate::error::Result;
@@ -16,6 +16,32 @@ pub(super) type Factory =
     Arc<dyn Fn(Container, MailerDefinition) -> BoxFuture<'static, Result<Arc<dyn ErasedTransport>>> + Send + Sync>;
 
 pub struct Factories(pub(super) HashMap<String, Factory>);
+
+impl Factories {
+    /// Checks that the default mailer is defined, and that every mailer can be built.
+    pub(super) fn check(&self, mail: &Mail) -> Result<(), String> {
+        if !mail.mailers.contains_key(&mail.default) {
+            return Err(format!("default mailer `{}` isn't defined", mail.default));
+        }
+        for (name, mailer) in &mail.mailers {
+            self.check_mailer(name, mailer)?;
+        }
+
+        check_failovers(&mail.mailers)
+    }
+
+    /// Checks that a custom mailer's driver is registered.
+    pub(super) fn check_mailer(&self, name: &str, mailer: &MailerConfig) -> Result<(), String> {
+        match mailer {
+            MailerConfig::Custom(CustomMailer { driver, .. }) if !self.0.contains_key(&driver.to_ascii_lowercase()) => {
+                Err(format!(
+                    "mailer `{name}` uses driver `{driver}`, which isn't registered"
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+}
 
 impl fmt::Debug for Factories {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -57,7 +83,10 @@ impl fmt::Debug for Factories {
 /// The factory runs once for each mailer that uses the driver and receives that mailer's
 /// [`MailerDefinition`]. To configure one driver differently for several mailers, give each mailer
 /// its own [settings](crate::config::mail::CustomMailer::settings) and read them with
-/// [`MailerDefinition::settings`].
+/// [`MailerDefinition::settings`]. After
+/// [`MailManager::configure`](super::MailManager::configure) changes the mail configuration, the
+/// factory runs again for each mailer, so read the mailer's settings from the definition rather than
+/// from the container's configuration, which never changes.
 #[derive(Default)]
 pub struct Drivers {
     factories: HashMap<String, Factory>,
@@ -109,26 +138,15 @@ pub trait DriversInternals {
 impl DriversInternals for Drivers {
     fn register(self, config: &Config) -> Result<Factories, String> {
         let mail = &config.mail;
-        if !mail.mailers.contains_key(&mail.default) {
-            return Err(format!("default mailer `{}` isn't defined", mail.default));
-        }
-        for (name, mailer) in &mail.mailers {
-            if let MailerConfig::Custom(CustomMailer { driver, .. }) = mailer
-                && !self.factories.contains_key(&driver.to_ascii_lowercase())
-            {
-                return Err(format!(
-                    "mailer `{name}` uses driver `{driver}`, which isn't registered"
-                ));
-            }
-        }
-        check_failovers(&mail.mailers)?;
+        let factories = Factories(self.factories);
+        factories.check(mail)?;
         if let Some(connection) = &mail.queue_connection
             && !config.queue.connections.contains_key(connection)
         {
             return Err(format!("mail queue connection `{connection}` isn't configured"));
         }
 
-        Ok(Factories(self.factories))
+        Ok(factories)
     }
 }
 

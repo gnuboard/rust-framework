@@ -102,9 +102,11 @@ pub struct Message {
     options: Vec<(&'static str, Result<Value, Arc<serde_json::Error>>)>,
 }
 
-/// The recipients a send adds to a message, from `mail::to`, `cc`, and `bcc`.
+/// The recipients a send adds to a message, from `mail::to`, `cc`, and `bcc`, and the sender it
+/// gives a message without one.
 #[derive(Debug, Default)]
 pub(crate) struct Envelope {
+    pub(super) from: Option<Address>,
     pub(super) to: Vec<Address>,
     pub(super) cc: Vec<Address>,
     pub(super) bcc: Vec<Address>,
@@ -276,7 +278,7 @@ impl Message {
         to.extend(envelope.to);
         cc.extend(envelope.cc);
         bcc.extend(envelope.bcc);
-        let from = from.unwrap_or_else(|| default_from.clone());
+        let from = from.or(envelope.from).unwrap_or_else(|| default_from.clone());
         let subject = subject.unwrap_or_default();
 
         check_addresses(&from, &reply_to, &to, &cc, &bcc)?;

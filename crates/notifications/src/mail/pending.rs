@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use super::fake::{Built, Delivery};
 use super::message::Envelope;
 use super::transport::Mailer;
-use super::{Attachment, Email, MailManager, Mailable, Recipients, SentMessage};
+use super::{Address, Attachment, Email, MailManager, Mailable, Recipients, SentMessage};
 use crate::Result;
+use crate::config::mail::MailerConfig;
 use crate::context::{Context, Internals};
 use crate::foundation::shutdown::Background;
 use crate::foundation::telemetry::MAIL_TARGET;
@@ -22,22 +23,54 @@ use crate::time::MomentInternals as _;
 
 /// The recipients and mailer of an email that is waiting for its mailable.
 ///
-/// Start one with [`mail::to`](super::to) or [`mail::mailer`](super::mailer), then pass a
-/// [`Mailable`] to [`send`](Self::send), [`queue`](Self::queue), or
+/// Start one with [`mail::to`](super::to), [`mail::mailer`](super::mailer), or
+/// [`mail::build`](super::build), then pass a [`Mailable`] to [`send`](Self::send), [`queue`](Self::queue), or
 /// [`send_background`](Self::send_background).
 #[must_use = "an email is sent only by `send`, `queue`, or `send_background`"]
 #[derive(Debug)]
 pub struct PendingMail {
-    mailer: Option<String>,
+    mailer: Choice,
     envelope: Envelope,
+}
+
+/// The mailer that sends an email.
+#[derive(Debug)]
+enum Choice {
+    Default,
+    Named(String),
+    /// A mailer made from these settings, for this email alone.
+    Built(Box<MailerConfig>),
 }
 
 impl PendingMail {
     pub(super) fn new() -> Self {
         Self {
-            mailer: None,
+            mailer: Choice::Default,
             envelope: Envelope::default(),
         }
+    }
+
+    pub(super) fn built(mut self, config: MailerConfig) -> Self {
+        self.mailer = Choice::Built(Box::new(config));
+        self
+    }
+
+    /// Set the sender for this email, instead of `MAIL_FROM_ADDRESS`. A sender that the mailable
+    /// sets itself, with [`Message::from`](super::Message::from), still wins.
+    ///
+    /// ```no_run
+    /// use laravel::mail::{self, Message};
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// mail::to("taylor@laravel.com")
+    ///     .from(("support@example.com", "Acme Support"))
+    ///     .send(Message::new().text("Hi"))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn from(mut self, sender: impl Into<Address>) -> Self {
+        self.envelope.from = Some(sender.into());
+        self
     }
 
     /// Add recipients to the email's `To` header.
@@ -62,7 +95,7 @@ impl PendingMail {
     ///
     /// If no mailer has this name, the send fails.
     pub fn mailer(mut self, name: impl Into<String>) -> Self {
-        self.mailer = Some(name.into());
+        self.mailer = Choice::Named(name.into());
         self
     }
 
@@ -127,7 +160,7 @@ impl PendingMail {
     ///
     /// Awaiting fails when the mailable can't be built or rendered, the email has no recipients,
     /// the mailer or queue connection isn't defined, the application has no key, or the job can't
-    /// be dispatched.
+    /// be dispatched. It also fails for a mailer that [`mail::build`](super::build) made.
     ///
     /// # Panics
     ///
@@ -206,15 +239,20 @@ impl PendingMail {
     /// least one recipient.
     pub(crate) fn render<M: Mailable>(self, context: &Context, mailable: M) -> Result<Rendered> {
         let manager = MailManager::of(context);
-        let default = manager.default_mailer();
-        let mailer = manager.mailer(self.mailer.as_deref().unwrap_or(&default))?.clone();
-        let email = render(context, &mailable, self.envelope)?;
+        let current = manager.current();
+        let (mailer, built) = match &self.mailer {
+            Choice::Default => (current.mailer(&current.config.default)?, false),
+            Choice::Named(name) => (current.mailer(name)?, false),
+            Choice::Built(config) => (manager.on_demand(config, &current)?, true),
+        };
+        let email = render(&mailable, self.envelope, &current.config.from)?;
         if email.recipient_count() == 0 {
             return Err(crate::error::fail("the email has no recipients"));
         }
 
         Ok(Rendered {
             mailer,
+            built,
             mailable: Built::new(mailable),
             email,
         })
@@ -315,6 +353,8 @@ impl<M: Mailable> IntoFuture for PendingQueue<M> {
 #[derive(Debug)]
 pub struct Rendered {
     mailer: Mailer,
+    /// Whether the mailer is made for this email alone, so a worker can't look it up.
+    built: bool,
     pub(crate) mailable: Built,
     pub(crate) email: Email,
 }
@@ -339,6 +379,11 @@ impl Rendered {
         placement: &Placement,
         display_name: Option<&'static str>,
     ) -> Result<()> {
+        if self.built {
+            return Err(crate::error::fail(
+                "email from a mailer that `mail::build` makes can't be queued, since a worker doesn't have the mailer",
+            ));
+        }
         let (connection, queue) = queue_placement(context, placement)?;
         let display_name = display_name.unwrap_or(self.mailable.name());
         let mailer = self.mailer.name.to_string();
@@ -370,7 +415,7 @@ impl Rendered {
 /// The connection and queue, after `MAIL_QUEUE_CONNECTION`, `MAIL_QUEUE`, and the queue defaults
 /// apply.
 pub(crate) fn queue_placement(context: &Context, placement: &Placement) -> Result<(String, String)> {
-    let config = &context.config().mail;
+    let config = MailManager::of(context).config();
 
     placement.resolve(
         context.services(),
@@ -380,7 +425,7 @@ pub(crate) fn queue_placement(context: &Context, placement: &Placement) -> Resul
 }
 
 /// Build and render a mailable in a `mail.render` span.
-pub(super) fn render<M: Mailable>(context: &Context, mailable: &M, envelope: Envelope) -> Result<Email> {
+pub(super) fn render<M: Mailable>(mailable: &M, envelope: Envelope, default_from: &Address) -> Result<Email> {
     let id = crate::str::uuid7().to_string();
     let span = tracing::debug_span!(
         target: MAIL_TARGET,
@@ -396,7 +441,7 @@ pub(super) fn render<M: Mailable>(context: &Context, mailable: &M, envelope: Env
 
     let email = mailable
         .build()
-        .and_then(|message| message.render(envelope, id, &context.config().mail.from));
+        .and_then(|message| message.render(envelope, id, default_from));
     if let Err(error) = &email {
         crate::foundation::telemetry::fail(&span, error);
     }
@@ -422,9 +467,9 @@ impl Job for Deliver {
 
     async fn handle(self, attempt: &Attempt) -> Result<()> {
         let email = Email::decrypt(&self.email)?;
-        let manager = MailManager::of(&Context::expect("laravel::mail delivery"));
+        let current = MailManager::of(&Context::expect("laravel::mail delivery")).current();
 
-        delivery::settle(attempt, manager.mailer(&self.mailer)?.deliver(email).await)
+        delivery::settle(attempt, current.mailer(&self.mailer)?.deliver(email).await)
     }
 }
 

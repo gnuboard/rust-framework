@@ -7,6 +7,7 @@ mod event_fakes;
 mod event_transactions;
 mod events;
 mod mail;
+mod mail_settings;
 mod mail_transports;
 mod notifications;
 mod processes;

@@ -209,6 +209,35 @@ async fn smtp_sends_without_a_login_when_the_mailer_has_no_username() {
 }
 
 #[tokio::test]
+async fn smtp_settings_can_be_tried_before_they_are_saved() {
+    let (port, received) = smtp_server(Script {
+        auth: Some("AUTH PLAIN"),
+        ..Script::default()
+    })
+    .await;
+
+    // The default mailer logs email, and stays that way...
+    app(|_| {})
+        .scope(async || {
+            mail::build(Smtp::new("127.0.0.1", port).credentials("trial", "s3cret"))
+                .from("draft@acme.test")
+                .to("taylor@laravel.com")
+                .send(message())
+                .await
+                .unwrap();
+            assert_eq!(mail::manager().default_mailer(), "log");
+        })
+        .await;
+
+    let received = received.await.unwrap();
+    assert_eq!(
+        received[1],
+        format!("AUTH PLAIN {}", STANDARD.encode("\0trial\0s3cret"))
+    );
+    assert_eq!(received[2], "MAIL FROM:<draft@acme.test>");
+}
+
+#[tokio::test]
 async fn smtp_reports_what_the_server_refused() {
     let (port, received) = smtp_server(Script {
         recipient: Some("550 5.1.1 No such user here"),
