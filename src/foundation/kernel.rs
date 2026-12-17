@@ -2,7 +2,8 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::mem::ManuallyDrop;
 use std::pin::Pin;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use std::task::{self, Poll};
 use std::time::Instant;
 
@@ -54,6 +55,85 @@ pub(super) fn wrap(
             .option_layer(global_chain)
             .into_inner(),
     )
+}
+
+/// What runs a request that the application sends to itself: the kernel's parts and the router with
+/// its global middleware, without the layers that hold the application, since the application holds
+/// this.
+pub(super) struct Inside {
+    app: Weak<App>,
+    parts: OnceLock<InsideParts>,
+}
+
+struct InsideParts {
+    router: axum::Router,
+    proxies: TrustedProxies,
+    health: Option<String>,
+    #[cfg(feature = "opentelemetry")]
+    continue_incoming_traces: bool,
+}
+
+impl Inside {
+    pub(super) const fn new(app: Weak<App>) -> Self {
+        Self {
+            app,
+            parts: OnceLock::new(),
+        }
+    }
+
+    /// Keep the same stack that [`wrap`] serves, once the application has compiled it.
+    pub(super) fn keep(
+        &self,
+        router: axum::Router,
+        kernel: &Kernel,
+        boundary: ResponseBoundary,
+        global_chain: Option<ChainLayer>,
+    ) {
+        let router = router.layer(
+            tower::ServiceBuilder::new()
+                .layer(boundary)
+                .layer(DisableDefaultBodyLimitLayer)
+                .option_layer(global_chain)
+                .into_inner(),
+        );
+        let _ = self.parts.set(InsideParts {
+            router,
+            proxies: kernel.proxies.clone(),
+            health: kernel.health.clone(),
+            #[cfg(feature = "opentelemetry")]
+            continue_incoming_traces: kernel.continue_incoming_traces,
+        });
+    }
+
+    /// Run `request`, in a context of its own, or return `None` when the application isn't ready.
+    pub(super) async fn run(&self, request: axum::extract::Request) -> Option<Response> {
+        let parts = self.parts.get()?;
+        let kernel = Kernel {
+            app: self.app.upgrade()?,
+            proxies: parts.proxies.clone(),
+            health: parts.health.clone(),
+            #[cfg(feature = "opentelemetry")]
+            continue_incoming_traces: parts.continue_incoming_traces,
+        };
+        let service = tower::Layer::layer(&KernelLayer(Arc::new(kernel)), parts.router.clone());
+
+        Some(Box::pin(call_next(service, request)).await)
+    }
+}
+
+/// How many requests of the application's own a request is inside, as an extension of the request.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Depth(pub(super) u8);
+
+/// The [`Depth`] of the request a context belongs to.
+#[derive(Default)]
+struct ContextDepth(AtomicU8);
+
+/// How many requests of the application's own the code in `context` is inside.
+pub(super) fn depth_of(context: &Context) -> u8 {
+    context
+        .request()
+        .map_or(0, |request| request.local::<ContextDepth>().0.load(Ordering::Relaxed))
 }
 
 /// Disables Axum's 2 MiB default body limit without allocating `request.extensions` on empty
@@ -447,7 +527,7 @@ impl Kernel {
         let (method, path) = (request.method(), request.uri().path());
         let health_check = (method == Method::GET || method == Method::HEAD) && self.health.as_deref() == Some(path);
         let reload_stream =
-            !health_check && self.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
+            !health_check && method == Method::GET && path == crate::view::reload::PATH && self.is_debugging();
 
         // Outside local development, the platform's access logs already record each request...
         // Check the subscriber's max level instead of `tracing::enabled!`, which leaks per-layer...
@@ -467,15 +547,24 @@ impl Kernel {
         }
     }
 
+    fn is_debugging(&self) -> bool {
+        self.app
+            .part::<laravel_core::config::ReplacedSections>()
+            .debug()
+            .is_on()
+    }
+
     fn context(&self, request: &axum::extract::Request, origin: LazyOrigin, id: &RequestId) -> Context {
         if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
             let _ = recorded.set(origin.as_str().to_owned());
         }
 
-        Context::new(
-            Arc::clone(&self.app),
-            Some(RequestState::new(request, origin).with_id(id.as_header_value())),
-        )
+        let state = RequestState::new(request, origin).with_id(id.as_header_value());
+        if let Some(Depth(depth)) = request.extensions().get() {
+            state.local::<ContextDepth>().0.store(*depth, Ordering::Relaxed);
+        }
+
+        Context::new(Arc::clone(&self.app), Some(state))
     }
 }
 

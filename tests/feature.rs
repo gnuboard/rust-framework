@@ -1453,3 +1453,31 @@ async fn option_scopes_check_user_or_guest_features_directly() -> laravel::Resul
 
     Ok(())
 }
+
+#[tokio::test]
+async fn the_inactive_feature_is_named_only_while_debug_mode_is_on() {
+    for configured in [true, false] {
+        let app = configure().with_env("APP_DEBUG", configured.to_string()).create();
+        let message = async || {
+            app.get("/tour")
+                .acting_as(&customer(1))
+                .header("accept", "application/json")
+                .await
+                .assert_status(400)
+                .json()["message"]
+                .clone()
+        };
+        let expected = |debug: bool| {
+            if debug {
+                "The `welcome_tour` feature isn't active."
+            } else {
+                "Bad Request"
+            }
+        };
+
+        assert_eq!(message().await, expected(configured));
+        app.scope(async || laravel::config::replace_app_debug(!configured))
+            .await;
+        assert_eq!(message().await, expected(!configured));
+    }
+}

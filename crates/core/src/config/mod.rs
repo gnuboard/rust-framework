@@ -42,8 +42,8 @@ pub use self::driver_settings::{DriverSettings, driver_settings};
 use self::env::Problems;
 pub use self::env::{Env, EnvInternals, EnvValue, InvalidEnv};
 pub use self::replaced::{
-    ReplacedSections, current_app_url, current_section, replace_app_url, replace_section, restore_app_url,
-    restore_section,
+    DebugMode, ReplacedSections, current_app_debug, current_app_url, current_section, replace_app_debug,
+    replace_app_url, replace_section, restore_app_debug, restore_app_url, restore_section,
 };
 use self::section::Sections;
 #[doc(hidden)]

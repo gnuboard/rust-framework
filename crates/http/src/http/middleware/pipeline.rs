@@ -2,6 +2,7 @@
 //! config.
 
 use std::any::{Any, TypeId, type_name};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
@@ -108,7 +109,15 @@ pub struct Next {
     /// The first middleware of `chain` that hasn't run.
     index: usize,
     /// The next layer of the route or router, after `chain`.
-    layer: Route,
+    layer: Rest,
+}
+
+/// What [`Next`] runs after its chain.
+#[derive(Clone)]
+enum Rest {
+    Route(Route),
+    /// The middleware that [`Next::through`] added, around the stack it added them to.
+    Through(axum::Router),
 }
 
 impl Next {
@@ -118,6 +127,75 @@ impl Next {
     /// response may be an error page.
     pub async fn run(self, request: Request) -> Response {
         Response::from_http(self.call(request).await)
+    }
+
+    /// Put `middleware` in front of the rest of the stack, so [`run`](Self::run) passes the
+    /// request through them first, in order, as PHP Laravel's
+    /// `Pipeline::send(..)->through(..)->then(..)` does.
+    ///
+    /// Use it when the middleware aren't known until a request arrives, such as when a file or a
+    /// setting names them. [`MiddlewareAliases`] turns names into the group to pass. Each
+    /// middleware runs as a route's own middleware does: the error handler renders its error
+    /// before the middleware outside it sees the response.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use laravel::http::{Middleware, MiddlewareGroup, Next, Request, Response};
+    ///
+    /// struct Screens {
+    ///     members_only: MiddlewareGroup,
+    /// }
+    ///
+    /// impl Middleware for Screens {
+    ///     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+    ///         let next = if request.path().starts_with("/members/") {
+    ///             next.through(self.members_only.clone())
+    ///         } else {
+    ///             next
+    ///         };
+    ///
+    ///         Ok(next.run(request).await)
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The middleware are sorted among themselves by the application's
+    /// [priority list](MiddlewareConfig::append_to_priority), but not against the route's own,
+    /// since those are already running. Limits among them, such as
+    /// [`LimitBody`](super::LimitBody) and [`Timeout`](super::Timeout), apply to the rest of the
+    /// stack unless the route or its group sets the same limit. A body whose `Content-Length` is
+    /// over the limit known when the request was routed has already been refused, so a `LimitBody`
+    /// here can lower that limit but not raise it.
+    #[must_use]
+    pub fn through(self, middleware: impl IntoMiddleware) -> Self {
+        use crate::context::Internals as _;
+
+        let mut group = middleware.into_group();
+        if group.is_empty() {
+            return self;
+        }
+        let boundary = crate::context::Context::with_current(|context| {
+            let through = context.try_part::<ThroughParts>()?;
+            group.sort_by_priority(&through.priority);
+            Some(Arc::clone(&through.boundary))
+        })
+        .flatten();
+
+        Self {
+            chain: Arc::new([]),
+            index: 0,
+            layer: Rest::Through(group.around(self, boundary.as_deref())),
+        }
+    }
+
+    /// The same place in the stack again, for a service that's cloned for each call.
+    fn again(&self) -> Self {
+        Self {
+            chain: Arc::clone(&self.chain),
+            index: self.index,
+            layer: self.layer.clone(),
+        }
     }
 
     fn call(self, request: Request) -> BoxFuture<'static, axum::response::Response> {
@@ -138,7 +216,10 @@ impl Next {
                     layer,
                 },
             ),
-            None => Box::pin(call_next(layer, request.into_http())),
+            None => match layer {
+                Rest::Route(route) => Box::pin(call_next(route, request.into_http())),
+                Rest::Through(router) => Box::pin(call_next(router, request.into_http())),
+            },
         }
     }
 }
@@ -485,7 +566,7 @@ impl Service<axum::extract::Request> for ChainService {
                     let next = Next {
                         chain: Arc::clone(&self.chain),
                         index,
-                        layer: Route::clone(&self.layer),
+                        layer: Rest::Route(Route::clone(&self.layer)),
                     };
                     return ChainFuture(ChainFutureInner::Async {
                         fut: next.call(Request::from_http(req)),
@@ -827,6 +908,190 @@ impl MiddlewareGroup {
         }
 
         router.layer(AroundLayer(Publish(limits)))
+    }
+
+    /// The group's middleware around `next`, each inside a `boundary` that renders its error.
+    fn around(&self, next: Next, boundary: Option<&RenderErrors>) -> axum::Router {
+        let next = Arc::new(next);
+        let mut router =
+            axum::Router::new().fallback_service(tower::service_fn(move |request: axum::extract::Request| {
+                let next = next.again();
+                async move { Ok::<_, Infallible>(next.call(Request::from_http(request)).await) }
+            }));
+
+        for entry in self.entries.iter().rev() {
+            // A limit isn't code to run, and has no instance...
+            if entry.instance.is_none() {
+                continue;
+            }
+            router = match &entry.router {
+                ApplyToRouter::Middleware(middleware) => chained(router, vec![Arc::clone(middleware)]),
+                ApplyToRouter::Layer(layer) => layer(router),
+            };
+            if let Some(boundary) = boundary {
+                router = boundary(router);
+            }
+        }
+
+        let limits = self.limits();
+        if limits.is_empty() {
+            return router;
+        }
+
+        router.layer(AroundLayer(Publish(limits)))
+    }
+}
+
+type MakeMiddleware = dyn Fn(&[&str]) -> Result<MiddlewareGroup> + Send + Sync;
+
+/// Names for middleware, so text such as a file or a setting can list them, as PHP Laravel's
+/// `$middleware->alias([..])` names them for its route files.
+///
+/// Each name has a function that makes its middleware from the arguments after the name's colon,
+/// separated by commas, as in `throttle:60,1`. [`resolve`](Self::resolve) makes a group from a list
+/// of names. Attach the group to a route while you register it, or to a request with
+/// [`Next::through`].
+///
+/// ```
+/// use laravel::http::middleware::Throttle;
+/// use laravel::http::{Middleware, MiddlewareAliases, Next, Request, Response};
+///
+/// #[derive(Clone)]
+/// struct RequireMember;
+///
+/// impl Middleware for RequireMember {
+///     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+///         Ok(next.run(request).await)
+///     }
+/// }
+///
+/// # fn main() -> laravel::Result<()> {
+/// let mut aliases = MiddlewareAliases::new();
+/// aliases
+///     .alias("member", |_| Ok(RequireMember))
+///     .alias("throttle", |arguments| {
+///         Ok(Throttle::per_minute(arguments.first().unwrap_or(&"60").parse()?))
+///     });
+///
+/// let group = aliases.resolve(["member", "throttle:30"])?;
+/// assert_eq!(group.names().len(), 2);
+///
+/// let error = aliases.resolve(["membr"]).unwrap_err();
+/// assert_eq!(error.to_string(), "no middleware has the name `membr`");
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Default)]
+pub struct MiddlewareAliases(BTreeMap<String, Arc<MakeMiddleware>>);
+
+impl MiddlewareAliases {
+    /// No names yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Name the middleware that `make` makes from the arguments given with the name. `make` may
+    /// return a [`MiddlewareGroup`], so one name can stand for several middleware. A name that's
+    /// already taken is replaced.
+    pub fn alias<M: IntoMiddleware>(
+        &mut self,
+        name: impl Into<String>,
+        make: impl Fn(&[&str]) -> Result<M> + Send + Sync + 'static,
+    ) -> &mut Self {
+        let make = move |arguments: &[&str]| make(arguments).map(IntoMiddleware::into_group);
+        self.0.insert(name.into(), Arc::new(make));
+        self
+    }
+
+    /// The names, in alphabetical order.
+    pub fn names(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    /// The middleware that `names` lists, in its order. As in PHP Laravel, what follows a name's
+    /// first colon is its arguments, separated by commas and not trimmed, and an entry that's in the
+    /// list twice runs once.
+    ///
+    /// # Errors
+    ///
+    /// Fails with an [`UnknownMiddleware`] for the first name without a middleware, or with the
+    /// error of the function that makes a middleware, such as for an argument that isn't a number.
+    pub fn resolve<I, S>(&self, names: I) -> Result<MiddlewareGroup>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut seen = std::collections::HashSet::new();
+        let mut group = MiddlewareGroup::new();
+        for entry in names {
+            let entry = entry.as_ref();
+            if !seen.insert(entry.to_owned()) {
+                continue;
+            }
+            let (name, arguments) = match entry.split_once(':') {
+                Some((name, arguments)) => (name, arguments.split(',').collect()),
+                None => (entry, Vec::new()),
+            };
+            let make = self
+                .0
+                .get(name)
+                .ok_or_else(|| UnknownMiddleware { name: name.to_owned() })?;
+            let made =
+                make(&arguments).map_err(|error| error.context(format!("the middleware `{entry}` can't be made")))?;
+            group.append(made);
+        }
+
+        Ok(group)
+    }
+}
+
+impl fmt::Debug for MiddlewareAliases {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.names()).finish()
+    }
+}
+
+/// The error for a name that [`MiddlewareAliases::resolve`] has no middleware for.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("no middleware has the name `{name}`")]
+pub struct UnknownMiddleware {
+    name: String,
+}
+
+impl UnknownMiddleware {
+    /// The name, without its arguments.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// Wraps a router in the layer that renders its errors.
+type RenderErrors = dyn Fn(axum::Router) -> axum::Router + Send + Sync;
+
+/// What [`Next::through`] needs from the application: its priority list, and its error handler's
+/// layer, which is above this module.
+pub struct ThroughParts {
+    priority: Vec<(TypeId, &'static str)>,
+    boundary: Arc<RenderErrors>,
+}
+
+impl fmt::Debug for ThroughParts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ThroughParts").finish_non_exhaustive()
+    }
+}
+
+/// The [`ThroughParts`] of an application with the middleware `config`, whose errors `boundary`
+/// renders.
+pub fn through_parts(
+    config: &MiddlewareConfig,
+    boundary: impl Fn(axum::Router) -> axum::Router + Send + Sync + 'static,
+) -> ThroughParts {
+    ThroughParts {
+        priority: config.priority.clone(),
+        boundary: Arc::new(boundary),
     }
 }
 

@@ -647,7 +647,7 @@ where
     let assets = assets_for(&context, nonce.as_deref());
 
     let mut tags = assets.tags(entries);
-    if context.config().app.debug && assets.is_running_hot() {
+    if crate::config::current_app_debug() && assets.is_running_hot() {
         tags.push_str(&reload::script(nonce.as_deref()));
     }
 

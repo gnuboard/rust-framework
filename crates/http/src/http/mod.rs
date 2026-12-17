@@ -35,10 +35,11 @@ pub use self::middleware::pipeline::shared;
 #[doc(hidden)]
 pub use self::middleware::pipeline::{__MiddlewareResult, __extract};
 pub use self::middleware::pipeline::{
-    Around, AroundLayer, AroundService, ChainLayer, MiddlewareGroupInternals, call_next,
+    Around, AroundLayer, AroundService, ChainLayer, MiddlewareGroupInternals, call_next, through_parts,
 };
 pub use self::middleware::pipeline::{
-    IntoMiddleware, Layer, Middleware, MiddlewareConfig, MiddlewareGroup, Next, layer,
+    IntoMiddleware, Layer, Middleware, MiddlewareAliases, MiddlewareConfig, MiddlewareGroup, Next, UnknownMiddleware,
+    layer,
 };
 pub use self::redirect::Redirect;
 pub use self::request::Request;

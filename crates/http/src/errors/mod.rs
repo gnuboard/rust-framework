@@ -24,7 +24,7 @@ use crate::session::TokenMismatch;
 #[cfg(feature = "inertia")]
 pub(crate) use self::boundary::RenderRequest;
 #[doc(hidden)]
-pub use self::boundary::ResponseBoundary;
+pub use self::boundary::{ResponseBoundary, client_address};
 pub use laravel_core::error::Frame;
 pub use laravel_core::errors::public_message;
 
@@ -408,11 +408,11 @@ impl fmt::Debug for Errors {
 pub struct ErrorHandler {
     errors: Errors,
     reporter: Arc<Reporter>,
-    debug: bool,
+    debug: crate::config::DebugMode,
 }
 
 impl ErrorHandler {
-    pub fn new(mut errors: Errors, config: &crate::config::Config) -> Self {
+    pub fn new(mut errors: Errors, debug: crate::config::DebugMode) -> Self {
         let reporter = Reporter::new(
             std::mem::take(&mut errors.statuses),
             std::mem::take(&mut errors.ignored),
@@ -423,7 +423,7 @@ impl ErrorHandler {
         Self {
             errors,
             reporter: Arc::new(reporter),
-            debug: config.app.debug,
+            debug,
         }
     }
 
@@ -488,7 +488,7 @@ impl ErrorHandler {
         let status = StatusCode::INTERNAL_SERVER_ERROR;
         let reported = self.reporter.report_with(&panic, status, false);
 
-        let mut response = if self.debug {
+        let mut response = if self.debug.is_on() {
             (status, axum::Json(json!({ "message": panic.to_string() }))).into_response()
         } else if request.expects_json() {
             (status, axum::Json(json!({ "message": "Server Error" }))).into_response()
@@ -510,7 +510,9 @@ impl ErrorHandler {
         request: &Request,
     ) -> Response {
         let is_failure = status.is_server_error();
-        let message = Reporter::public_message_for(error, status, cause, self.debug);
+        // Read once, so a change of the mode can't leave one response half detailed...
+        let debug = self.debug.is_on();
+        let message = Reporter::public_message_for(error, status, cause, debug);
         let message = if !status.is_server_error()
             && self.errors.detailed_routing_messages
             && let Some(detailed) = routing_message(error)
@@ -523,7 +525,7 @@ impl ErrorHandler {
         if request.expects_json() {
             let mut body = json!({ "message": message });
 
-            if self.debug && is_failure {
+            if debug && is_failure {
                 body["error"] = Value::from(error.type_name());
                 if let Some((file, line)) = origin(error) {
                     body["file"] = Value::from(file);
@@ -539,7 +541,7 @@ impl ErrorHandler {
             return (status, axum::Json(body)).into_response();
         }
 
-        if self.debug && is_failure {
+        if debug && is_failure {
             return (status, Html(page::debug(error, status, request))).into_response();
         }
 

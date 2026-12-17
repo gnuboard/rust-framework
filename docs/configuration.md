@@ -9,6 +9,7 @@
 - [Your own configuration sections](#your-own-config-sections)
     - [Replacing a section while the application runs](#replacing-a-section-while-the-application-runs)
 - [Debug mode](#debug-mode)
+    - [Changing debug mode while the application runs](#changing-debug-mode-while-the-application-runs)
 - [The base path](#the-base-path)
 - [Configuration in tests](#configuration-in-tests)
 
@@ -281,6 +282,23 @@ From then on Laravel uses the new URL wherever it would read `APP_URL`: for the 
 
 > [!WARNING]
 > Always set `APP_DEBUG` to `false` in production. Debug pages can show your users sensitive details about your application.
+
+<a name="changing-debug-mode-while-the-application-runs"></a>
+### Changing debug mode while the application runs
+
+When an administrator may turn debug mode on to look into a problem, change it with `config::replace_app_debug`. Read the mode in use with `config::current_app_debug`:
+
+```rust
+use laravel::config;
+
+config::replace_app_debug(saved);
+
+let debug = config::current_app_debug();
+```
+
+The change applies to that process right away. Laravel reads the mode when it renders an error, so once debug mode is off, even a request that was already running shows no details. `config::restore_app_debug` goes back to `APP_DEBUG`.
+
+`laravel::config().app.debug` keeps the value your application started with, so your own code that shows or hides details should call `config::current_app_debug`. Laravel also keeps that value for what it prepares at startup: only an application that started in debug mode picks up changes to views without a restart.
 
 <a name="the-base-path"></a>
 ## The base path

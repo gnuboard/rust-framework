@@ -14,7 +14,7 @@ pub use self::report::__Status;
 /// the message of the error that chose the status, or the `abort` message. For a server failure
 /// (`5xx`), this returns `"Server Error"` outside debug mode unless
 /// [`abort_with`](crate::abort_with) raised the error, and returns the full error message when
-/// `APP_DEBUG` is on.
+/// debug mode is on.
 ///
 /// ```
 /// # use laravel::Application;
@@ -44,5 +44,7 @@ pub fn public_message(error: &crate::error::Error) -> String {
     use crate::context::Internals as _;
 
     let context = crate::context::Context::expect("laravel::errors::public_message()");
-    context.reporter().public_message(error, context.config().app.debug)
+    context
+        .reporter()
+        .public_message(error, crate::config::current_app_debug())
 }

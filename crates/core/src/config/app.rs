@@ -22,7 +22,9 @@ pub struct App {
     #[env("APP_ENV", default = Environment::Production)]
     pub env: Environment,
     /// Whether server errors render a detailed page with the error, its causes, and the request.
-    /// Never enable this in production.
+    /// Never enable this in production. While the application runs,
+    /// [`replace_app_debug`](super::replace_app_debug) changes the mode without changing this field,
+    /// and [`current_app_debug`](super::current_app_debug) returns the mode in use.
     #[env("APP_DEBUG", default = false)]
     pub debug: bool,
     /// The URL the application is served at, read from `APP_URL` without its trailing slash. URLs

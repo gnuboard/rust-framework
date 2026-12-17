@@ -48,6 +48,15 @@ impl ResponseBoundary {
     }
 }
 
+/// The address of the client whose request `context` belongs to, as the kernel found it before any
+/// middleware ran. Returns `None` outside a request.
+pub fn client_address(context: &crate::context::Context) -> Option<std::net::IpAddr> {
+    use crate::context::Internals as _;
+
+    let request = context.request()?.boundary_snapshot()?;
+    Some(crate::http::request::client_ip(&request.extensions))
+}
+
 impl<S> Layer<S> for ResponseBoundary {
     type Service = ResponseBoundaryService<S>;
 

@@ -2,19 +2,65 @@
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use crate::context::{Context, Internals};
 
-/// The sections that [`replace_section`] set, by type, and the URL that [`replace_app_url`] set.
-/// The application keeps one.
-#[derive(Debug, Default)]
+/// The sections that [`replace_section`] set, by type, the URL that [`replace_app_url`] set, and
+/// whether debug mode is on. The application keeps one.
+#[derive(Debug)]
 pub struct ReplacedSections {
     sections: RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     app_url: RwLock<Option<Arc<str>>>,
+    debug: DebugMode,
+}
+
+/// Whether debug mode is on: what [`replace_app_debug`] last set, or else the configuration's
+/// `app.debug`. Clones share the replacement, so the error handler, which holds one, follows a
+/// change wherever it renders.
+#[derive(Debug, Clone)]
+pub struct DebugMode {
+    configured: bool,
+    replaced: Arc<AtomicU8>,
+}
+
+const NOT_REPLACED: u8 = 0;
+const REPLACED_WITH_OFF: u8 = 1;
+const REPLACED_WITH_ON: u8 = 2;
+
+impl DebugMode {
+    /// Whether debug mode is on now.
+    #[must_use]
+    pub fn is_on(&self) -> bool {
+        match self.replaced.load(Ordering::Acquire) {
+            REPLACED_WITH_OFF => false,
+            REPLACED_WITH_ON => true,
+            _ => self.configured,
+        }
+    }
 }
 
 impl ReplacedSections {
+    /// Nothing replaced yet, in an application whose configured `app.debug` is `debug`.
+    #[must_use]
+    pub fn new(debug: bool) -> Self {
+        Self {
+            sections: RwLock::default(),
+            app_url: RwLock::default(),
+            debug: DebugMode {
+                configured: debug,
+                replaced: Arc::new(AtomicU8::new(NOT_REPLACED)),
+            },
+        }
+    }
+
+    /// The application's debug mode.
+    #[must_use]
+    pub const fn debug(&self) -> &DebugMode {
+        &self.debug
+    }
+
     /// The URL that [`replace_app_url`] set, if it set one.
     pub(crate) fn app_url(&self) -> Option<Arc<str>> {
         self.app_url.read().unwrap_or_else(PoisonError::into_inner).clone()
@@ -31,7 +77,8 @@ impl ReplacedSections {
 /// replaced framework section, such as `App`, changes nothing the framework does. The framework's
 /// own settings change through their managers instead, such as
 /// [`CacheManager`](https://docs.rs/laravel-rust/latest/laravel/cache/struct.CacheManager.html),
-/// and the application's URL changes with [`replace_app_url`].
+/// the application's URL changes with [`replace_app_url`], and debug mode changes with
+/// [`replace_app_debug`].
 ///
 /// ```no_run
 /// use laravel::config;
@@ -177,5 +224,75 @@ pub fn restore_app_url() {
     let context = Context::expect("laravel::config::restore_app_url()");
     if let Some(replaced) = context.try_part::<ReplacedSections>() {
         *replaced.app_url.write().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// Turns debug mode, which `APP_DEBUG` set, on or off while the application runs, such as after an
+/// administrator saves the setting.
+///
+/// From then on, in this process, every error that Laravel renders follows the new mode: the
+/// details of a server error's response, the messages that
+/// [`public_message`](https://docs.rs/laravel-rust/latest/laravel/errors/fn.public_message.html)
+/// returns, and whether a new error records its call stack. The mode is read when the response is
+/// rendered, so a request that's already running when debug mode turns off shows no details
+/// either. [`current_app_debug`] returns the new mode, so use it instead of
+/// `laravel::config().app.debug`, which keeps the value the application started with.
+///
+/// What an application prepares when it starts keeps the configured mode: whether it reads
+/// changed templates and embedded files from disk again.
+///
+/// ```no_run
+/// use laravel::config;
+///
+/// # fn example(saved: bool) {
+/// config::replace_app_debug(saved);
+/// assert_eq!(config::current_app_debug(), saved);
+/// # }
+/// ```
+///
+/// Debug pages show call stacks, request data, and internal messages to everyone who can cause an
+/// error, so turn debug mode on in production only while you need it.
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](https://docs.rs/laravel-rust/latest/laravel/struct.Application.html#method.scope).
+#[track_caller]
+pub fn replace_app_debug(debug: bool) {
+    let context = Context::expect("laravel::config::replace_app_debug()");
+    if let Some(replaced) = context.try_part::<ReplacedSections>() {
+        let mode = if debug { REPLACED_WITH_ON } else { REPLACED_WITH_OFF };
+        replaced.debug.replaced.store(mode, Ordering::Release);
+    }
+}
+
+/// Returns whether debug mode is on now: what [`replace_app_debug`] last set, or else the
+/// configuration's `app.debug`.
+///
+/// Unlike [`current_app_url`], it doesn't panic outside the application, where no configuration
+/// says otherwise and it returns `false`, so code that decides whether to show details can call it
+/// anywhere.
+#[must_use]
+pub fn current_app_debug() -> bool {
+    Context::with_current(|context| {
+        context
+            .try_part::<ReplacedSections>()
+            .map_or_else(|| context.config().app.debug, |replaced| replaced.debug.is_on())
+    })
+    .unwrap_or(false)
+}
+
+/// Forgets the mode that [`replace_app_debug`] set, so the application uses the configuration's
+/// `app.debug` again.
+///
+/// # Panics
+///
+/// Panics outside a request, a command, a job, or an
+/// [`Application::scope`](https://docs.rs/laravel-rust/latest/laravel/struct.Application.html#method.scope).
+#[track_caller]
+pub fn restore_app_debug() {
+    let context = Context::expect("laravel::config::restore_app_debug()");
+    if let Some(replaced) = context.try_part::<ReplacedSections>() {
+        replaced.debug.replaced.store(NOT_REPLACED, Ordering::Release);
     }
 }

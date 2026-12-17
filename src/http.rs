@@ -28,8 +28,9 @@ pub use laravel_http::http::{__MiddlewareResult, __extract};
 #[doc(inline)]
 pub use laravel_http::http::{
     ClientGone, Created, Download, File, HeaderMap, HeaderValue, IntoMiddleware, IntoResponse, IntoStatusCode, Json,
-    JsonStream, Layer, Method, Middleware, MiddlewareConfig, MiddlewareGroup, Next, NoContent, PendingStore, Redirect,
-    Request, RequestId, Response, Sender, StatusCode, Streamed, UploadedFile, client, header, layer, redirect, sse,
+    JsonStream, Layer, Method, Middleware, MiddlewareAliases, MiddlewareConfig, MiddlewareGroup, Next, NoContent,
+    PendingStore, Redirect, Request, RequestId, Response, Sender, StatusCode, Streamed, UnknownMiddleware,
+    UploadedFile, client, header, layer, redirect, sse,
 };
 #[doc(inline)]
 pub use laravel_http::validation::{Query, QueryInput};

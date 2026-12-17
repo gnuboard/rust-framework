@@ -18,6 +18,7 @@
 - [Typed, validated input](#typed-validated-input)
 - [Input in middleware](#input-in-middleware)
     - [Transforming input](#transforming-input)
+- [Requesting your own routes](#requesting-your-own-routes)
 
 <a name="introduction"></a>
 ## Introduction
@@ -515,3 +516,33 @@ pub async fn lowercase_emails(mut request: Request, next: Next) -> Response {
 ```
 
 If you only need to lowercase or uppercase specific fields on an input or query struct, you may annotate those fields directly with `#[transform(lowercase)]` or `#[transform(uppercase)]` instead of writing a middleware. To learn more, check out the validation guide's section on [transforming input fields](validation.md#transforming-input-fields).
+
+<a name="requesting-your-own-routes"></a>
+## Requesting your own routes
+
+A page may need what one of your API routes answers. Instead of calling your application over the network, send an `InternalRequest`, which runs the route in the same process:
+
+```rust
+use laravel::foundation::InternalRequest;
+use serde_json::Value;
+
+let response = InternalRequest::get("/api/posts")
+    .query([("page", "2")])
+    .header("accept", "application/json")
+    .acting_as(&user)
+    .send()
+    .await?;
+
+if response.is_success() {
+    let posts: Value = response.json()?;
+}
+```
+
+The request passes through the global middleware and the route's own, so the route's authentication, permissions, and [rate limits](rate-limiting.md) apply. Like a client's request, it may answer with an error: `send` returns a `404` or a `500` as a response, and fails only when the request can't be sent or the response can't be read.
+
+The internal request has the scheme, host, and client address of the request you're handling. It shares nothing else: it has its own [context](context.md), request ID, session, and logged-in user, and it doesn't receive the outer request's headers or cookies. Add what the route needs with `header`, `acting_as`, and `extension`. Cookies in the response stay in the response.
+
+`send` reads the whole body, up to 16 MB. Call `limit_response` to change the limit, and don't request a route that streams without an end. Internal requests may nest up to four deep. To keep a route from being requested this way, such as one that logs a user in, check `laravel::foundation::is_internal_request()`.
+
+> [!NOTE]
+> An internal request doesn't join a database transaction that's open around it, so send it before or after the transaction.

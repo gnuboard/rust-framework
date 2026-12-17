@@ -12,6 +12,7 @@
     - [Ordering](#ordering)
     - [Sorting middleware](#sorting-middleware)
 - [Middleware parameters](#middleware-parameters)
+- [Choosing middleware by name](#choosing-middleware-by-name)
 - [Laravel's default middleware](#laravels-default-middleware)
     - [Customizing the defaults](#customizing-the-defaults)
     - [Trusting proxies](#trusting-proxies)
@@ -308,6 +309,44 @@ route.delete("/posts/{post}", posts::destroy).middleware(ensure_role(Role::Admin
 
 Laravel clones the parameters for each request, so their types must implement `Clone`.
 
+<a name="choosing-middleware-by-name"></a>
+## Choosing middleware by name
+
+Usually your route files attach middleware by value. When a file or a setting lists them instead, such as `["member", "throttle:60"]`, give each name a function that makes its middleware with `MiddlewareAliases`. The function receives the arguments after the name's colon, separated by commas:
+
+```rust
+use laravel::http::MiddlewareAliases;
+use laravel::http::middleware::Throttle;
+
+pub fn aliases() -> MiddlewareAliases {
+    let mut aliases = MiddlewareAliases::new();
+    aliases
+        .alias("member", |_| Ok(require_member))
+        .alias("throttle", |arguments| {
+            Ok(Throttle::per_minute(arguments.first().unwrap_or(&"60").parse()?))
+        });
+    aliases
+}
+```
+
+`resolve` turns a list of names into a `MiddlewareGroup`. It fails with an `UnknownMiddleware` error for a name you didn't add, so a misspelled name can't leave a page unprotected. Resolve the list when you read the file, and keep the group.
+
+You may attach the group to a route while you register it. If you only know which group applies once a request arrives, put it in front of the rest of the request's stack with `next.through`:
+
+```rust
+impl Middleware for Screens {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let Some(screen) = self.find(request.path()) else {
+            return Ok(next.run(request).await);
+        };
+
+        Ok(next.through(screen.middleware.clone()).run(request).await)
+    }
+}
+```
+
+The middleware run in the list's order, [sorted](#sorting-middleware) among themselves by your priority list. The route's own middleware that come before yours have already run. A [limit](#limits) in the group applies to the rest of the stack unless the route or its group sets the same limit, and it can lower the body limit but not raise it, since Laravel checks a body's declared length before any route middleware run.
+
 <a name="laravels-default-middleware"></a>
 ## Laravel's default middleware
 
@@ -563,7 +602,7 @@ To learn more, including how to limit each user separately and how to choose a l
 <a name="cache-headers"></a>
 ## Cache headers
 
-Some pages look the same to every visitor, like a pricing page. To let browsers and CDNs cache a route's responses, add `CacheHeaders` to the route or a group. Its methods are the `Cache-Control` directives: `public`, `private`, `no_cache`, `no_store`, `must_revalidate`, `immutable`, `max_age`, and `s_maxage`. With `etag`, a browser that already has a response's contents gets a `304 Not Modified` without the body:
+Some pages look the same to every visitor, like a pricing page. To let browsers and CDNs cache a route's responses, add `CacheHeaders` to the route or a group. Its methods are the `Cache-Control` directives: `public`, `private`, `no_cache`, `no_store`, `must_revalidate`, `immutable`, `no_transform`, `proxy_revalidate`, `max_age`, `s_maxage`, `stale_while_revalidate`, and `stale_if_error`. With `etag`, a browser that already has a response's contents gets a `304 Not Modified` without the body:
 
 ```rust
 use laravel::http::middleware::CacheHeaders;
@@ -574,6 +613,14 @@ route
 ```
 
 `CacheHeaders` changes only successful responses to `GET` and `HEAD` requests, so error pages are never cached.
+
+When you already have a tag for the contents, like a release's version, pass it to `etag_value` instead of computing one from the body. The tag goes out in double quotes, replaces an `ETag` that your handler set, and works for streamed responses and files too:
+
+```rust
+route
+    .get("/manifest", pages::manifest)
+    .middleware(CacheHeaders::new().public().etag_value("v2"));
+```
 
 When you know when a page last changed, pass that time to `last_modified`. The response then carries `Last-Modified`, and a browser that asks with `If-Modified-Since` for that time or a later one gets a `304 Not Modified`. When a request sends both `If-None-Match` and `If-Modified-Since`, the tags decide:
 
@@ -612,6 +659,8 @@ route.post("/users", users::store).middleware(HandlePrecognitiveRequests);
 For a precognitive request, Laravel runs the route's middleware and extracts the handler's arguments, so a `Valid<T>` or `ValidRequest<T>` argument validates the input, but the handler itself doesn't run. When every argument extracts, the response is an empty `204` with the header `Precognition-Success: true`. Otherwise, it's the response the request would have received, such as a `422` with the validation errors.
 
 A `Precognition-Validate-Only` header lists the fields to validate, separated by commas. The response then leaves out the other fields' errors, and it's the `204` once the listed fields are valid. Every response of a precognitive request has the header `Precognition: true`, and the middleware adds `Precognition` to the `Vary` header of every response. In later middleware, `request.is_precognitive()` says whether the request is precognitive.
+
+A precognitive request's response carries no session or `XSRF-TOKEN` cookie, and the request counts as one that expects JSON, so a failed validation is always a `422`. PHP Laravel sends both cookies, though it doesn't save the session, and redirects back with the errors unless the request asks for JSON. If your clients rely on that, set the `SERVER_PRECOGNITION_LIKE_PHP_LARAVEL` environment variable to `true`. With the `cookie` session driver, the session is the cookie itself, so only the `XSRF-TOKEN` cookie is sent.
 
 This middleware is PHP Laravel's `precognitive` middleware. The [`precognitive` route option](validation.md#precognition) does the same for `POST`, `PUT`, and `PATCH` routes, and answers a precognitive request of another method with a `400`. The middleware answers every method, and validates only the listed fields' rules, where `*` stands for one segment, as in `contacts.*.email`. A route with neither ignores the header.
 

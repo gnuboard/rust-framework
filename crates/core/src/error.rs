@@ -686,7 +686,7 @@ impl fmt::Display for Error {
 /// inspection via [`Error::frames`].
 pub(crate) fn wants_trace() -> bool {
     crate::context::Context::current()
-        .is_some_and(|context| context.config().app.debug || context.reporter().capture_backtraces())
+        .is_some_and(|context| crate::config::current_app_debug() || context.reporter().capture_backtraces())
 }
 
 /// Whether `error` records its backtrace. Expected client errors (explicit, derived, or mapped
@@ -697,7 +697,7 @@ fn wants_trace_for(error: &Error) -> bool {
     }
 
     crate::context::Context::current().is_some_and(|context| {
-        let debug = context.config().app.debug;
+        let debug = crate::config::current_app_debug();
         let reporter = context.reporter();
         if !debug && !reporter.capture_backtraces() {
             return false;

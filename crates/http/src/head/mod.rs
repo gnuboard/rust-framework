@@ -556,7 +556,7 @@ fn document(context: &Context) -> Result<Document> {
     let (document, problems) = render::render(&resolved, &urls);
 
     for problem in problems {
-        if config.app.debug {
+        if crate::config::current_app_debug() {
             return Err(problem.into());
         }
         tracing::warn!(%problem, "a JSON-LD schema was left out of the head");

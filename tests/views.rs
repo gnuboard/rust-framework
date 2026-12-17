@@ -623,6 +623,21 @@ async fn the_reload_stream_is_only_answered_in_debug_mode() {
     app(&root, false).get("/_laravel/reload").await.assert_not_found();
 }
 
+#[tokio::test]
+async fn pages_stop_reloading_once_debug_mode_turns_off() {
+    let root = root("vite-reload-switch", &vite_files(true));
+    let app = app(&root, true);
+    let head = async || {
+        app.scope(async || view("head", ()).render().unwrap().into_string())
+            .await
+    };
+
+    assert!(head().await.contains("EventSource"));
+    app.scope(async || laravel::config::replace_app_debug(false)).await;
+    assert!(!head().await.contains("EventSource"));
+    app.get("/_laravel/reload").await.assert_not_found();
+}
+
 fn get(uri: &str) -> http::Request<laravel::axum::body::Body> {
     http::Request::get(uri)
         .header("host", "localhost")

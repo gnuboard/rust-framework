@@ -15,6 +15,7 @@ mod commands;
 mod connections;
 mod console;
 mod inspiring;
+mod internal;
 mod kernel;
 pub(crate) mod logging;
 #[cfg(feature = "opentelemetry")]
@@ -34,8 +35,9 @@ pub(crate) use laravel_core::foundation::{cloud, shutdown, telemetry};
 
 pub(crate) use self::boot::Boot;
 pub use self::inspiring::Inspiring;
-use self::kernel::Kernel;
+pub use self::internal::{InternalRequest, InternalResponse, is_internal_request};
 pub(crate) use self::kernel::RecordRoot;
+use self::kernel::{Inside, Kernel};
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::Shutdown;
@@ -1238,7 +1240,8 @@ fn assemble(
     let views = views.build(&config);
 
     let encrypter = Encrypter::from_config(&config.app);
-    let handler = Arc::new(ErrorHandler::new(errors, &config));
+    let replaced = laravel_core::config::ReplacedSections::new(config.app.debug);
+    let handler = Arc::new(ErrorHandler::new(errors, replaced.debug().clone()));
     let boundary = ResponseBoundary::new(Arc::clone(&handler));
 
     let health_path = routing.health.clone();
@@ -1271,7 +1274,12 @@ fn assemble(
     let proxies = laravel_http::http::middleware::trusted_proxies_of(&middleware, config.app.laravel_cloud);
     let shared = Arc::new_cyclic(|shared| {
         parts.insert(proxies.clone());
-        parts.insert(laravel_core::config::ReplacedSections::default());
+        parts.insert(replaced);
+        let render_errors = boundary.clone();
+        parts.insert(crate::http::through_parts(&middleware, move |router| {
+            router.layer(render_errors.clone())
+        }));
+        parts.insert(Inside::new(Weak::clone(shared)));
         parts.insert(commands);
         parts.insert(table);
         parts.insert(Boot::new(Weak::clone(shared), providers, booted));
@@ -1347,6 +1355,9 @@ fn assemble(
         #[cfg(feature = "opentelemetry")]
         continue_incoming_traces: log_layers.continues_incoming_traces(),
     };
+    shared
+        .part::<Inside>()
+        .keep(router.clone(), &kernel, boundary.clone(), global_chain.clone());
     let router = kernel::wrap(router, kernel, boundary, global_chain);
 
     Ok(Application {

@@ -48,6 +48,8 @@ APP_DEBUG=true
 > [!WARNING]
 > Always set `APP_DEBUG` to `false` in production. The debug page exposes stack traces, request data, and internal error messages to your users.
 
+To turn debug mode on or off without a restart, check out [changing debug mode while the application runs](configuration.md#changing-debug-mode-while-the-application-runs).
+
 <a name="returning-errors"></a>
 ## Returning errors
 

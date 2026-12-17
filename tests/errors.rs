@@ -2333,3 +2333,97 @@ async fn response_with_body_replaces_body_headers_and_propagates_errors() {
         .await
         .assert_server_error();
 }
+
+/// An application that starts with `configured` as its debug mode, then changes to the other.
+async fn switched_app(configured: bool, frames: &Arc<Mutex<Vec<usize>>>) -> Application {
+    let frames = Arc::clone(frames);
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_DEBUG", configured.to_string())]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/fail", || async {
+                    Err::<&str, _>(laravel::Error::msg("the secret reason"))
+                });
+                route.get("/panic", panicking_handler);
+                route.get("/broken-page", || async { Err::<&str, _>(laravel::abort(418)) });
+                route.get("/message", || async {
+                    laravel::errors::public_message(&laravel::Error::msg("the secret reason"))
+                });
+                route.get("/switch-off-then-fail", || async {
+                    laravel::config::replace_app_debug(false);
+                    Err::<&str, _>(laravel::Error::msg("the secret reason"))
+                });
+            });
+        })
+        .with_errors(move |errors, _| {
+            errors
+                .report_all(move |error| frames.lock().unwrap().push(error.stack_frames().len()))
+                .render_fallback(|_, _, status| {
+                    assert!(status != 418, "the secret renderer failed");
+                    None::<laravel::http::Response>
+                });
+        })
+        .create();
+    app.scope(async || laravel::config::replace_app_debug(!configured))
+        .await;
+    app
+}
+
+#[tokio::test]
+async fn turning_debug_mode_off_hides_every_detail_of_later_errors() {
+    let frames = Arc::default();
+    let app = switched_app(true, &frames).await;
+
+    for path in ["/fail", "/panic", "/broken-page"] {
+        for accept in ["text/html", "application/json"] {
+            let text = app
+                .get(path)
+                .header("accept", accept)
+                .await
+                .assert_internal_server_error()
+                .text();
+            for detail in ["secret", "boom", "tests/errors.rs", "causes"] {
+                assert!(!text.contains(detail), "`{path}` as {accept} shows `{detail}`: {text}");
+            }
+        }
+    }
+    app.get("/message").await.assert_see("Server Error");
+
+    let frames = frames.lock().unwrap();
+    assert!(!frames.is_empty());
+    assert!(
+        frames.iter().all(|count| *count == 0),
+        "no call stack is recorded: {frames:?}"
+    );
+}
+
+#[tokio::test]
+async fn turning_debug_mode_on_shows_the_details_of_later_errors() {
+    let frames = Arc::default();
+    let app = switched_app(false, &frames).await;
+
+    app.get("/fail")
+        .header("accept", "text/html")
+        .await
+        .assert_internal_server_error()
+        .assert_see("the secret reason");
+    let json = app.get("/fail").header("accept", "application/json").await.json();
+    assert_eq!(json["message"], "the secret reason");
+    assert_eq!(json["file"], "tests/errors.rs");
+    app.get("/message").await.assert_see("the secret reason");
+
+    let frames = frames.lock().unwrap();
+    assert!(!frames.is_empty());
+    assert!(frames.iter().all(|count| *count > 0), "{frames:?}");
+}
+
+#[tokio::test]
+async fn a_request_that_is_running_when_debug_mode_turns_off_shows_no_details() {
+    let app = switched_app(false, &Arc::default()).await;
+
+    app.get("/switch-off-then-fail")
+        .header("accept", "application/json")
+        .await
+        .assert_internal_server_error()
+        .assert_exact_json(json!({ "message": "Server Error" }));
+}

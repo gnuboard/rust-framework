@@ -790,3 +790,19 @@ async fn paginated_head_supports_simple_cursor_and_custom_page_names() {
         .has("prev")
         .has("next");
 }
+
+#[tokio::test]
+async fn invalid_schemas_follow_a_debug_mode_that_changes() {
+    let (_root, builder) = configure("schema-debug-switch", true);
+    let app = builder
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/event", invalid_schema);
+            });
+        })
+        .create();
+
+    app.get("/event").await.assert_internal_server_error();
+    app.scope(async || laravel::config::replace_app_debug(false)).await;
+    app.get("/event").await.assert_ok();
+}

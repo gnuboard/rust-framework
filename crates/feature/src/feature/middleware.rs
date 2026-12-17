@@ -131,7 +131,7 @@ where
             }));
         }
 
-        Err(if crate::config().app.debug {
+        Err(if crate::config::current_app_debug() {
             crate::abort_with(400, format!("The `{}` feature isn't active.", F::NAME))
         } else {
             crate::abort(400)

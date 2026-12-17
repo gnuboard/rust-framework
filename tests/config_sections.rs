@@ -410,3 +410,33 @@ async fn the_applications_url_can_be_replaced_while_it_runs() {
         .await;
     assert_eq!(answers(&app, "old.example").await, 200);
 }
+
+#[tokio::test]
+async fn debug_mode_can_be_replaced_while_the_application_runs() {
+    use laravel::config::{current_app_debug, replace_app_debug, restore_app_debug};
+
+    assert!(!current_app_debug(), "outside an application there's nothing to show");
+
+    for configured in [true, false] {
+        let app = Application::configure()
+            .replace_env(Env::from_iter([("APP_DEBUG", configured.to_string())]))
+            .create();
+        app.scope(async || {
+            assert_eq!(current_app_debug(), configured);
+            replace_app_debug(!configured);
+            assert_eq!(current_app_debug(), !configured);
+            assert_eq!(
+                laravel::config().app.debug,
+                configured,
+                "the configuration keeps the mode the application started with"
+            );
+        })
+        .await;
+        app.scope(async || {
+            assert_eq!(current_app_debug(), !configured, "later work follows it");
+            restore_app_debug();
+            assert_eq!(current_app_debug(), configured);
+        })
+        .await;
+    }
+}
