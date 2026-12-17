@@ -69,7 +69,7 @@ pub use self::stream::{ServerSentEvent, StreamedResponse};
 /// process unless the application installed a provider first. To use a reqwest feature that
 /// Laravel doesn't enable, add reqwest to the application's dependencies with that feature and
 /// `rustls-no-provider`, as in `reqwest = { version = "0.13", default-features = false, features
-/// = ["rustls-no-provider", "socks"] }`.
+/// = ["rustls-no-provider", "cookies"] }`.
 pub use reqwest;
 
 /// Start a `GET` request.

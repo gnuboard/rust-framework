@@ -18,7 +18,7 @@ use url::Url;
 use super::body::{FilePart, Payload, encode};
 use super::error::redact_raw;
 use super::retry::{Backoff, Retry, RetryWhen};
-use super::service::{ConfigureTransport, open};
+use super::service::{ConfigureTransport, open, through_proxy};
 use super::template;
 use super::{Attachment, Client, Error, InvalidRequest, Response, StreamedResponse};
 use crate::clock::exact_duration;
@@ -505,6 +505,29 @@ impl PendingRequest {
         configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder + Send + Sync + 'static,
     ) -> Self {
         self.configure_transport.push(Arc::new(configure));
+        self
+    }
+
+    /// Send this request through a proxy, except to the hosts in `except`, in place of the
+    /// [client's proxy](Client::proxy), which describes both arguments.
+    ///
+    /// The request builds its own transport, so it shares no connections with others. An invalid
+    /// URL fails the request with [`Error::Invalid`], without naming the URL.
+    ///
+    /// ```no_run
+    /// use laravel::http::client;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// let response = client::get("https://example.com")
+    ///     .proxy("socks5h://127.0.0.1:1080", &[])
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn proxy(mut self, url: &str, except: &[&str]) -> Self {
+        match through_proxy(url, except) {
+            Ok(configure) => self.configure_transport.push(configure),
+            Err(invalid) => self.invalidate(invalid),
+        }
         self
     }
 

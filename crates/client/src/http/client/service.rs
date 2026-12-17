@@ -64,6 +64,7 @@ pub struct Client {
     timeout: Duration,
     connect_timeout: Duration,
     user_agent: Result<HeaderValue, InvalidRequest>,
+    proxy: Result<(), InvalidRequest>,
     before_sending: Vec<BeforeSending>,
     pub(super) after_response: Vec<AfterResponse>,
     configure_transport: Vec<ConfigureTransport>,
@@ -80,6 +81,7 @@ impl Client {
                 "Laravel-Rust/",
                 env!("CARGO_PKG_VERSION")
             ))),
+            proxy: Ok(()),
             before_sending: Vec::new(),
             after_response: Vec::new(),
             configure_transport: Vec::new(),
@@ -216,6 +218,39 @@ impl Client {
         self
     }
 
+    /// Send every request through a proxy, except requests to the hosts in `except`.
+    ///
+    /// The URL's scheme is `http`, `https`, `socks4`, `socks4a`, `socks5`, or `socks5h`. With
+    /// `socks4a` and `socks5h`, the proxy looks up the names of the hosts, and with `socks4` and
+    /// `socks5`, this machine does. A SOCKS proxy without a port uses 1080. The URL may hold a
+    /// username and password, except that a SOCKS4 proxy gets neither, because only SOCKS5 and
+    /// HTTP proxies have passwords.
+    ///
+    /// Each entry of `except` is a domain, which covers its subdomains too, an IP address, a range
+    /// such as `192.168.1.0/24`, or `*` for every host. This proxy replaces one set earlier, and the
+    /// proxies that `HTTP_PROXY` and similar environment variables name.
+    ///
+    /// ```
+    /// use laravel::http::client::Client;
+    ///
+    /// let client = Client::new().proxy("socks5h://user:secret@proxy.internal", &["localhost", "127.0.0.1"]);
+    /// ```
+    ///
+    /// Any other URL fails each request the client sends with [`Error::Invalid`], so no request
+    /// skips the proxy by mistake. The error leaves the URL out, because it may hold a password.
+    #[must_use]
+    pub fn proxy(mut self, url: &str, except: &[&str]) -> Self {
+        match through_proxy(url, except) {
+            Ok(configure) => {
+                self.proxy = Ok(());
+                self.configure_transport.push(configure);
+                self.transport = Arc::new(OnceLock::new());
+            }
+            Err(invalid) => self.proxy = Err(invalid),
+        }
+        self
+    }
+
     /// Send this `User-Agent` header with requests that don't set their own.
     ///
     /// A value that isn't a valid header value fails each request the client sends with
@@ -278,14 +313,14 @@ impl Client {
     }
 
     fn prepare(&self, pending: PendingRequest, base_path: &Path, streaming: bool) -> Result<Prepared, Error> {
-        let user_agent = match (&pending.invalid, &self.user_agent) {
-            (Some(invalid), _) | (None, Err(invalid)) => {
+        let user_agent = match (&pending.invalid, &self.proxy, &self.user_agent) {
+            (Some(invalid), _, _) | (None, Err(invalid), _) | (None, Ok(()), Err(invalid)) => {
                 return Err(Error::Invalid(InvalidRequest {
                     message: format!("the HTTP request is invalid: {}", invalid.message),
                     ..invalid.clone()
                 }));
             }
-            (None, Ok(user_agent)) => user_agent,
+            (None, Ok(()), Ok(user_agent)) => user_agent,
         };
         let url = pending.url()?;
         let mut headers = pending.headers;
@@ -335,6 +370,34 @@ impl Client {
 
         cache.get_or_init(|| transport).as_ref()
     }
+}
+
+/// The transport setting that sends requests through the proxy at `url`.
+///
+/// Reqwest connects directly when it can't use a proxy's URL, so this checks the URL first. The
+/// error never holds the URL, which may carry a password.
+pub(super) fn through_proxy(url: &str, except: &[&str]) -> Result<ConfigureTransport, InvalidRequest> {
+    const SCHEMES: [&str; 6] = ["http", "https", "socks4", "socks4a", "socks5", "socks5h"];
+
+    let invalid = || {
+        InvalidRequest::new(format!(
+            "the proxy's URL must have a host and one of these schemes: {}",
+            SCHEMES.join(", ")
+        ))
+    };
+    let url = url::Url::parse(url.trim())
+        .ok()
+        .filter(|url| SCHEMES.contains(&url.scheme()) && url.host_str().is_some_and(|host| !host.is_empty()))
+        .filter(|url| url.as_str().parse::<http::Uri>().is_ok_and(|uri| uri.host().is_some()))
+        .ok_or_else(invalid)?;
+    let proxy = reqwest::Proxy::all(url)
+        .map_err(|_| invalid())?
+        .no_proxy(reqwest::NoProxy::from_string(&except.join(",")));
+
+    // The first of a transport's proxies wins, so the earlier ones go...
+    Ok(Arc::new(move |transport: reqwest::ClientBuilder| {
+        transport.no_proxy().proxy(proxy.clone())
+    }))
 }
 
 pub(super) async fn open(

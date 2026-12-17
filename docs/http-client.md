@@ -17,6 +17,7 @@
     - [Server-sent events](#server-sent-events)
 - [Configuring the client](#configuring-the-client)
     - [Transport options](#transport-options)
+    - [Proxies](#proxies)
     - [Dedicated clients](#dedicated-clients)
 - [Logging](#logging)
 - [Testing](#testing)
@@ -651,7 +652,7 @@ let client = Client::new().before_sending(|request| {
 <a name="transport-options"></a>
 ### Transport options
 
-When you need to configure the underlying `reqwest` transport directly (such as adding custom CA certificates, configuring mutual TLS or an HTTP proxy, or changing the redirect policy), pass a closure to `configure_transport`. The closure receives reqwest's `ClientBuilder` and returns the configured builder.
+When you need to configure the underlying `reqwest` transport directly (such as adding custom CA certificates, configuring mutual TLS, or changing the redirect policy), pass a closure to `configure_transport`. The closure receives reqwest's `ClientBuilder` and returns the configured builder.
 
 Import reqwest types from `laravel::http::client::reqwest` so your code always matches the version of reqwest bundled with Laravel:
 
@@ -664,6 +665,29 @@ let client = Client::new().configure_transport(|transport| {
 ```
 
 You may also call `configure_transport` on an individual request instead of the shared `Client`. Doing so creates an isolated connection pool for that request without affecting any other requests in your application.
+
+<a name="proxies"></a>
+### Proxies
+
+To send your application's requests through a proxy, call `proxy` on the `Client` you register, or on a single request. The second argument lists the hosts to reach directly:
+
+```rust
+use laravel::http::client::Client;
+
+let client = Client::new().proxy("socks5h://user:secret@proxy.internal:1080", &["localhost", "127.0.0.1"]);
+```
+
+| Scheme | The proxy | Who looks up host names |
+| --- | --- | --- |
+| `http`, `https` | An HTTP proxy, reached over plain HTTP or TLS | The proxy |
+| `socks4` | SOCKS4, without credentials and without IPv6 | Your server |
+| `socks4a` | SOCKS4a, without credentials | The proxy |
+| `socks5` | SOCKS5 | Your server |
+| `socks5h` | SOCKS5 | The proxy |
+
+Choose `socks4a` or `socks5h` when only the proxy can resolve a name, or when your server's DNS queries shouldn't reveal which hosts it calls. A host such as `example.com` in the second argument covers its subdomains too, and you may list IP ranges like `10.0.0.0/8`.
+
+With a URL the client can't use, like one with another scheme, requests fail with `Error::Invalid` instead of skipping the proxy. The proxy's username and password never appear in errors, logs, or `Debug` output. If you build a `reqwest::Proxy` yourself in `configure_transport`, don't print it, because its `Debug` output holds the password.
 
 <a name="dedicated-clients"></a>
 ### Dedicated clients
