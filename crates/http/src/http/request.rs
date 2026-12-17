@@ -9,6 +9,7 @@ use bytes::Bytes;
 use http::request::Parts;
 use http::{HeaderMap, Method, StatusCode, Uri, header};
 use http_body_util::LengthLimitError;
+use ipnet::Ipv6Net;
 use serde_json::{Map, Value};
 use sync_wrapper::SyncWrapper;
 
@@ -184,6 +185,13 @@ pub(crate) fn client_ip(extensions: &http::Extensions) -> IpAddr {
                 .map(|info| info.0.ip().to_canonical())
         })
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+}
+
+pub(crate) fn ip_network(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(address) => address.to_string(),
+        IpAddr::V6(address) => Ipv6Net::new_assert(address, 64).trunc().to_string(),
+    }
 }
 
 pub(crate) enum JsonBody<'a> {
@@ -699,6 +707,19 @@ impl Request {
     /// built by hand, the address is `0.0.0.0`.
     pub fn ip(&self) -> IpAddr {
         client_ip(&self.parts.extensions)
+    }
+
+    /// The client's IPv4 address or IPv6 `/64` network for rate limiting.
+    /// Use [`ip`](Self::ip) for the exact address.
+    ///
+    /// ```
+    /// # use laravel::http::Request;
+    /// # fn example(request: &Request) {
+    /// let key = format!("uploads:{}", request.ip_network());
+    /// # }
+    /// ```
+    pub fn ip_network(&self) -> String {
+        ip_network(self.ip())
     }
 
     /// A cookie's value as the browser sent it. On routes in the `web` group, the value is already

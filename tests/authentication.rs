@@ -1762,15 +1762,16 @@ async fn a_throttled_login_skips_the_credential_check_and_reports_the_wait() {
     app.freeze_time();
     for _ in 0..2 {
         app.post("/throttled-login")
-            .with_ip([203, 0, 113, 9])
+            .with_ip("2001:db8::1".parse::<std::net::IpAddr>().unwrap())
             .json(json!({ "email": "taylor@example.com", "password": "wrong-password" }))
             .await
             .assert_invalid(&["email"]);
     }
 
     let fake = app.scope(async || laravel::event::fake()).await;
+    let ip = "2001:db8::2".parse::<std::net::IpAddr>().unwrap();
     app.post("/throttled-login")
-        .with_ip([203, 0, 113, 9])
+        .with_ip(ip)
         .json(json!({ "email": "TAYLOR@example.com", "password": "secret-password" }))
         .await
         .assert_invalid(&["email"]);
@@ -1780,7 +1781,7 @@ async fn a_throttled_login_skips_the_credential_check_and_reports_the_wait() {
         .assert_dispatched_times::<events::LoginThrottled>(1);
     let throttled = &fake.dispatched::<events::LoginThrottled>()[0];
     assert_eq!(throttled.login, "TAYLOR@example.com");
-    assert_eq!(throttled.ip, std::net::IpAddr::from([203, 0, 113, 9]));
+    assert_eq!(throttled.ip, ip);
     assert_eq!(throttled.retry_after, 30.seconds());
 }
 

@@ -179,7 +179,7 @@ Laravel hashes passwords using Bcrypt. When you raise `BCRYPT_ROUNDS`, `attempt`
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts
 
-To limit how often someone can guess a user's password, call `throttle` on the login attempt. For example, this handler allows five attempts per minute for each combination of email address and [client IP address](middleware.md#trusting-proxies):
+To limit how often someone can guess a user's password, call `throttle` on the login attempt. For example, this handler allows five attempts per minute for each email address from the same [client network](middleware.md#trusting-proxies). Laravel counts attempts by IPv4 address or IPv6 `/64` network:
 
 ```rust
 use laravel::auth::Auth;

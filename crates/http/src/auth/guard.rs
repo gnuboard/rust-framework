@@ -22,7 +22,7 @@ use crate::error::{Error, Result};
 use crate::event::emit;
 use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
 use crate::http::Request;
-use crate::http::request::client_ip;
+use crate::http::request::{client_ip, ip_network};
 use crate::rate_limit::{self, Limit, TooManyAttemptsInternals as _};
 use crate::session::{Session, SessionInternals as _};
 use crate::str::{Str as _, try_random};
@@ -1115,7 +1115,7 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
         self
     }
 
-    /// Limits attempts for this login and client [IP address](Request::ip).
+    /// Limits attempts for this login and [client network](Request::ip_network).
     ///
     /// The limit ignores case, accents, and surrounding whitespace. The user provider still
     /// receives the original login. Laravel counts each attempt before checking the password and
@@ -1144,7 +1144,7 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
         let state = self.auth.stateful("attempt")?;
         let key = if let Some(limit) = self.limit {
             let ip = state.ip;
-            let key = format!("login:{}|{ip}", self.login.trim().ascii().to_lowercase());
+            let key = format!("login:{}|{}", self.login.trim().ascii().to_lowercase(), ip_network(ip));
 
             if let Err(error) = rate_limit::attempt(&key, limit).await? {
                 emit(LoginThrottled {
