@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
-use laravel_cache::rate_limit::TooManyAttemptsInternals as _;
 use laravel_reverb::reverb::Front;
 use tower::Service;
 
