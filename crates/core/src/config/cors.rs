@@ -1,6 +1,7 @@
 //! The `cors` configuration section. The section reads no environment variables, so change it in
 //! a config file.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use http::{HeaderName, HeaderValue, Method};
@@ -15,6 +16,7 @@ use crate::time::ExactDuration;
 /// | Field | Default |
 /// | --- | --- |
 /// | `paths` | `api/*` |
+/// | `host_paths` | none |
 /// | `origins` | any |
 /// | `origin_patterns` | none |
 /// | `methods` | any |
@@ -36,7 +38,25 @@ use crate::time::ExactDuration;
 pub struct Cors {
     /// The paths that answer cross-origin requests, such as `api/*`, where `*` is a wildcard.
     /// Leading and trailing slashes are ignored.
+    ///
+    /// With the `HandleCors::like_php_laravel` middleware, a pattern may also match the whole URL,
+    /// such as `https://api.example.com/api/*` or `*/api/*`.
     pub paths: Vec<String>,
+    /// The paths for requests to one host, by the host's name in lowercase and without a port, such
+    /// as `api.example.com`. A host listed here uses its own paths in place of
+    /// [`paths`](Self::paths), so an empty list turns cross-origin requests off for the host.
+    ///
+    /// ```
+    /// use laravel::config::Config;
+    ///
+    /// fn configure(config: &mut Config) {
+    ///     config
+    ///         .cors
+    ///         .host_paths
+    ///         .insert("api.example.com".to_owned(), vec!["*".to_owned()]);
+    /// }
+    /// ```
+    pub host_paths: BTreeMap<String, Vec<String>>,
     /// The origins allowed to call the application. A `*` is a wildcard, as in
     /// `https://*.example.com`.
     pub origins: Allowed<HeaderValue>,
@@ -59,6 +79,7 @@ impl Default for Cors {
     fn default() -> Self {
         Self {
             paths: vec!["api/*".to_owned()],
+            host_paths: BTreeMap::new(),
             origins: Allowed::Any,
             origin_patterns: Vec::new(),
             methods: Allowed::Any,

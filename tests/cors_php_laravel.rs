@@ -175,6 +175,127 @@ async fn any_origin_with_credentials_answers_the_requests_origin() {
     assert_eq!(vary(&response), ["Origin"]);
 }
 
+/// An application whose routes have no prefix, with the PHP or the default middleware.
+fn hosts(php: bool, configure: impl FnOnce(&mut Config) + 'static) -> Application {
+    Application::configure()
+        .with_config(move |config, _| configure(config))
+        .with_middleware(move |middleware, _| {
+            middleware.trust_hosts(["example.com", "*.example.com"]);
+            if php {
+                middleware.replace(HandleCors::like_php_laravel());
+            }
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/", || async { "home" });
+                route.get("/api/users", || async { "users" });
+                route.get("/v1/api/users", || async { "v1 users" });
+                route.get("/café/menu", || async { "menu" });
+            });
+        })
+        .create()
+}
+
+async fn answers(app: &Application, host: &str, path: &str) -> bool {
+    let response = app
+        .get(path)
+        .header("host", host)
+        .header("origin", "https://spa.example.com")
+        .await;
+    let preflight = app
+        .request(Method::OPTIONS, path)
+        .header("host", host)
+        .header("origin", "https://spa.example.com")
+        .header("access-control-request-method", "GET")
+        .await;
+    let answered = response.header("access-control-allow-origin").is_some();
+    assert_eq!(
+        preflight.header("access-control-allow-origin").is_some(),
+        answered,
+        "a preflight for {host}{path} is answered as its request is"
+    );
+
+    answered
+}
+
+#[tokio::test]
+async fn a_listed_host_uses_its_own_paths() {
+    for php in [true, false] {
+        let app = hosts(php, |config| {
+            config.cors.paths = vec!["api/*".to_owned()];
+            config.cors.host_paths = [
+                ("api.example.com".to_owned(), vec!["v1/*".to_owned()]),
+                ("closed.example.com".to_owned(), Vec::new()),
+            ]
+            .into();
+        });
+
+        for (host, path, expected) in [
+            ("example.com", "/api/users", true),
+            ("example.com", "/v1/api/users", false),
+            ("api.example.com", "/v1/api/users", true),
+            ("API.example.com:8080", "/v1/api/users", true),
+            ("api.example.com", "/api/users", false),
+            ("closed.example.com", "/api/users", false),
+        ] {
+            assert_eq!(answers(&app, host, path).await, expected, "php: {php}, {host}{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn patterns_match_the_whole_url_or_the_path() {
+    for (pattern, host, path, expected) in [
+        ("http://api.example.com/api/*", "api.example.com", "/api/users", true),
+        ("http://api.example.com/api/*", "example.com", "/api/users", false),
+        ("https://api.example.com/api/*", "api.example.com", "/api/users", false),
+        (
+            "http://api.example.com:8080/*",
+            "api.example.com:8080",
+            "/api/users",
+            true,
+        ),
+        ("http://api.example.com:8080/*", "api.example.com", "/api/users", false),
+        ("*/api/*", "example.com", "/api/users", true),
+        ("*/api/*", "example.com", "/v1/api/users", true),
+        ("*.example.com/*", "api.example.com", "/api/users", true),
+        ("*.example.com/*", "example.com", "/api/users", false),
+        (
+            "http://example.com/api/users",
+            "example.com",
+            "/api/users?page=2",
+            false,
+        ),
+        (
+            "http://example.com/api/users?page=*",
+            "example.com",
+            "/api/users?page=2",
+            true,
+        ),
+        ("http://example.com/", "example.com", "/", true),
+        ("/", "example.com", "/", true),
+        ("/", "example.com", "/api/users", false),
+        ("/api/users/", "example.com", "/api/users", true),
+        ("café/*", "example.com", "/caf%C3%A9/menu", true),
+        ("API/*", "example.com", "/api/users", false),
+        ("*", "example.com", "/v1/api/users", true),
+    ] {
+        let app = hosts(true, move |config| config.cors.paths = vec![pattern.to_owned()]);
+
+        assert_eq!(answers(&app, host, path).await, expected, "`{pattern}` on {host}{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_default_middleware_matches_paths_alone() {
+    let app = hosts(false, |config| {
+        config.cors.paths = vec!["http://example.com/*".to_owned(), "*/api/*".to_owned()];
+    });
+
+    assert!(!answers(&app, "example.com", "/api/users").await);
+    assert!(answers(&app, "example.com", "/v1/api/users").await);
+}
+
 #[tokio::test]
 async fn other_paths_get_no_cors_headers() {
     let response = app(|_| {}).get("/up").header("origin", "https://spa.example.com").await;

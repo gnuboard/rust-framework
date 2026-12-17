@@ -1,5 +1,6 @@
 //! Cross-origin resource sharing (CORS).
 
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::sync::OnceLock;
 
@@ -9,12 +10,17 @@ use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer, Expos
 
 use crate::config::cors::{Allowed, Cors, OriginPattern};
 use crate::error::Result;
+use crate::http::request::lazy_origin_in;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
+use crate::str::Str;
+
+use super::hosts::host_of;
 
 /// Adds CORS headers to the responses for the paths in the `cors`
 /// [config section](crate::config::cors::Cors), which are `api/*` by default, and answers their
-/// preflight requests. It leaves other paths alone.
+/// preflight requests. It leaves other paths alone. A host in the section's `host_paths` uses its
+/// own paths instead.
 ///
 /// `HandleCors` is global middleware, so it runs before routing and answers preflight requests
 /// even though no route handles `OPTIONS`. A preflight is an `OPTIONS` request with an
@@ -323,6 +329,8 @@ impl HandleCors {
     ///   origin the request has.
     /// - The other CORS headers appear only on a response that has an
     ///   `Access-Control-Allow-Origin` header.
+    /// - A pattern in the config's paths matches either the request's path, percent-decoded, or its
+    ///   whole URL with the query string, so `https://api.example.com/api/*` and `*/api/*` work.
     ///
     /// ```
     /// use laravel::http::MiddlewareConfig;
@@ -348,17 +356,14 @@ impl HandleCors {
         use crate::context::Internals as _;
 
         let check = |config: &Cors| {
-            let path = parts
-                .extensions
-                .get::<axum::extract::OriginalUri>()
-                .map_or(&parts.uri, |original| &original.0)
-                .path()
-                .trim_matches('/');
-            if !config
-                .paths
-                .iter()
-                .any(|pattern| crate::str::Str::resembles(path, pattern.trim_matches('/')))
-            {
+            let paths = paths_for(config, parts);
+            let covered = if self.php {
+                php_covers(paths, parts)
+            } else {
+                let path = original_uri(parts).path().trim_matches('/');
+                paths.iter().any(|pattern| path.resembles(pattern.trim_matches('/')))
+            };
+            if !covered {
                 return CorsSync::Skip;
             }
             if is_preflight(parts) {
@@ -404,7 +409,13 @@ impl Middleware for HandleCors {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let shared = request.shared_config();
         let config = &shared.cors;
-        if !config.paths.iter().any(|path| request.resembles(path)) {
+        let paths = paths_for(config, request.parts());
+        let covered = if self.php {
+            php_covers(paths, request.parts())
+        } else {
+            paths.iter().any(|path| request.resembles(path))
+        };
+        if !covered {
             return Ok(next.run(request).await);
         }
 
@@ -430,6 +441,67 @@ impl Middleware for HandleCors {
         let response = prepared.preflight.layer(application).oneshot(request).await;
 
         Ok(Response::from_http(response.unwrap_or_else(|never| match never {})))
+    }
+}
+
+/// The URI as the client sent it, before routing strips a nested router's prefix.
+fn original_uri(parts: &http::request::Parts) -> &http::Uri {
+    parts
+        .extensions
+        .get::<axum::extract::OriginalUri>()
+        .map_or(&parts.uri, |original| &original.0)
+}
+
+/// The path patterns for the request's host: the host's own, or those of every other host.
+fn paths_for<'c>(config: &'c Cors, parts: &http::request::Parts) -> &'c [String] {
+    if config.host_paths.is_empty() {
+        return &config.paths;
+    }
+
+    let origin = lazy_origin_in(&parts.headers, original_uri(parts), &parts.extensions).into_string();
+    config
+        .host_paths
+        .get(&host_of(&origin).to_ascii_lowercase())
+        .unwrap_or(&config.paths)
+}
+
+/// Whether a pattern matches the request's whole URL or its path, as PHP Laravel's
+/// `HandleCors::hasMatchingPath` decides.
+fn php_covers(patterns: &[String], parts: &http::request::Parts) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+
+    let uri = original_uri(parts);
+    let origin = lazy_origin_in(&parts.headers, uri, &parts.extensions).into_string();
+    let url = php_full_url(&origin, uri);
+    let path = match uri.path().trim_matches('/') {
+        "" => Cow::Borrowed("/"),
+        path => percent_encoding::percent_decode_str(path).decode_utf8_lossy(),
+    };
+
+    patterns.iter().any(|pattern| {
+        let pattern = match pattern.as_str() {
+            "/" => "/",
+            pattern => pattern.trim_matches('/'),
+        };
+        url.resembles(pattern) || path.resembles(pattern)
+    })
+}
+
+/// The request's URL as PHP Laravel's `Request::fullUrl` writes it: the host in lowercase, without
+/// the scheme's default port, and no trailing slash before the query string except at the root.
+fn php_full_url(origin: &str, uri: &http::Uri) -> String {
+    let origin = origin.to_ascii_lowercase();
+    let default_port = if origin.starts_with("https://") { ":443" } else { ":80" };
+    let origin = origin.strip_suffix(default_port).unwrap_or(&origin);
+
+    let url = format!("{origin}{}", uri.path());
+    let url = url.trim_end_matches('/');
+    match uri.query().filter(|query| !query.is_empty()) {
+        Some(query) if uri.path() == "/" => format!("{url}/?{query}"),
+        Some(query) => format!("{url}?{query}"),
+        None => url.to_owned(),
     }
 }
 
@@ -488,6 +560,28 @@ fn wildcard_origin_pattern(origin: &str) -> OriginPattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_urls_are_written_as_php_laravel_writes_them() {
+        for (origin, uri, expected) in [
+            (
+                "https://API.Example.com",
+                "/api/users/",
+                "https://api.example.com/api/users",
+            ),
+            (
+                "https://example.com:443",
+                "/api?b=2&a=1",
+                "https://example.com/api?b=2&a=1",
+            ),
+            ("http://example.com:80", "/", "http://example.com"),
+            ("http://example.com:8080", "/?page=2", "http://example.com:8080/?page=2"),
+            ("https://example.com:80", "/a/?b", "https://example.com:80/a?b"),
+            ("http://[::1]:443", "/a?", "http://[::1]:443/a"),
+        ] {
+            assert_eq!(php_full_url(origin, &uri.parse().unwrap()), expected, "{origin}{uri}");
+        }
+    }
 
     #[test]
     fn wildcards_match_anything_else_exactly() {

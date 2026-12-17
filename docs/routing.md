@@ -794,6 +794,7 @@ fn cors() -> Cors {
         exposed_headers: Vec::new(),
         max_age: Some(0.seconds().into()),
         credentials: true,
+        ..Cors::default()
     }
 }
 ```
@@ -801,6 +802,7 @@ fn cors() -> Cors {
 | Field | What it allows | Default |
 | --- | --- | --- |
 | `paths` | The paths that answer cross-origin requests, where `*` is a wildcard | `api/*` |
+| `host_paths` | The paths for requests to one host, in place of `paths` | none |
 | `origins` | The origins that may call your application, where `*` is a wildcard: `https://*.example.com` | any |
 | `origin_patterns` | Regular expressions for other origins: `OriginPattern::new(r"https://pr-\d+\.preview\.dev")` | none |
 | `methods` | The methods they may use | any |
@@ -808,6 +810,12 @@ fn cors() -> Cors {
 | `exposed_headers` | The response headers their JavaScript may read | none |
 | `max_age` | How long browsers may cache a preflight's answer | none |
 | `credentials` | Whether requests may carry cookies | `false` |
+
+If your application serves several hosts, you may give a host paths of its own with `host_paths`. A host listed there uses only its own paths, and every other host uses `paths`:
+
+```rust
+host_paths: [("api.example.com".to_owned(), vec!["*".to_owned()])].into(),
+```
 
 An application ported from PHP Laravel may have clients or tests that expect PHP Laravel's exact answers. To answer with the same status and headers as PHP Laravel's `HandleCors` middleware, replace the middleware with `HandleCors::like_php_laravel()` in your [middleware configuration](middleware.md):
 
@@ -824,6 +832,7 @@ middleware.replace(HandleCors::like_php_laravel());
 | `Vary` by `Access-Control-Request-Method` and `Access-Control-Request-Headers` | every response, when any method or header is allowed | only responses to `OPTIONS` requests |
 | Exactly one allowed origin | named when the request's origin matches | named on every response |
 | `Access-Control-Allow-Credentials` and `Access-Control-Expose-Headers` | every response | only beside `Access-Control-Allow-Origin` |
+| What a pattern in `paths` matches | the path | the path, percent-decoded, or the whole URL: `https://api.example.com/api/*`, `*/api/*` |
 
 <a name="the-health-route"></a>
 ## The health route
