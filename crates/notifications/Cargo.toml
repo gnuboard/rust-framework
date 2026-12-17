@@ -45,6 +45,7 @@ mime_guess.workspace = true
 laravel-rust-queue-macros.workspace = true
 percent-encoding.workspace = true
 rustls.workspace = true
+rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true

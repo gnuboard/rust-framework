@@ -10,6 +10,7 @@
     - [Mailgun](#mailgun)
     - [Failing over](#failing-over)
     - [Defining your own mailers](#defining-your-own-mailers)
+    - [Changing mail settings while running](#changing-mail-settings-while-running)
 - [Writing mailables](#writing-mailables)
     - [Building the message yourself](#building-the-message-yourself)
 - [Mail views](#mail-views)
@@ -133,7 +134,7 @@ MAIL_USERNAME=mailer
 MAIL_PASSWORD=secret
 ```
 
-The connection is encrypted from the start when `MAIL_SCHEME` is `smtps` or the port is 465. Otherwise it starts plain and switches to TLS with `STARTTLS` when the server offers it. With a username, the mailer logs in with `AUTH LOGIN` or `AUTH PLAIN`. `MAIL_EHLO_DOMAIN` sets the domain the mailer names itself with, which defaults to the host of `APP_URL`. To set a timeout, or to define another SMTP mailer, add one in the mail configuration with `Smtp::new("smtp.example.com", 587)`.
+The connection is encrypted from the start when `MAIL_SCHEME` is `smtps` or the port is 465. Otherwise it starts plain and switches to TLS with `STARTTLS` when the server offers it. Either way, the server's certificate must name `MAIL_HOST` and come from a public certificate authority, or the email isn't sent. If your mail server's certificate comes from a private authority that the operating system trusts, call `trust_system_roots` on its `Smtp` settings. With a username, the mailer logs in with `AUTH LOGIN` or `AUTH PLAIN`. `MAIL_EHLO_DOMAIN` sets the domain the mailer names itself with, which defaults to the host of `APP_URL`. To set a timeout, or to define another SMTP mailer, add one in the mail configuration with `Smtp::new("smtp.example.com", 587)`.
 
 <a name="mailgun"></a>
 ### Mailgun
@@ -149,8 +150,6 @@ MAILGUN_ENDPOINT=api.eu.mailgun.net
 
 <a name="failing-over"></a>
 ### Failing over
-
-To change the default mailer while your application runs, such as after an administrator chooses a provider, call `laravel::mail::manager().set_default_mailer("ses")?`. Email sent afterwards in that process uses it, and the call fails for a mailer that isn't defined.
 
 When your provider has an outage, a failover mailer sends through a backup. The built-in `failover` mailer tries `resend`, then `ses`, and logs a warning when one fails before moving on to the next. To use it, select it as your default mailer:
 
@@ -191,6 +190,46 @@ mod mail;
 ```
 
 You may then send through the mailer by name: `mail::mailer("marketing")`.
+
+<a name="changing-mail-settings-while-running"></a>
+### Changing mail settings while running
+
+Some applications let an administrator choose the mail provider, its credentials, or the sender. Change them with the mail manager's `configure`, without restarting the application. Every edit you make to the configuration takes effect at once, so no email goes out from the new sender through the old server:
+
+```rust
+use laravel::config::mail::Smtp;
+use laravel::mail::{self, Address};
+
+mail::manager().configure(|mail| {
+    mail.add_mailer("smtp", Smtp::new(host, port).credentials(username, password));
+    mail.default = "smtp".into();
+    mail.from = Address::new(address).with_name(name);
+})?;
+```
+
+Email sent afterwards uses the new settings, including email that a failover mailer sends through the changed mailer. An email that is being sent finishes with the settings it started with. `configure` fails and keeps the old settings when the new ones can't work, such as a default mailer that isn't defined or a sender that isn't an email address. It doesn't contact the provider.
+
+To change only the default mailer, call `mail::manager().set_default_mailer("ses")?`. `mail::manager().config()` returns the current settings, while `laravel::config().mail` keeps those your application started with.
+
+Each process keeps its own settings, so call `configure` in your [queue workers](queues.md#running-the-worker) too. A worker sends queued email with the settings its own process has for the mailer, and from the sender the email was queued with.
+
+<a name="trying-settings-before-saving-them"></a>
+#### Trying settings before saving them
+
+To send a test email with settings that aren't saved yet, pass them to `mail::build`. It makes a mailer for that email alone, so the rest of your application's email isn't affected:
+
+```rust
+use laravel::config::mail::Smtp;
+use laravel::mail::{self, Message};
+
+mail::build(Smtp::new(host, port).credentials(username, password))
+    .from((address, name))
+    .to(&administrator)
+    .send(Message::new().subject("Test email").text("Your mail settings work."))
+    .await?;
+```
+
+`from` sets the sender for one email, and works on every email, not only with `mail::build`. A sender that the mailable sets itself wins. You can't `queue` an email from `mail::build`, since a worker doesn't have its mailer.
 
 <a name="writing-mailables"></a>
 ## Writing mailables

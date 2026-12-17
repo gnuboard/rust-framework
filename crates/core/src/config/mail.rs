@@ -398,6 +398,9 @@ pub struct Smtp {
     pub timeout: Option<ExactDuration>,
     /// The domain the mailer names itself with in `EHLO`, or `None` for `[127.0.0.1]`.
     pub local_domain: Option<String>,
+    /// Whether to also trust the certificate authorities that the operating system trusts, as PHP
+    /// does. The default is `false`, which trusts only the web's public authorities.
+    pub system_roots: bool,
 }
 
 impl Smtp {
@@ -412,6 +415,7 @@ impl Smtp {
             encryption: None,
             timeout: None,
             local_domain: None,
+            system_roots: false,
         }
     }
 
@@ -437,6 +441,7 @@ impl Smtp {
             encryption: env.get("MAIL_ENCRYPTION"),
             timeout: None,
             local_domain: env.get("MAIL_EHLO_DOMAIN").or(app_host),
+            system_roots: false,
         }
     }
 
@@ -473,6 +478,14 @@ impl Smtp {
     #[must_use]
     pub fn local_domain(mut self, domain: impl Into<String>) -> Self {
         self.local_domain = Some(domain.into());
+        self
+    }
+
+    /// Also trusts the certificate authorities that the operating system trusts, such as the
+    /// private authority of a company's own mail server.
+    #[must_use]
+    pub const fn trust_system_roots(mut self) -> Self {
+        self.system_roots = true;
         self
     }
 
@@ -541,6 +554,7 @@ impl fmt::Debug for Smtp {
             .field("encryption", &self.encryption)
             .field("timeout", &self.timeout)
             .field("local_domain", &self.local_domain)
+            .field("system_roots", &self.system_roots)
             .finish()
     }
 }

@@ -26,11 +26,19 @@ const MAX_REPLY: usize = 64 * 1024;
 /// scheme or port asks for it or the server offers `STARTTLS`.
 pub(super) struct SmtpTransport {
     settings: Smtp,
+    /// The certificate authorities that a server's certificate may come from.
+    roots: fn() -> RootCertStore,
 }
 
 impl SmtpTransport {
     pub(super) const fn new(settings: Smtp) -> Self {
-        Self { settings }
+        let roots = if settings.system_roots {
+            web_and_system_roots
+        } else {
+            web_roots
+        };
+
+        Self { settings, roots }
     }
 
     fn timeout(&self) -> Duration {
@@ -46,7 +54,7 @@ impl SmtpTransport {
             .map_err(|error| unreachable_server(host, port, &error))?;
 
         if settings.uses_implicit_tls() {
-            let mut connection = Connection::new(encrypt(host, tcp, timeout).await?, timeout);
+            let mut connection = Connection::new(encrypt(host, tcp, timeout, self.roots).await?, timeout);
             connection.expect(&[220]).await?;
             let capabilities = connection.hello(&settings.ehlo_domain()).await?;
 
@@ -61,7 +69,7 @@ impl SmtpTransport {
         }
 
         connection.command("STARTTLS", &[220]).await?;
-        let mut connection = Connection::new(encrypt(host, connection.stream, timeout).await?, timeout);
+        let mut connection = Connection::new(encrypt(host, connection.stream, timeout, self.roots).await?, timeout);
         let capabilities = connection.hello(&settings.ehlo_domain()).await?;
 
         self.converse(&mut connection, &capabilities, envelope).await
@@ -321,13 +329,39 @@ async fn within<T>(timeout: Duration, operation: impl Future<Output = std::io::R
     }
 }
 
-/// Encrypts a connection, checking the server's certificate against the web's certificate
-/// authorities.
-async fn encrypt(host: &str, tcp: TcpStream, timeout: Duration) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
-    crate::tls::install_crypto_provider();
-
+/// The web's certificate authorities.
+fn web_roots() -> RootCertStore {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    roots
+}
+
+/// The web's certificate authorities, and those the operating system trusts.
+fn web_and_system_roots() -> RootCertStore {
+    let mut roots = web_roots();
+    for certificate in rustls_native_certs::load_native_certs().certs {
+        // The system may trust certificates that rustls can't read. The others still count.
+        let _ = roots.add(certificate);
+    }
+
+    roots
+}
+
+/// Encrypts a connection, checking that the server's certificate names `host` and comes from one
+/// of the authorities in `roots`.
+async fn encrypt(
+    host: &str,
+    tcp: TcpStream,
+    timeout: Duration,
+    roots: fn() -> RootCertStore,
+) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    crate::tls::install_crypto_provider();
+
+    // The operating system's authorities are read from files...
+    let roots = tokio::task::spawn_blocking(roots)
+        .await
+        .map_err(|error| crate::error::fail(format!("couldn't load the certificate authorities: {error}")))?;
     let config = ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -375,7 +409,292 @@ fn unreachable_server(host: &str, port: u16, error: &std::io::Error) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use rustls::ServerConfig;
+    use rustls::pki_types::pem::PemObject as _;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+    use tokio_rustls::TlsAcceptor;
+
     use super::*;
+
+    /// When a server in a test encrypts its connection.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tls {
+        Never,
+        FromTheStart,
+        /// After `STARTTLS`, which the server answers with this line.
+        OnceAsked(&'static str),
+    }
+
+    const LOGGED_IN: &str = "235 2.7.0 Authentication successful";
+    const REFUSED_LOGIN: &str = "535 5.7.8 Username and Password not accepted";
+
+    /// The authority that issued the test server's certificate, which names `localhost` and
+    /// `127.0.0.1`.
+    fn test_roots() -> RootCertStore {
+        let mut roots = RootCertStore::empty();
+        let authority = include_bytes!("../../../reverb/src/reverb/testdata/ca.pem");
+        roots.add(CertificateDer::from_pem_slice(authority).unwrap()).unwrap();
+
+        roots
+    }
+
+    fn acceptor() -> TlsAcceptor {
+        crate::tls::install_crypto_provider();
+        let certificate = include_bytes!("../../../reverb/src/reverb/testdata/localhost.pem");
+        let key = include_bytes!("../../../reverb/src/reverb/testdata/localhost-key.pem");
+        let config = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(certificate).unwrap()],
+                PrivateKeyDer::from_pem_slice(key).unwrap(),
+            )
+            .unwrap();
+
+        TlsAcceptor::from(Arc::new(config))
+    }
+
+    /// Starts an SMTP server for one connection, which answers a login with `login`. Returns its
+    /// port and the lines it will have received, with `(TLS)` where the encryption started.
+    async fn server(tls: Tls, login: &'static str) -> (u16, JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received = tokio::spawn(async move {
+            let mut received = Vec::new();
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let tcp = if tls == Tls::FromTheStart {
+                tcp
+            } else {
+                tcp.write_all(b"220 mail.test ESMTP\r\n").await.unwrap();
+                match talk(tcp, tls, login, &mut received).await {
+                    Some(tcp) => tcp,
+                    None => return received,
+                }
+            };
+            // The handshake fails when the client doesn't trust the certificate...
+            let Ok(mut encrypted) = acceptor().accept(tcp).await else {
+                return received;
+            };
+            received.push("(TLS)".to_owned());
+            if tls == Tls::FromTheStart {
+                encrypted.write_all(b"220 mail.test ESMTP\r\n").await.unwrap();
+            }
+            talk(encrypted, Tls::Never, login, &mut received).await;
+
+            received
+        });
+
+        (port, received)
+    }
+
+    /// Answers a client until it leaves, or returns the connection once the client may encrypt it.
+    async fn talk<S>(stream: S, tls: Tls, login: &str, received: &mut Vec<String>) -> Option<S>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        let mut stream = BufReader::new(stream);
+        let mut reading_message = false;
+        loop {
+            let mut line = String::new();
+            if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                return None;
+            }
+            let line = line.trim_end().to_owned();
+            received.push(line.clone());
+            if reading_message && line != "." {
+                continue;
+            }
+
+            let reply = match (line.as_str(), tls) {
+                (".", _) => "250 2.0.0 Ok: queued",
+                ("STARTTLS", Tls::OnceAsked(reply)) => reply,
+                ("DATA", _) => "354 End data with <CR><LF>.<CR><LF>",
+                ("QUIT", _) => "221 2.0.0 Bye",
+                (line, Tls::OnceAsked(_)) if line.starts_with("EHLO") => {
+                    "250-mail.test\r\n250-STARTTLS\r\n250 AUTH PLAIN"
+                }
+                (line, _) if line.starts_with("EHLO") => "250-mail.test\r\n250 AUTH PLAIN",
+                (line, _) if line.starts_with("AUTH") => login,
+                _ => "250 2.1.0 Ok",
+            };
+            reading_message = line == "DATA";
+            stream.write_all(format!("{reply}\r\n").as_bytes()).await.ok()?;
+            stream.flush().await.ok()?;
+            if line == "STARTTLS" && reply.starts_with("220") {
+                return Some(stream.into_inner());
+            }
+        }
+    }
+
+    async fn deliver(settings: Smtp, roots: fn() -> RootCertStore) -> Result<()> {
+        let envelope = Envelope {
+            sender: "orders@acme.test",
+            recipients: vec!["taylor@laravel.com"],
+            message: b"Subject: Hi\r\n\r\nHi",
+        };
+
+        SmtpTransport {
+            settings: settings.credentials("mailer", "s3cret"),
+            roots,
+        }
+        .deliver(&envelope)
+        .await
+    }
+
+    fn login() -> String {
+        format!("AUTH PLAIN {}", STANDARD.encode("\0mailer\0s3cret"))
+    }
+
+    const MESSAGE: [&str; 8] = [
+        "MAIL FROM:<orders@acme.test>",
+        "RCPT TO:<taylor@laravel.com>",
+        "DATA",
+        "Subject: Hi",
+        "",
+        "Hi",
+        ".",
+        "QUIT",
+    ];
+
+    #[test]
+    fn the_systems_authorities_are_trusted_only_when_asked_for() {
+        let plain = SmtpTransport::new(Smtp::new("mail.test", 465));
+        let trusting = SmtpTransport::new(Smtp::new("mail.test", 465).trust_system_roots());
+        let system = rustls_native_certs::load_native_certs().certs;
+        let mut readable = RootCertStore::empty();
+        let (added, _) = readable.add_parsable_certificates(system);
+
+        assert_eq!((plain.roots)().len(), web_roots().len());
+        assert_eq!((trusting.roots)().len(), web_roots().len() + added);
+    }
+
+    #[tokio::test]
+    async fn smtps_encrypts_before_the_server_says_anything() {
+        let (port, received) = server(Tls::FromTheStart, LOGGED_IN).await;
+
+        deliver(Smtp::new("localhost", port).scheme("smtps"), test_roots)
+            .await
+            .unwrap();
+
+        let login = login();
+        let expected = ["(TLS)", "EHLO [127.0.0.1]", &login].into_iter().chain(MESSAGE);
+        assert_eq!(received.await.unwrap(), expected.collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn starttls_encrypts_the_login_and_the_message() {
+        let (port, received) = server(Tls::OnceAsked("220 2.0.0 Ready to start TLS"), LOGGED_IN).await;
+
+        // The certificate names the server's IP address too...
+        deliver(Smtp::new("127.0.0.1", port), test_roots).await.unwrap();
+
+        let login = login();
+        let expected = [
+            "EHLO [127.0.0.1]",
+            "STARTTLS",
+            "(TLS)",
+            // What the server said before the encryption doesn't count...
+            "EHLO [127.0.0.1]",
+            &login,
+        ];
+        assert_eq!(
+            received.await.unwrap(),
+            expected.into_iter().chain(MESSAGE).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_without_tls_gets_the_message_unencrypted() {
+        let (port, received) = server(Tls::Never, LOGGED_IN).await;
+
+        deliver(Smtp::new("127.0.0.1", port), test_roots).await.unwrap();
+
+        let login = login();
+        let expected = ["EHLO [127.0.0.1]", &login].into_iter().chain(MESSAGE);
+        assert_eq!(received.await.unwrap(), expected.collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_is_final_and_keeps_the_password_out_of_the_error() {
+        for (tls, scheme) in [
+            (Tls::Never, "smtp"),
+            (Tls::FromTheStart, "smtps"),
+            (Tls::OnceAsked("220 2.0.0 Ready to start TLS"), "smtp"),
+        ] {
+            let (port, received) = server(tls, REFUSED_LOGIN).await;
+
+            let error = deliver(Smtp::new("127.0.0.1", port).scheme(scheme), test_roots)
+                .await
+                .unwrap_err();
+
+            assert!(crate::queue::delivery::refused(&error), "{error}");
+            let error = format!("{error:#} {error:?}");
+            assert!(error.contains(REFUSED_LOGIN), "{error}");
+            assert!(!error.contains("s3cret"), "{error}");
+            assert!(!error.contains(&STANDARD.encode("\0mailer\0s3cret")), "{error}");
+            assert_eq!(received.await.unwrap().last(), Some(&login()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_certificate_from_an_unknown_authority_gets_no_login() {
+        for (tls, scheme) in [
+            (Tls::FromTheStart, "smtps"),
+            (Tls::OnceAsked("220 2.0.0 Ready to start TLS"), "smtp"),
+        ] {
+            let (port, received) = server(tls, LOGGED_IN).await;
+
+            let error = deliver(Smtp::new("localhost", port).scheme(scheme), web_roots)
+                .await
+                .unwrap_err();
+
+            // Not final, since the server's certificate may be renewed before another attempt...
+            assert!(!crate::queue::delivery::refused(&error), "{error}");
+            assert!(error.to_string().contains("couldn't be encrypted"), "{error}");
+            let received = received.await.unwrap();
+            assert!(!received.iter().any(|line| line.starts_with("AUTH")), "{received:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_certificate_for_another_host_is_refused() {
+        let (port, received) = server(Tls::FromTheStart, LOGGED_IN).await;
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+
+        let error = encrypt("smtp.example.com", tcp, TIMEOUT, test_roots)
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("`smtp.example.com` couldn't be encrypted"), "{error}");
+        assert_eq!(received.await.unwrap(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_server_that_refuses_starttls_gets_no_login() {
+        let (port, received) = server(Tls::OnceAsked("454 4.7.0 TLS not available"), LOGGED_IN).await;
+
+        let error = deliver(Smtp::new("127.0.0.1", port), test_roots).await.unwrap_err();
+
+        assert!(error.to_string().contains("454 4.7.0 TLS not available"), "{error}");
+        assert_eq!(received.await.unwrap(), ["EHLO [127.0.0.1]", "STARTTLS"]);
+    }
+
+    #[tokio::test]
+    async fn a_server_on_the_wrong_kind_of_port_fails_without_a_login() {
+        // The client waits for a greeting that a TLS server doesn't send, and the other way around...
+        let timeout = Duration::from_millis(300);
+        let (tls_port, _received) = server(Tls::FromTheStart, LOGGED_IN).await;
+        let plain = deliver(Smtp::new("127.0.0.1", tls_port).timeout(timeout), test_roots).await;
+        assert!(plain.unwrap_err().to_string().contains("stopped answering"));
+
+        let (plain_port, _received) = server(Tls::Never, LOGGED_IN).await;
+        let encrypted = Smtp::new("127.0.0.1", plain_port).scheme("smtps").timeout(timeout);
+        let error = deliver(encrypted, test_roots).await.unwrap_err();
+        assert!(error.to_string().contains("couldn't be encrypted"), "{error}");
+    }
 
     #[test]
     fn lines_that_start_with_a_dot_get_another() {
