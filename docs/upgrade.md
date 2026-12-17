@@ -9,6 +9,26 @@ When upgrading across multiple versions, apply each version section between your
 <a name="unreleased"></a>
 ## Unreleased
 
+### Breaking API changes
+
+#### `MailManager::mailers` returns owned names
+
+`mail::manager().mailers()` now yields `String` instead of `&str`, since mailers can change while the application runs. Comparing a name with a string literal still compiles. Remove `to_owned()` calls, or borrow the name with `as_str()`.
+
+**What to search for:** `.mailers()`
+
+#### `redis::Connection::dedicated` returns a `DedicatedConnection`
+
+`dedicated` now returns `laravel::redis::DedicatedConnection` instead of `MultiplexedConnection`, so that it can add `REDIS_PREFIX` to keys. It runs the same commands, pipelines, and scripts. Change the type where you name it, such as in a struct field.
+
+**What to search for:** `MultiplexedConnection`
+
+#### Configuration structs have new fields
+
+`config::redis::Redis` has `prefix`, `config::cors::Cors` has `host_paths`, `config::mail::Smtp` has `system_roots`, and `config::server::Server` has `precognition_like_php_laravel`. If you build one of them with every field, add the new one, or end the struct with `..Default::default()` where it has a default.
+
+**What to search for:** `Redis {`, `Cors {`, `Smtp {`, `Server {`
+
 ### Behavioral changes and optional cleanups
 
 - **Encoded slashes in route parameters.** A route such as `/users/{user}` no longer matches a value with an encoded slash, such as `/users/a%2Fb`, as in PHP Laravel. A handler that uses the value as a file name, for example, can't be led to another directory. If a route needs such values, [allow them](routing.md#encoded-slashes) with `where_matches("user", ".*")`, or use a wildcard parameter.
@@ -17,6 +37,9 @@ When upgrading across multiple versions, apply each version section between your
     - `${NAME}` stays as written when the variable isn't set, instead of becoming empty.
     - In an unquoted value, a `#` starts a comment even without a space before it, and a backslash is an ordinary character.
     - When a variable is assigned more than once, the last assignment wins instead of the first.
+- **`REDIS_PREFIX`.** Laravel now reads this variable. If your environment already sets it, such as for a PHP Laravel application, keys stored without the prefix are no longer found, including queued jobs and sessions. Remove the variable, or empty your queues before you deploy.
+- **Reading debug mode.** If your application calls `config::replace_app_debug`, read the mode with `config::current_app_debug()` instead of `laravel::config().app.debug`, which keeps the value from startup. Applications that don't call it need no change.
+- **Paths with `HandleCors::like_php_laravel`.** A pattern in the `cors` section's `paths` now also matches the request's whole URL, as in PHP Laravel, so `*/api/*` matches `/api/users`. The path is percent-decoded before it's compared, and the home page is `/` rather than an empty string.
 
 <a name="v0-4-0"></a>
 ## v0.4.0

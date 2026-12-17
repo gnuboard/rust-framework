@@ -18,6 +18,20 @@ Laravel now retries reads and writes once on a new connection if the database co
 * [Parameter constraints](docs/routing.md#restricting-parameter-values), such as `where_number("id")` and `where_matches("name", "[a-z]+")`, leave a request whose value doesn't fit to the next route that matches.
 * `queue::manager().pause_workers_asking(..)` lets your application [pause its workers](docs/queues.md#pausing-workers-from-your-application), such as during maintenance. `queue:work --force` takes jobs anyway.
 * `SERVER_VALIDATE_LISTS_LIKE_PHP_LARAVEL` checks [the items of a list that failed its own rules](docs/validation.md#database-records), and orders their errors, as PHP Laravel does.
+* `mail::manager().configure(..)` [changes mailers and the sender](docs/mail.md#changing-mail-settings-while-running) while the application runs, such as after an administrator saves an SMTP server. Failover mailers use the new settings too.
+* `mail::build` sends one email with [settings that aren't saved yet](docs/mail.md#trying-settings-before-saving-them), and `mail::to(..).from(..)` sets one email's sender.
+* `Smtp::trust_system_roots` accepts a mail server's certificate from an authority that the operating system trusts.
+* `REDIS_PREFIX` adds [a prefix to every Redis key and channel](docs/redis.md#key-prefix), so applications can share a server. Laravel puts it where PHP Laravel's `phpredis` client does.
+* `put_with_options` and `write_stream_with_options` store [a `Content-Type`, `Content-Disposition`, and `Cache-Control`](docs/filesystem.md#headers-of-stored-files) with a file on S3 and Laravel Cloud disks.
+* `Disk::read_range` streams [part of a file](docs/filesystem.md#reading-part-of-a-file) without reading the bytes before it.
+* [`foundation::InternalRequest`](docs/requests.md#requesting-your-own-routes) sends a request to one of the application's own routes in the same process, through the global middleware and the route's own, in a context of its own.
+* [`Next::through`](docs/middleware.md#choosing-middleware-by-name) puts middleware chosen for one request in front of the rest of its stack, and `MiddlewareAliases` makes them from names such as `throttle:60`.
+* [`config::replace_app_debug`](docs/configuration.md#changing-debug-mode-while-the-application-runs) turns debug mode on or off while the application runs, and `config::current_app_debug` returns the mode in use.
+* `CacheHeaders` has `no_transform`, `proxy_revalidate`, `stale_while_revalidate`, `stale_if_error`, and `etag_value`.
+* The `cors` configuration has `host_paths`, and `HandleCors::like_php_laravel` also matches whole URLs such as `https://api.example.com/api/*`.
+* `SERVER_PRECOGNITION_LIKE_PHP_LARAVEL` sends the session and `XSRF-TOKEN` cookies on precognitive responses and lets them redirect back.
+* `Client::proxy` and `PendingRequest::proxy` send requests through HTTP, SOCKS4, and SOCKS5 proxies.
+* `db::show_bound_values`, `QueryInfo::values`, and `QueryInfo::to_raw_sql` log queries with their values while debugging.
 
 ### Changed
 
