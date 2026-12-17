@@ -632,6 +632,8 @@ route
 
 A `Cache-Control` header that your handler sets itself wins over the middleware's. PHP Laravel adds the middleware's directives to the handler's header instead. To do the same, chain `merging()`: a directive of the middleware then replaces the handler's directive of the same name, and `public` and `private` replace each other.
 
+Only a tag or a time that the middleware adds answers a request with `304 Not Modified`. PHP Laravel also compares an `ETag` or `Last-Modified` header that your handler set, and leaves a response without a body alone. To do the same, chain `revalidating()`.
+
 > [!WARNING]
 > The `web` group sets cookies (including the session cookie) on its responses, and shared caches shouldn't keep a response that sets cookies. Use `public` only on routes outside the `web` group, like your API's.
 

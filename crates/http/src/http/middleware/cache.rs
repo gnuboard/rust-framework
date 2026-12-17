@@ -64,6 +64,7 @@ pub struct CacheHeaders {
     given_etag: Option<HeaderValue>,
     last_modified: Option<Timestamp>,
     merge: bool,
+    revalidate: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -237,6 +238,23 @@ impl CacheHeaders {
     /// the handler's directive of the same name, and `public` and `private` replace each other.
     pub const fn merging(mut self) -> Self {
         self.merge = true;
+        self
+    }
+
+    /// Compare the request with any `ETag` or `Last-Modified` header of the response, including
+    /// one that the handler set, and leave a response without a body as it is, both as PHP Laravel
+    /// does.
+    ///
+    /// Without this, only the tag and the time that the middleware itself adds can answer a request
+    /// with a `304 Not Modified`, and an empty response gets its `Cache-Control` header too.
+    ///
+    /// ```
+    /// use laravel::http::middleware::CacheHeaders;
+    ///
+    /// let headers = CacheHeaders::new().public().merging().revalidating();
+    /// ```
+    pub const fn revalidating(mut self) -> Self {
+        self.revalidate = true;
         self
     }
 
@@ -469,6 +487,15 @@ impl Middleware for CacheHeaders {
         if !cacheable || !response.status().is_success() {
             return Ok(response);
         }
+        // An Inertia page has no body yet, since it's rendered after the route's middleware...
+        #[cfg(feature = "inertia")]
+        let unrendered = ::inertia::axum::is_render(&response);
+        #[cfg(not(feature = "inertia"))]
+        let unrendered = false;
+        let revalidate = self.revalidate && !unrendered;
+        if revalidate && http_body::Body::size_hint(response.body()).exact() == Some(0) {
+            return Ok(response);
+        }
 
         let own: Vec<&str> = response
             .headers()
@@ -496,7 +523,7 @@ impl Middleware for CacheHeaders {
         if self.etag || self.given_etag.is_some() {
             // Inertia renders its page after the route's middleware, so tag the page after rendering...
             #[cfg(feature = "inertia")]
-            if ::inertia::axum::is_render(&response) {
+            if unrendered {
                 response.extensions_mut().insert(PendingEtag {
                     given: self.given_etag.clone(),
                     if_none_match,
@@ -508,6 +535,14 @@ impl Middleware for CacheHeaders {
                 Some(etag) => tag_as(response, etag, if_none_match.as_deref()),
                 None => tag(response, if_none_match.as_deref()).await?,
             };
+        }
+
+        if revalidate && response.status() != StatusCode::NOT_MODIFIED {
+            return Ok(if is_current(&response, if_none_match.as_deref(), if_modified_since) {
+                not_modified(response)
+            } else {
+                response
+            });
         }
 
         // The tags decide when the request sends them and the response has one...
@@ -522,6 +557,23 @@ impl Middleware for CacheHeaders {
             }
             _ => Ok(response),
         }
+    }
+}
+
+/// Whether the request's copy is the response that its `ETag` or, when the request sends no tags or
+/// the response has none, its `Last-Modified` header names.
+fn is_current(response: &Response, if_none_match: Option<&str>, if_modified_since: Option<Timestamp>) -> bool {
+    let header = |name: header::HeaderName| response.headers().get(name).and_then(|value| value.to_str().ok());
+    if let (Some(tags), Some(etag)) = (if_none_match, header(header::ETAG)) {
+        return matches_etag(tags, etag.trim_start_matches("W/"));
+    }
+
+    match (
+        if_modified_since,
+        header(header::LAST_MODIFIED).and_then(parse_http_date),
+    ) {
+        (Some(since), Some(last_modified)) => since.as_second() >= last_modified.as_second(),
+        _ => false,
     }
 }
 

@@ -250,6 +250,74 @@ async fn merging_adds_the_directives_to_the_handlers_own() {
 }
 
 #[tokio::test]
+async fn revalidating_compares_the_handlers_own_validators_and_skips_empty_responses() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                let tagged = || async {
+                    (
+                        [(header::ETAG, "W/\"own\""), (header::LAST_MODIFIED, CHANGED)],
+                        "tagged",
+                    )
+                };
+                let dated = || async { ([(header::LAST_MODIFIED, CHANGED)], "dated") };
+                let empty = || async { (laravel::http::StatusCode::NO_CONTENT, [(header::ETAG, "\"own\"")]) };
+                let headers = || CacheHeaders::new().public().revalidating();
+                route.get("/tagged", tagged).middleware(headers());
+                route.get("/tagged-too", tagged).middleware(headers().etag());
+                route.get("/dated", dated).middleware(headers());
+                route.get("/empty", empty).middleware(headers());
+                route.get("/unasked", tagged).middleware(CacheHeaders::new().public());
+                route
+                    .get("/unasked-empty", empty)
+                    .middleware(CacheHeaders::new().public());
+            });
+        })
+        .create();
+
+    for path in ["/api/tagged", "/api/tagged-too"] {
+        let current = app.get(path).header("if-none-match", "\"old\", \"own\"").await;
+        current
+            .assert_status(304)
+            .assert_header("etag", "W/\"own\"")
+            .assert_header("cache-control", "public");
+        assert!(current.text().is_empty());
+        // The tags decide, even when the date says that nothing changed...
+        app.get(path)
+            .header("if-none-match", "\"old\"")
+            .header("if-modified-since", CHANGED)
+            .await
+            .assert_ok()
+            .assert_see("tagged");
+    }
+    app.get("/api/dated")
+        .header("if-modified-since", CHANGED)
+        .await
+        .assert_status(304);
+    app.get("/api/dated")
+        .header("if-modified-since", "Mon, 05 Oct 2026 08:59:59 GMT")
+        .await
+        .assert_ok()
+        .assert_see("dated");
+    app.get("/api/empty")
+        .header("if-none-match", "\"own\"")
+        .await
+        .assert_status(204)
+        .assert_header_missing("cache-control");
+
+    // Without `revalidating`, the handler's own tag isn't compared...
+    app.get("/api/unasked")
+        .header("if-none-match", "\"own\"")
+        .await
+        .assert_ok();
+    app.get("/api/unasked-empty")
+        .await
+        .assert_status(204)
+        .assert_header("cache-control", "public");
+}
+
+#[tokio::test]
 async fn responses_get_cache_control_and_an_etag() {
     let response = app().get("/api/pricing").await;
 
