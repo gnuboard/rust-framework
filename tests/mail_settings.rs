@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use laravel::Application;
 use laravel::config::Env;
-use laravel::config::mail::{Mail, MailerConfig, Resend, Smtp};
+use laravel::config::mail::{Mail, MailerConfig, Mailgun, Resend, Ses, Smtp};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::client;
@@ -276,6 +276,15 @@ async fn settings_that_were_already_there_dont_stop_a_change() {
                 mail.add_mailer("resend", Resend::new("re_new"));
             })
             .unwrap();
+
+        // ...and the mistyped scheme fails each send, before the mailer connects.
+        let error = mail::mailer("smtp")
+            .from("orders@acme.test")
+            .to("taylor@laravel.com")
+            .send(message())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("uses the scheme `tls`"), "{error}");
     })
     .await;
 }
@@ -391,8 +400,16 @@ async fn a_mailer_for_one_email_needs_valid_settings_and_cant_queue() {
             .to_string();
         assert!(error.contains("can't be queued"), "{error}");
 
-        let pending = mail::build(Smtp::new("smtp.acme.test", 587).credentials("mailer", "s3cret"));
-        assert!(!format!("{pending:?}").contains("s3cret"), "{pending:?}");
+        let secretive: [MailerConfig; 4] = [
+            Smtp::new("smtp.acme.test", 587).credentials("mailer", "s3cret").into(),
+            Mailgun::new("mg.acme.test", "s3cret").into(),
+            Ses::default().credentials("AKIA", "s3cret").into(),
+            Resend::new("s3cret").into(),
+        ];
+        for config in secretive {
+            let pending = mail::build(config);
+            assert!(!format!("{pending:?}").contains("s3cret"), "{pending:?}");
+        }
 
         let fake = mail::fake();
         mail::build(Resend::new("re_draft"))

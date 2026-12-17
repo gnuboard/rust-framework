@@ -47,6 +47,16 @@ impl SmtpTransport {
 
     async fn deliver(&self, envelope: &Envelope<'_>) -> Result<()> {
         let settings = &self.settings;
+        // A mistyped `smtps` mustn't send the login and the message without encryption...
+        if let Some(scheme) = settings.scheme.as_deref()
+            && !scheme.is_empty()
+            && !super::is_smtp_scheme(scheme)
+        {
+            return Err(refused(format!(
+                "the SMTP mailer uses the scheme `{}`, which must be `smtp` or `smtps`",
+                scheme.escape_debug()
+            )));
+        }
         let (host, port) = (settings.host.as_str(), settings.effective_port());
         let timeout = self.timeout();
         let tcp = within(timeout, TcpStream::connect((host, port)))
@@ -581,6 +591,36 @@ mod tests {
         let login = login();
         let expected = ["(TLS)", "EHLO [127.0.0.1]", &login].into_iter().chain(MESSAGE);
         assert_eq!(received.await.unwrap(), expected.collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn a_mistyped_scheme_fails_before_the_mailer_connects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let timeout = Duration::from_millis(300);
+
+        let error = deliver(
+            Smtp::new("127.0.0.1", port).scheme("smpts").timeout(timeout),
+            test_roots,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(error.to_string().contains("uses the scheme `smpts`"), "{error}");
+        assert!(tokio::time::timeout(timeout, listener.accept()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_empty_scheme_and_one_in_capitals_are_accepted() {
+        for scheme in ["", "SMTP"] {
+            let (port, received) = server(Tls::Never, LOGGED_IN).await;
+
+            deliver(Smtp::new("127.0.0.1", port).scheme(scheme), test_roots)
+                .await
+                .unwrap();
+
+            assert_eq!(received.await.unwrap().last().unwrap(), "QUIT");
+        }
     }
 
     #[tokio::test]

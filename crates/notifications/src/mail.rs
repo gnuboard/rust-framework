@@ -484,18 +484,21 @@ fn smtp_scheme(mailer: &MailerConfig) -> Option<&str> {
     }
 }
 
-/// Refuse a scheme that PHP Laravel's SMTP transport doesn't support. The transport here takes an
-/// unknown one for `smtp`, so a mistyped `smtps` would otherwise start without encryption.
+/// Refuse a scheme that PHP Laravel's SMTP transport doesn't support, so that a change to the
+/// configuration fails before any email is sent. The transport refuses one that the application
+/// started with.
 fn check_scheme(name: &str, scheme: Option<&str>) -> Result<()> {
-    match scheme {
-        Some(scheme) if !["smtp", "smtps"].iter().any(|known| scheme.eq_ignore_ascii_case(known)) => {
-            Err(crate::error::fail(format!(
-                "mailer `{name}` uses the scheme `{}`, which must be `smtp` or `smtps`",
-                scheme.escape_debug()
-            )))
-        }
-        _ => Ok(()),
+    match scheme.filter(|scheme| !is_smtp_scheme(scheme)) {
+        Some(scheme) => Err(crate::error::fail(format!(
+            "mailer `{name}` uses the scheme `{}`, which must be `smtp` or `smtps`",
+            scheme.escape_debug()
+        ))),
+        None => Ok(()),
     }
+}
+
+fn is_smtp_scheme(scheme: &str) -> bool {
+    ["smtp", "smtps"].iter().any(|known| scheme.eq_ignore_ascii_case(known))
 }
 
 fn build_all(config: &MailConfig, drivers: &Factories, services: &Container) -> BTreeMap<String, Mailer> {

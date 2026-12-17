@@ -134,7 +134,7 @@ MAIL_USERNAME=mailer
 MAIL_PASSWORD=secret
 ```
 
-The connection is encrypted from the start when `MAIL_SCHEME` is `smtps` or the port is 465. Otherwise it starts plain and switches to TLS with `STARTTLS` when the server offers it. Either way, the server's certificate must name `MAIL_HOST` and come from a public certificate authority, or the email isn't sent. If your mail server's certificate comes from a private authority that the operating system trusts, call `trust_system_roots` on its `Smtp` settings. With a username, the mailer logs in with `AUTH LOGIN` or `AUTH PLAIN`. `MAIL_EHLO_DOMAIN` sets the domain the mailer names itself with, which defaults to the host of `APP_URL`. To set a timeout, or to define another SMTP mailer, add one in the mail configuration with `Smtp::new("smtp.example.com", 587)`.
+The connection is encrypted from the start when `MAIL_SCHEME` is `smtps` or the port is 465. Otherwise it starts plain and switches to TLS with `STARTTLS` when the server offers it. With any other scheme than `smtp` or `smtps`, such as a mistyped one, every send fails before the mailer connects. Either way, the server's certificate must name `MAIL_HOST` and come from a public certificate authority, or the email isn't sent. If your mail server's certificate comes from a private authority that the operating system trusts, call `trust_system_roots` on its `Smtp` settings. With a username, the mailer logs in with `AUTH LOGIN` or `AUTH PLAIN`. `MAIL_EHLO_DOMAIN` sets the domain the mailer names itself with, which defaults to the host of `APP_URL`. To set a timeout, or to define another SMTP mailer, add one in the mail configuration with `Smtp::new("smtp.example.com", 587)`.
 
 <a name="mailgun"></a>
 ### Mailgun
