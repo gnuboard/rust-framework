@@ -289,7 +289,7 @@ fn ensure_browsers_keep(
              or choose another session driver",
             value.len()
         ));
-        if config.app.debug || config.app.env == Environment::Testing {
+        if crate::config::current_app_debug() || config.app.env == Environment::Testing {
             return Err(error);
         }
         crate::report(error);
@@ -310,7 +310,7 @@ fn ensure_browsers_keep(
              {BROWSER_COOKIE_LIMIT} bytes, so they won't keep this session: store less in it, \
              or choose another session driver"
     ));
-    if config.app.debug || config.app.env == Environment::Testing {
+    if crate::config::current_app_debug() || config.app.env == Environment::Testing {
         return Err(error);
     }
     crate::report(error);

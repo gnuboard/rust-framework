@@ -1439,6 +1439,19 @@ async fn cookie_sessions_too_large_for_browsers_are_reported_in_production() {
 }
 
 #[tokio::test]
+async fn cookie_sessions_too_large_for_browsers_follow_a_debug_mode_that_changes() {
+    let (app, _) = cookie_session_app(laravel::config::app::Environment::Production);
+
+    app.scope(async || laravel::config::replace_app_debug(true)).await;
+    app.post("/notes?length=2000").await.assert_status(500);
+    app.post("/notes?length=10000").await.assert_status(500);
+
+    app.scope(async || laravel::config::replace_app_debug(false)).await;
+    app.post("/notes?length=2000").await.assert_ok();
+    app.post("/notes?length=10000").await.assert_ok();
+}
+
+#[tokio::test]
 async fn validation_redirects_bound_old_input_and_still_scrub_passwords() {
     #[derive(serde::Deserialize, laravel::validation::Validate)]
     #[validate(anyone)]
