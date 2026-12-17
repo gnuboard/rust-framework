@@ -118,6 +118,9 @@ fn keys(args: &[&[u8]]) -> Vec<usize> {
         | "BITPOS"
         | "DECR"
         | "DECRBY"
+        | "DELEX"
+        | "DELIFEQ"
+        | "DIGEST"
         | "DUMP"
         | "EXPIRE"
         | "EXPIREAT"
@@ -212,6 +215,19 @@ fn keys(args: &[&[u8]]) -> Vec<usize> {
         | "SUBSTR"
         | "TTL"
         | "TYPE"
+        | "VADD"
+        | "VCARD"
+        | "VDIM"
+        | "VEMB"
+        | "VGETATTR"
+        | "VINFO"
+        | "VISMEMBER"
+        | "VLINKS"
+        | "VRANDMEMBER"
+        | "VRANGE"
+        | "VREM"
+        | "VSETATTR"
+        | "VSIM"
         | "XACK"
         | "XACKDEL"
         | "XADD"
@@ -256,6 +272,11 @@ fn keys(args: &[&[u8]]) -> Vec<usize> {
         // The last argument is the timeout...
         "BLPOP" | "BRPOP" | "BZPOPMAX" | "BZPOPMIN" => (1..end.saturating_sub(1)).collect(),
         "MSET" | "MSETNX" => (1..end).step_by(2).collect(),
+        // A value follows each of the keys...
+        "MSETEX" => {
+            let keys = args.get(1).and_then(|arg| number(arg)).unwrap_or(0);
+            (2..end).step_by(2).take(keys).collect()
+        }
         "BITOP" => (2..end).collect(),
         "OBJECT" | "XGROUP" | "XINFO" => (2..end.min(3)).collect(),
         "MEMORY" if is(args, 1, "USAGE") => (2..end.min(3)).collect(),
@@ -400,6 +421,10 @@ mod tests {
             ),
             ("SUBSCRIBE ch1", "SUBSCRIBE p:ch1"),
             ("PSUBSCRIBE ch1", "PSUBSCRIBE p:ch1"),
+            ("DELIFEQ k v", "DELIFEQ p:k v"),
+            ("VADD v VALUES 2 1 2 m", "VADD p:v VALUES 2 1 2 m"),
+            ("VSIM v ELE m", "VSIM p:v ELE m"),
+            ("VRANGE v - + 5", "VRANGE p:v - + 5"),
         ] {
             assert_eq!(sent(&words(given)), expected);
         }
@@ -429,6 +454,10 @@ mod tests {
                 "GEORADIUSBYMEMBER g store 5 km STOREDIST d",
                 "GEORADIUSBYMEMBER p:g store 5 km STOREDIST p:d",
             ),
+            // phpredis 6.3 has no method for these...
+            ("DELEX k IFEQ v", "DELEX p:k IFEQ v"),
+            ("DIGEST k", "DIGEST p:k"),
+            ("MSETEX 2 a 1 b 2 NX EX 60", "MSETEX 2 p:a 1 p:b 2 NX EX 60"),
             ("JSON.GET doc $", "JSON.GET doc $"),
         ] {
             assert_eq!(sent(&words(given)), expected);
@@ -448,6 +477,8 @@ mod tests {
             ("ZUNIONSTORE d", "ZUNIONSTORE p:d"),
             ("XREAD STREAMS", "XREAD STREAMS"),
             ("MIGRATE h 1", "MIGRATE h 1"),
+            ("MSETEX", "MSETEX"),
+            ("MSETEX 3 a 1", "MSETEX 3 p:a 1"),
             ("GEORADIUS g 1 2 3 m STORE", "GEORADIUS p:g 1 2 3 m STORE"),
         ] {
             assert_eq!(sent(&words(given)), expected);
