@@ -36,6 +36,7 @@ mod route_current_middleware;
 mod route_middleware_arguments;
 mod route_middleware_priority;
 mod route_names;
+mod route_table_lookup;
 mod routing;
 mod server;
 mod session_cookie_settings;

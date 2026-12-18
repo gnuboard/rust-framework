@@ -41,6 +41,7 @@ When upgrading across multiple versions, apply each version section between your
 - **Reading debug mode.** If your application calls `config::replace_app_debug`, read the mode with `config::current_app_debug()` instead of `laravel::config().app.debug`, which keeps the value from startup. Applications that don't call it need no change.
 - **Paths with `HandleCors::like_php_laravel`.** A pattern in the `cors` section's `paths` now also matches the request's whole URL, as in PHP Laravel, so `*/api/*` matches `/api/users`. The path is percent-decoded before it's compared, and the home page is `/` rather than an empty string.
 - **SMTP schemes.** A `MAIL_SCHEME` other than `smtp` or `smtps` used to connect as `smtp`. Each send now fails. Set it to `smtps` to encrypt from the start, or remove it.
+- **`laravel::routing::routes`.** The routing module now has a `routes` function, which returns the application's route table. A function of your own named `routes` still wins over `use laravel::routing::*`, but a module that glob-imports `laravel::routing` and another module with a `routes` function must import the one it calls by name. Code that kept the `Application` or copied its routes only to read them in a handler may call `laravel::routing::routes()` instead.
 
 <a name="v0-4-0"></a>
 ## v0.4.0

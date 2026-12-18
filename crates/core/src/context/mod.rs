@@ -727,6 +727,10 @@ pub trait Internals: Sized {
     /// values here, for example.
     fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T>;
 
+    /// What the framework built for the application under the type `T`, shared, so it outlives
+    /// the context, or `None` when the application was built without one.
+    fn shared_part<T: Send + Sync + 'static>(&self) -> Option<Arc<T>>;
+
     /// The values the context carries, which `laravel::context::add` and its siblings change.
     fn values(&self) -> Arc<Values>;
 
@@ -938,6 +942,10 @@ impl Internals for Context {
 
     fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
         self.state.cold().locals.get()
+    }
+
+    fn shared_part<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.state.app.parts.shared()
     }
 
     fn values(&self) -> Arc<Values> {

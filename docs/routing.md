@@ -198,6 +198,17 @@ for route in app.routes().iter().filter(|route| route.uri.starts_with("/admin"))
 }
 ```
 
+A route's `constraints` returns the pattern each of its [constrained parameters](#restricting-parameter-values) must match, including the ones it gets from its groups, as `(parameter, pattern)` pairs. Where there's no `Application` at hand, such as in a handler or a service, `laravel::routing::routes()` returns the same table as `Option<Arc<RouteTable>>`, as PHP Laravel's `Route::getRoutes()` does, and `None` outside the application:
+
+```rust
+use laravel::routing;
+
+let routes = routing::routes();
+if let Some(route) = routes.as_deref().and_then(|routes| routes.named("media.stream")) {
+    let patterns: Vec<(&str, &str)> = route.constraints().collect();
+}
+```
+
 <a name="named-routes"></a>
 ### Named routes
 

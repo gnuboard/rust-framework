@@ -50,7 +50,7 @@ pub(crate) use self::router::Target;
 pub use self::router::{Route, RouteGroup, Router};
 #[doc(hidden)]
 pub use self::table::Group;
-pub use self::table::{CurrentRoute, RouteInfo, RouteTable};
+pub use self::table::{CurrentRoute, RouteInfo, RouteTable, routes};
 
 /// Register a module of handlers as a resource, such as `resource!(photos)`.
 ///

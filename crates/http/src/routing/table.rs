@@ -257,9 +257,35 @@ pub struct RouteInfo {
     /// The route's middleware themselves, outermost first.
     #[serde(skip)]
     stack: MiddlewareGroup,
+    /// The parameter and pattern of each constraint the route applies.
+    #[serde(skip)]
+    constraints: Vec<(String, String)>,
 }
 
 impl RouteInfo {
+    /// The pattern each constrained parameter of the route must match, as `(parameter, pattern)`,
+    /// like the `wheres` of a PHP Laravel route.
+    ///
+    /// These are the constraints the route applies, from
+    /// [`where_matches`](super::Route::where_matches) and its siblings: its own, and its groups'
+    /// on a parameter of its URI or domain, where its own replaces its group's. A group's
+    /// constraint on a parameter the route doesn't have is left out. Each parameter appears once.
+    ///
+    /// ```no_run
+    /// # fn example(app: &laravel::Application) {
+    /// if let Some(route) = app.routes().named("posts.show") {
+    ///     for (parameter, pattern) in route.constraints() {
+    ///         println!("{{{parameter}}} matches {pattern}");
+    ///     }
+    /// }
+    /// # }
+    /// ```
+    pub fn constraints(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.constraints
+            .iter()
+            .map(|(parameter, pattern)| (parameter.as_str(), pattern.as_str()))
+    }
+
     /// The route's middleware of type `M`, outermost first, including the middleware of its
     /// group, so code such as a test can read the arguments each was given, as PHP Laravel's route
     /// list shows a middleware's parameters.
@@ -280,6 +306,32 @@ impl RouteInfo {
     pub fn middleware_of<M: Send + Sync + 'static>(&self) -> impl Iterator<Item = &M> {
         self.stack.instances::<M>()
     }
+}
+
+/// The routes of the application that handles the current request or runs the current command,
+/// as PHP Laravel's `Route::getRoutes()` returns them, or `None` outside the application or in a
+/// context built without routes.
+///
+/// It's the table [`Application::routes`](crate::foundation::Application::routes) returns, for
+/// code that has no `Application` at hand, such as a handler or a service. Every caller shares one
+/// table, so `routes` only clones an `Arc`.
+///
+/// ```no_run
+/// use laravel::routing;
+///
+/// async fn show_pattern() -> String {
+///     let Some(routes) = routing::routes() else {
+///         return String::new();
+///     };
+///     routes
+///         .named("media.stream")
+///         .map(|route| route.uri.clone())
+///         .unwrap_or_default()
+/// }
+/// ```
+#[must_use]
+pub fn routes() -> Option<Arc<RouteTable>> {
+    Context::with_current(|context| context.shared_part::<RouteTable>()).flatten()
 }
 
 /// The application's routes, including fallbacks, from
@@ -339,6 +391,14 @@ impl RouteTable {
 
     fn record(&mut self, route: &Route, middleware: &MiddlewareConfig) {
         let stack = route_middleware(route, middleware);
+        // An invalid domain fails the build later, in `check`, so it has no parameters here...
+        let domain = route.domain.as_deref().and_then(|domain| Domain::parse(domain).ok());
+        let parameters: Vec<&str> = route
+            .uri
+            .split('/')
+            .filter_map(|segment| Some(Segment::parse(segment).placeholder?.name))
+            .chain(domain.iter().flat_map(Domain::parameters))
+            .collect();
         let info = RouteInfo {
             methods: method_names(&route.methods),
             uri: route.uri.clone(),
@@ -347,6 +407,7 @@ impl RouteTable {
             handler: route.target.to_string(),
             middleware: stack.names().map(str::to_owned).collect(),
             stack,
+            constraints: route.constraints.on(&parameters),
         };
 
         if let Some(handler) = route.target.handler() {

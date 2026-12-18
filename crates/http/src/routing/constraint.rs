@@ -45,6 +45,16 @@ impl Constraints {
         )
     }
 
+    /// The parameter and pattern of each constraint on one of `parameters`, as the route applies
+    /// them: a group's constraint on a parameter the route lacks is left out.
+    pub(super) fn on(&self, parameters: &[&str]) -> Vec<(String, String)> {
+        self.0
+            .iter()
+            .filter(|constraint| parameters.contains(&constraint.parameter.as_str()))
+            .map(|constraint| (constraint.parameter.clone(), constraint.pattern.clone()))
+            .collect()
+    }
+
     fn pattern_of(&self, parameter: &str) -> Option<&str> {
         self.0
             .iter()

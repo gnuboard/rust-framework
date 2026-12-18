@@ -41,6 +41,7 @@ Laravel now retries reads and writes once on a new connection if the database co
 * A session cookie that is too large for browsers follows the mode that `config::replace_app_debug` set.
 * `SERVER_TIMEOUT_EXCLUDES_BODY` leaves the time a handler waits for the request's body out of [the route's timeout](docs/middleware.md#timeouts), as PHP's `max_execution_time` leaves out the upload. `SERVER_BODY_TIMEOUT` still ends a body that stops arriving.
 * `col("login").prefix(3)` [returns the first characters of a text](docs/queries.md#comparing-columns-and-values), counting characters rather than bytes on every database, so queries can select, group, and order by it without raw SQL.
+* A route's `constraints()` [returns the patterns of its constrained parameters](docs/routing.md#listing-your-routes), including its groups', and `laravel::routing::routes()` returns the application's route table where there's no `Application` at hand, as PHP Laravel's `Route::getRoutes()` does.
 
 ### Changed
 
