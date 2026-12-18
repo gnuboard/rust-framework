@@ -74,6 +74,15 @@ pub struct Server {
     /// always expects JSON.
     #[env("SERVER_PRECOGNITION_LIKE_PHP_LARAVEL", default = false)]
     pub precognition_like_php_laravel: bool,
+    /// Whether a route's `Timeout` leaves out the time its handler waits for the request's body
+    /// to arrive, as PHP's `max_execution_time` leaves out an upload, which PHP receives before
+    /// the script starts. The time the handler works still counts. A client that stops sending is
+    /// held to [`body_timeout`](Self::body_timeout) instead, so when that is `0`, the route's
+    /// timeout counts the wait anyway.
+    ///
+    /// By default, the route's timeout counts the wait, so a slow upload may time out.
+    #[env("SERVER_TIMEOUT_EXCLUDES_BODY", default = false)]
+    pub timeout_excludes_body: bool,
 }
 
 fn host_from_env(env: &Env) -> Option<String> {

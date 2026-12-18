@@ -8,9 +8,9 @@
 
 use std::fmt;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -300,6 +300,10 @@ pub struct RouteLimits(pub(crate) Limits);
 /// handler returns, so a streamed response may keep streaming after the timeout. As with
 /// [`LimitBody`], the timeout closest to the route wins.
 ///
+/// The timeout counts the time the handler waits for the request's body to arrive, so a slow
+/// upload may time out. With [`timeout_excludes_body`](crate::config::server::Server::timeout_excludes_body),
+/// it leaves that wait out, as PHP's `max_execution_time` leaves out the upload.
+///
 /// ```
 /// # use laravel::routing::Router;
 /// use laravel::http::middleware::Timeout;
@@ -415,6 +419,159 @@ impl http_body::Body for FormBody {
     }
 }
 
+/// The time a handler spends waiting for its request's body, which the route's [`Timeout`] leaves
+/// out under [`timeout_excludes_body`](crate::config::server::Server::timeout_excludes_body).
+///
+/// A lock keeps the finished waits and the start of the current one together, so the timeout
+/// never reads a wait that has ended but isn't added yet. The body and the timeout usually run on
+/// the same task, so the lock is hardly ever contended.
+#[derive(Debug, Default)]
+struct BodyWait(Mutex<Waited>);
+
+#[derive(Debug, Default)]
+struct Waited {
+    /// The waits that have ended.
+    total: Duration,
+    /// When the current wait started, while the handler waits.
+    since: Option<tokio::time::Instant>,
+}
+
+impl BodyWait {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Waited> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn begin(&self) {
+        self.lock().since.get_or_insert_with(tokio::time::Instant::now);
+    }
+
+    fn end(&self) {
+        let mut waited = self.lock();
+        if let Some(since) = waited.since.take() {
+            waited.total += since.elapsed();
+        }
+    }
+
+    /// The waits so far, or `None` while the handler is waiting.
+    fn finished(&self) -> Option<Duration> {
+        let waited = self.lock();
+        waited.since.is_none().then_some(waited.total)
+    }
+}
+
+/// A request body that records how long its reader waits for it.
+///
+/// A wait starts when the reader polls for a frame, and ends once the body has something for the
+/// reader: a frame, its end, or an error, such as the server's `SERVER_BODY_TIMEOUT`. The body
+/// wakes the reader through [`EndWait`], so a wait ends even if the reader doesn't poll again.
+struct WaitedBody {
+    body: Body,
+    wait: Arc<BodyWait>,
+    /// The reader's waker, and the waker that ends the wait before it wakes the reader.
+    wakers: Option<(Waker, Waker)>,
+}
+
+impl WaitedBody {
+    fn new(body: Body, wait: Arc<BodyWait>) -> Self {
+        Self {
+            body,
+            wait,
+            wakers: None,
+        }
+    }
+
+    fn waker(&mut self, reader: &Waker) -> Waker {
+        if let Some((cached, waker)) = &self.wakers
+            && cached.will_wake(reader)
+        {
+            return waker.clone();
+        }
+        let waker = Waker::from(Arc::new(EndWait {
+            wait: Arc::clone(&self.wait),
+            reader: reader.clone(),
+        }));
+        self.wakers = Some((reader.clone(), waker.clone()));
+        waker
+    }
+}
+
+impl http_body::Body for WaitedBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        let this = &mut *self;
+        let waker = this.waker(cx.waker());
+        this.wait.begin();
+        let polled = Pin::new(&mut this.body).poll_frame(&mut Context::from_waker(&waker));
+        if polled.is_ready() {
+            this.wait.end();
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+impl Drop for WaitedBody {
+    fn drop(&mut self) {
+        self.wait.end();
+    }
+}
+
+/// Ends a [`BodyWait`] when the body wakes its reader.
+struct EndWait {
+    wait: Arc<BodyWait>,
+    reader: Waker,
+}
+
+impl Wake for EndWait {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.wait.end();
+        self.reader.wake_by_ref();
+    }
+}
+
+/// Whether the route's timeout leaves out the handler's waits for the request's body. Without a
+/// `SERVER_BODY_TIMEOUT`, nothing else ends a stalled body, so the timeout counts the waits then.
+fn excludes_body(extensions: &http::Extensions) -> bool {
+    let server = &crate::config::config_of(extensions).server;
+    server.timeout_excludes_body && !server.body_timeout.is_zero()
+}
+
+/// Moves the timeout's deadline past the handler's waits for its body.
+///
+/// While the handler waits, the timeout can't run out, so it only checks back after `after`. The
+/// body wakes the handler's task when the wait ends, which polls the timeout again. A body read on
+/// another task doesn't, so its last wait may delay the timeout by up to `after`.
+fn exclude_waits(sleep: Pin<&mut tokio::time::Sleep>, wait: &BodyWait, started: tokio::time::Instant, after: Duration) {
+    let now = tokio::time::Instant::now();
+    let deadline = match wait.finished() {
+        Some(waited) => later(started, after.saturating_add(waited)),
+        None if sleep.deadline() <= now => later(now, after),
+        None => return,
+    };
+    if deadline != sleep.deadline() {
+        sleep.reset(deadline);
+    }
+}
+
+/// `at` plus `by`, at most 30 years, as `tokio::time::sleep` caps a huge duration.
+fn later(at: tokio::time::Instant, by: Duration) -> tokio::time::Instant {
+    const FAR: Duration = Duration::from_secs(30 * 365 * 24 * 60 * 60);
+    at + by.min(FAR)
+}
+
 /// Enforces the request's limits around its route's handler without boxing the future on
 /// requests that finish without suspending.
 #[derive(Debug, Clone, Copy)]
@@ -437,6 +594,9 @@ pub struct EnforceFuture<F> {
     fut: F,
     after: Option<Duration>,
     sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    /// The handler's waits for its body, which the timeout leaves out, and when the request came
+    /// to the handler.
+    body_wait: Option<(Arc<BodyWait>, tokio::time::Instant)>,
 }
 
 impl<F> fmt::Debug for EnforceFuture<F> {
@@ -459,6 +619,9 @@ where
             std::task::Poll::Pending => {
                 if let Some(after) = this.after {
                     let sleep = this.sleep.get_or_insert_with(|| Box::pin(tokio::time::sleep(after)));
+                    if let Some((wait, started)) = &this.body_wait {
+                        exclude_waits(sleep.as_mut(), wait, *started, after);
+                    }
                     if sleep.as_mut().poll(cx).is_ready() {
                         return std::task::Poll::Ready(Ok(Error::new(503, TimedOut { after }).into_response()));
                     }
@@ -484,6 +647,17 @@ where
 
     fn call(&mut self, request: HttpRequest) -> Self::Future {
         let timeout = closest(request.extensions(), |limits| limits.timeout).unwrap_or(Timeout::DEFAULT);
+        let body_wait = (timeout.0.is_some()
+            && !http_body::Body::is_end_stream(request.body())
+            && excludes_body(request.extensions()))
+        .then(|| (Arc::new(BodyWait::default()), tokio::time::Instant::now()));
+        let request = match &body_wait {
+            Some((wait, _)) => {
+                let wait = Arc::clone(wait);
+                request.map(|body| Body::new(WaitedBody::new(body, wait)))
+            }
+            None => request,
+        };
         let request = if http_body::Body::is_end_stream(request.body()) {
             request
         } else if let Some(max) = max_in_memory(request.extensions()) {
@@ -508,6 +682,7 @@ where
             fut: self.inner.call(request),
             after: timeout.0,
             sleep: None,
+            body_wait,
         }
     }
 }

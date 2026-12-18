@@ -39,6 +39,7 @@ Laravel now retries reads and writes once on a new connection if the database co
 * An SMTP mailer whose scheme isn't `smtp` or `smtps`, such as a mistyped `MAIL_SCHEME`, fails each send before it connects, instead of sending without encryption.
 * `CacheHeaders::revalidating` compares the request with an `ETag` or `Last-Modified` header that the handler set, and leaves empty responses alone, as PHP Laravel does.
 * A session cookie that is too large for browsers follows the mode that `config::replace_app_debug` set.
+* `SERVER_TIMEOUT_EXCLUDES_BODY` leaves the time a handler waits for the request's body out of [the route's timeout](docs/middleware.md#timeouts), as PHP's `max_execution_time` leaves out the upload. `SERVER_BODY_TIMEOUT` still ends a body that stops arriving.
 
 ### Changed
 

@@ -25,7 +25,7 @@ When upgrading across multiple versions, apply each version section between your
 
 #### Configuration structs have new fields
 
-`config::redis::Redis` has `prefix`, `config::cors::Cors` has `host_paths`, `config::mail::Smtp` has `system_roots`, and `config::server::Server` has `precognition_like_php_laravel`. If you build one of them with every field, add the new one, or end the struct with `..Default::default()` where it has a default.
+`config::redis::Redis` has `prefix`, `config::cors::Cors` has `host_paths`, `config::mail::Smtp` has `system_roots`, and `config::server::Server` has `precognition_like_php_laravel` and `timeout_excludes_body`. If you build one of them with every field, add the new one, or end the struct with `..Default::default()` where it has a default.
 
 **What to search for:** `Redis {`, `Cors {`, `Smtp {`, `Server {`
 

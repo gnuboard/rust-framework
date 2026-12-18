@@ -586,6 +586,8 @@ route.get("/reports/export", reports::export).middleware(Timeout::after(2.minute
 
 `Timeout::none()` removes the limit for routes like a long poll. The timeout stops once your handler returns, so a [streamed response](responses.md#streamed-responses) may keep streaming past it.
 
+The timeout also counts the time your handler waits for the request's body, so a large upload over a slow connection may get a `503` before it has arrived. PHP's `max_execution_time` starts only after the upload. To leave the wait out of every route's timeout, set the `SERVER_TIMEOUT_EXCLUDES_BODY` environment variable to `true`. The time your handler spends working still counts. A client that stops sending its body is then held to [`SERVER_BODY_TIMEOUT`](deployment.md#limiting-connections) instead, so if you set that to `0`, the timeout counts the wait anyway.
+
 <a name="rate-limiting"></a>
 ## Rate limiting
 

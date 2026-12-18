@@ -1714,6 +1714,144 @@ mod tests {
             stop.send(()).unwrap();
             stopped(server).await.unwrap();
         }
+
+        /// Routes with a 300 ms timeout, which may leave out the waits for the body.
+        fn timed_app(excludes_body: bool, body_timeout: Duration) -> Application {
+            use crate::http::middleware::Timeout;
+
+            Application::configure()
+                .replace_env(crate::config::Env::from_iter([("APP_KEY", "")]))
+                .with_config(move |config, _| {
+                    config.server.body_timeout = body_timeout.into();
+                    config.server.timeout_excludes_body = excludes_body;
+                })
+                .with_routing(|routing, _| {
+                    routing.api_prefix("");
+                    routing.api(|route| {
+                        let timeout = Timeout::after(Duration::from_millis(300));
+                        route
+                            .post("/input", |mut request: Request| async move {
+                                request.load_input().await?;
+                                Ok::<_, crate::Error>("read")
+                            })
+                            .middleware(timeout);
+                        route
+                            .post("/raw", |body: axum::body::Body| async move {
+                                axum::body::to_bytes(body, usize::MAX)
+                                    .await
+                                    .map(|_| "read")
+                                    .map_err(|_| crate::abort(400))
+                            })
+                            .middleware(timeout);
+                        route
+                            .post("/slow", |mut request: Request| async move {
+                                request.load_input().await?;
+                                tokio::time::sleep(Duration::from_millis(600)).await;
+                                Ok::<_, crate::Error>("read")
+                            })
+                            .middleware(timeout);
+                    });
+                })
+                .create()
+        }
+
+        const JSON: (&str, &[u8]) = ("application/json", b"{\"name\":\"a slow upload\"}");
+        const UPLOAD: (&str, &[u8]) = (
+            "multipart/form-data; boundary=b",
+            b"--b\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nabcdefghijkl\r\n--b--\r\n",
+        );
+
+        /// Posts `body` in three pieces, 200 ms apart, so it takes 600 ms to arrive in all.
+        async fn post_slowly(address: SocketAddr, path: &str, (kind, body): (&str, &[u8])) -> TcpStream {
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let mut stream = connect(address, head.as_bytes()).await;
+            for piece in body.chunks(body.len().div_ceil(3)) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                // A server that has already answered (503 when the body counts
+                // toward the timeout) may close the connection mid-body.
+                if stream.write_all(piece).await.is_err() {
+                    break;
+                }
+            }
+            stream
+        }
+
+        #[tokio::test]
+        async fn a_slow_body_times_out_by_default() {
+            let (address, stop, server) = serving(timed_app(false, Duration::from_secs(5))).await;
+
+            let mut stream = post_slowly(address, "/input", JSON).await;
+            let status = status_line(&mut stream, Duration::from_secs(5)).await;
+
+            assert_eq!(status.as_deref(), Some("HTTP/1.1 503"));
+            stop.send(()).unwrap();
+            stopped(server).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_timeout_that_excludes_the_body_lets_a_slow_body_arrive() {
+            let (address, stop, server) = serving(timed_app(true, Duration::from_secs(5))).await;
+
+            for (path, body) in [("/input", JSON), ("/input", UPLOAD), ("/raw", JSON)] {
+                let mut stream = post_slowly(address, path, body).await;
+                let status = status_line(&mut stream, Duration::from_secs(5)).await;
+
+                assert_eq!(status.as_deref(), Some("HTTP/1.1 200"), "POST {path} {}", body.0);
+            }
+            stop.send(()).unwrap();
+            stopped(server).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_timeout_that_excludes_the_body_still_counts_the_handlers_own_time() {
+            let (address, stop, server) = serving(timed_app(true, Duration::from_secs(5))).await;
+
+            let started = Instant::now();
+            let mut stream = post_slowly(address, "/slow", JSON).await;
+            let status = status_line(&mut stream, Duration::from_secs(5)).await;
+
+            assert_eq!(status.as_deref(), Some("HTTP/1.1 503"));
+            // The body took 600 ms, and the handler's 300 ms start once it has arrived...
+            let elapsed = started.elapsed();
+            assert!(elapsed >= Duration::from_millis(850), "{elapsed:?}");
+            stop.send(()).unwrap();
+            stopped(server).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_timeout_that_excludes_the_body_leaves_a_stalled_body_to_the_body_timeout() {
+            let (address, stop, server) = serving(timed_app(true, Duration::from_millis(600))).await;
+
+            let mut stream = connect(
+                address,
+                b"POST /input HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"a\"",
+            )
+            .await;
+            let response = until_closed(&mut stream, Duration::from_secs(5)).await;
+
+            assert!(response.starts_with("HTTP/1.1 408"), "{response}");
+            stop.send(()).unwrap();
+            stopped(server).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn without_a_body_timeout_a_timeout_that_excludes_the_body_still_ends_a_stalled_body() {
+            let (address, stop, server) = serving(timed_app(true, Duration::ZERO)).await;
+
+            let mut stream = connect(
+                address,
+                b"POST /input HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"a\"",
+            )
+            .await;
+            let status = status_line(&mut stream, Duration::from_secs(5)).await;
+
+            assert_eq!(status.as_deref(), Some("HTTP/1.1 503"));
+            stop.send(()).unwrap();
+            stopped(server).await.unwrap();
+        }
     }
 
     #[tokio::test]
