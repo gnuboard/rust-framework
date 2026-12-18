@@ -729,6 +729,49 @@ impl<U: Authenticatable> Auth<U> {
         Ok(())
     }
 
+    /// Logs the user out but keeps the session, as PHP Laravel's `SessionGuard::logout` does.
+    /// Like [`logout`](Self::logout), it removes the remember cookie, gives the user a new remember
+    /// token, which also invalidates their remember cookies on other devices, and dispatches
+    /// [`LoggedOut`]. Unlike `logout`, it removes only the logged-in user from the session: the
+    /// session keeps its ID, its CSRF token, and its other data.
+    ///
+    /// Use it when the application, rather than the user, ends a login, such as when a token that
+    /// the login depends on is revoked, so that forms already open in the user's other tabs keep
+    /// a valid CSRF token. When the user asks to log out, use `logout`, which also prevents session
+    /// fixation. A later [`login`](Self::login) gives the session a new ID either way.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Auth, Authenticatable};
+    /// # async fn example<U: Authenticatable>(auth: Auth<U>) -> laravel::Result<()> {
+    /// auth.logout_keeping_session().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the provider can't store the new remember token. Fails with a `500` when the
+    /// request has no session guard for `U`, as [`validate`](Self::validate) does.
+    pub async fn logout_keeping_session(&self) -> Result<()> {
+        let state = self.stateful("logout_keeping_session")?;
+        let user = self.user().await?;
+
+        if let Some(user) = &user {
+            state
+                .provider
+                .update_remember_token(user, &try_random(TOKEN_LENGTH)?)
+                .await?;
+        }
+
+        self.forget_remember_cookie(state);
+        state.session.forget(SESSION_KEY);
+        self.forget_current();
+        if let Some(user) = user {
+            emit(LoggedOut { user }).await;
+        }
+
+        Ok(())
+    }
+
     /// Whether the password matches the logged-in user's password, such as the value of a
     /// "current password" field. Returns `false` for a guest or a user without a password.
     ///
@@ -849,6 +892,13 @@ impl<U: Authenticatable> Auth<U> {
     fn log_out(&self, state: &Stateful<U>) -> Result<()> {
         self.forget_remember_cookie(state);
         state.session.invalidate()?;
+        self.forget_current();
+
+        Ok(())
+    }
+
+    /// Leaves the guard without a user, a remember token, or a password change it noticed.
+    fn forget_current(&self) {
         let replaced = std::mem::replace(
             &mut *self.current(),
             Current {
@@ -860,8 +910,6 @@ impl<U: Authenticatable> Auth<U> {
         );
         // Drop the logged-out user after the lock, since the user type's `Drop` is application code...
         drop(replaced);
-
-        Ok(())
     }
 
     /// Loads the user from the session or, failing that, from the remember cookie, and keeps a

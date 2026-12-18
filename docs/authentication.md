@@ -525,6 +525,15 @@ To log the user out of the current device only, call `logout_current_device`. Li
 auth.logout_current_device().await?;
 ```
 
+<a name="logging-out-keeping-the-session"></a>
+### Logging out but keeping the session
+
+When your application, rather than the user, ends a login, such as when a token the login depends on is revoked, call `logout_keeping_session`. As PHP Laravel's `Auth::logout` does, it removes only the user from the session, removes the "remember me" cookie, and gives the user a new remember token. The session keeps its ID, CSRF token, and other data, so forms already open in the user's other tabs keep working. When the user asks to log out, call `logout`, which also gives the session a new ID:
+
+```rust
+auth.logout_keeping_session().await?;
+```
+
 <a name="logging-out-other-devices"></a>
 ### Logging out other devices
 

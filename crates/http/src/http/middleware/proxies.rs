@@ -6,7 +6,8 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use axum::extract::ConnectInfo;
-use http::HeaderName;
+use http::header::Entry;
+use http::{HeaderMap, HeaderName};
 use ipnet::IpNet;
 
 use crate::config::Config;
@@ -37,10 +38,13 @@ pub struct TrustedClient(pub(crate) IpAddr);
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ForwardedPort(pub(crate) u16);
 
-/// The names of the forwarded headers the kernel removed from a request, because its peer isn't a
-/// trusted proxy.
+/// The forwarded headers the kernel removed from a request, because its peer isn't a trusted
+/// proxy: their names, in the order of [`FORWARDED_HEADERS`], and every value they had.
 #[derive(Debug, Clone)]
-pub(crate) struct RemovedForwardedHeaders(pub(crate) Arc<[HeaderName]>);
+pub(crate) struct RemovedForwardedHeaders {
+    pub(crate) names: Arc<[HeaderName]>,
+    pub(crate) values: Arc<HeaderMap>,
+}
 
 /// The proxies the running application trusts, which you can change while it runs. Get it from
 /// [`trusted_proxies`].
@@ -210,6 +214,60 @@ impl TrustedProxies {
             .apply_reading(request, trust.port);
     }
 
+    /// The request as the kernel would read it if it trusted `proxies` instead, without changing
+    /// the proxies the application trusts. Use it to try proxies before saving them, such as to
+    /// show an administrator the client address and scheme that a candidate setting gives.
+    ///
+    /// The kernel already applied the application's own proxies to `request`, so this function
+    /// first puts back the forwarded headers that the kernel removed, then applies `proxies` as the
+    /// kernel does, with the application's
+    /// [`trust_forwarded_port`](crate::http::MiddlewareConfig::trust_forwarded_port) setting. The
+    /// returned request has the method, URL, headers, and peer address of `request`, but no body,
+    /// input, session, or route, so read only what the proxies decide from it:
+    /// [`ip`](crate::http::Request::ip), [`is_secure`](crate::http::Request::is_secure),
+    /// [`origin`](crate::http::Request::origin), and
+    /// [`removed_forwarded_headers`](crate::http::Request::removed_forwarded_headers).
+    ///
+    /// ```no_run
+    /// use laravel::http::Request;
+    /// use laravel::http::middleware::{InvalidProxy, TrustProxies, trusted_proxies};
+    ///
+    /// fn try_proxies(request: &Request, saved: &str) -> Result<String, InvalidProxy> {
+    ///     let candidate = TrustProxies::try_at(saved.split(','))?;
+    ///     let resolved = trusted_proxies().resolve_with(request, &candidate);
+    ///
+    ///     Ok(format!("{} {}", resolved.ip(), resolved.is_secure()))
+    /// }
+    /// ```
+    #[must_use]
+    pub fn resolve_with(&self, request: &crate::http::Request, proxies: &TrustProxies) -> crate::http::Request {
+        let (laravel_cloud, port) = {
+            let trust = self.0.read().unwrap_or_else(PoisonError::into_inner);
+            (trust.laravel_cloud, trust.port)
+        };
+
+        let mut headers = request.headers().clone();
+        for (name, value) in request.removed_forwarded_header_values() {
+            headers.append(name.clone(), value.clone());
+        }
+
+        let mut resolved = http::Request::new(axum::body::Body::empty());
+        *resolved.method_mut() = request.method().clone();
+        *resolved.uri_mut() = request.uri().clone();
+        *resolved.version_mut() = request.parts().version;
+        *resolved.headers_mut() = headers;
+        if let Some(peer) = request.extension::<ConnectInfo<SocketAddr>>() {
+            resolved.extensions_mut().insert(*peer);
+        }
+
+        proxies
+            .clone()
+            .on_laravel_cloud(laravel_cloud)
+            .apply_reading(&mut resolved, port);
+
+        crate::http::Request::from_http(resolved)
+    }
+
     /// Applies the trusted proxies as [`apply`](Self::apply) does, first asking the application's
     /// function for them when it has one. The kernel calls it before any middleware runs.
     pub fn apply_asking<B>(&self, config: &Config, request: &mut http::Request<B>) {
@@ -264,7 +322,16 @@ impl TrustProxies {
         }
     }
 
-    pub(crate) fn try_at<I, S>(proxies: I) -> Result<Self, InvalidProxy>
+    /// The proxies to trust, from a list in which each proxy is an IP address, a network such as
+    /// `10.0.0.0/8`, or `*` for the proxy that calls the application, as
+    /// [`MiddlewareConfig::trust_proxies`](crate::http::MiddlewareConfig::trust_proxies) takes them.
+    /// An empty list trusts no proxy. Pass the result to
+    /// [`TrustedProxies::resolve_with`] to try the proxies on a request without trusting them.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the first proxy that isn't an IP address or network.
+    pub fn try_at<I, S>(proxies: I) -> Result<Self, InvalidProxy>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -329,15 +396,24 @@ impl TrustProxies {
             .map(|info| info.0.ip().to_canonical());
 
         if !peer.is_some_and(|peer| self.trust(peer)) {
-            let mut removed = Vec::new();
+            let mut names = Vec::new();
+            let mut values = HeaderMap::new();
             for header in FORWARDED_HEADERS {
-                let header = HeaderName::from_static(header);
-                if request.headers_mut().remove(&header).is_some() {
-                    removed.push(header);
+                // Keep every value of a repeated header, so the request can be read again by other
+                // proxies, as `TrustedProxies::resolve_with` does...
+                if let Entry::Occupied(entry) = request.headers_mut().entry(HeaderName::from_static(header)) {
+                    let (name, removed) = entry.remove_entry_mult();
+                    for value in removed {
+                        values.append(name.clone(), value);
+                    }
+                    names.push(name);
                 }
             }
-            if !removed.is_empty() {
-                request.extensions_mut().insert(RemovedForwardedHeaders(removed.into()));
+            if !names.is_empty() {
+                request.extensions_mut().insert(RemovedForwardedHeaders {
+                    names: names.into(),
+                    values: Arc::new(values),
+                });
             }
             return;
         }
@@ -523,8 +599,10 @@ mod tests {
         TrustProxies::at(["10.0.0.0/8"]).apply(&mut untrusted);
 
         let removed = untrusted.extensions().get::<RemovedForwardedHeaders>().unwrap();
-        let names: Vec<&str> = removed.0.iter().map(HeaderName::as_str).collect();
+        let names: Vec<&str> = removed.names.iter().map(HeaderName::as_str).collect();
         assert_eq!(names, ["x-forwarded-for", "x-forwarded-proto"]);
+        assert_eq!(removed.values["x-forwarded-for"], "203.0.113.7, 10.0.0.2");
+        assert_eq!(removed.values["x-forwarded-proto"], "https");
 
         let mut trusted = request("10.0.0.1");
         TrustProxies::at(["10.0.0.0/8"]).apply(&mut trusted);
@@ -586,6 +664,114 @@ mod tests {
 
         *answers.lock().unwrap() = vec!["*".to_owned()];
         assert_eq!(client("198.51.100.1").as_deref(), Some("10.0.0.2"));
+    }
+
+    #[test]
+    fn removed_forwarded_headers_keep_every_value() {
+        let mut untrusted = request("198.51.100.1");
+        untrusted
+            .headers_mut()
+            .append("x-forwarded-for", "198.51.100.9".parse().unwrap());
+        TrustProxies::at(["10.0.0.0/8"]).apply(&mut untrusted);
+
+        let removed = untrusted.extensions().get::<RemovedForwardedHeaders>().unwrap();
+        let values: Vec<&str> = removed
+            .values
+            .get_all("x-forwarded-for")
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(values, ["203.0.113.7, 10.0.0.2", "198.51.100.9"]);
+        assert!(untrusted.headers().get("x-forwarded-for").is_none());
+    }
+
+    fn trusting(port: bool) -> TrustedProxies {
+        TrustedProxies(Arc::new(RwLock::new(Trust {
+            proxies: TrustProxies::default(),
+            laravel_cloud: false,
+            port,
+            asked: None,
+        })))
+    }
+
+    /// A request from `peer` with a forwarded port, as the kernel hands it to the application
+    /// after applying `proxies`.
+    fn handed_over(proxies: &[&str], peer: &str) -> crate::http::Request {
+        let mut request = request(peer);
+        request
+            .headers_mut()
+            .insert("x-forwarded-port", "8443".parse().unwrap());
+        request.headers_mut().insert("host", "internal".parse().unwrap());
+        request
+            .headers_mut()
+            .insert("x-forwarded-host", "example.com".parse().unwrap());
+        TrustProxies::at(proxies).apply(&mut request);
+
+        crate::http::Request::from_http(request)
+    }
+
+    #[test]
+    fn candidate_proxies_read_the_headers_the_kernel_removed() {
+        let untrusted = handed_over(&[], "10.0.0.1");
+        assert_eq!(untrusted.ip().to_string(), "10.0.0.1");
+        assert!(!untrusted.is_secure());
+
+        let resolved = trusting(true).resolve_with(&untrusted, &TrustProxies::try_at(["10.0.0.0/8"]).unwrap());
+        assert_eq!(resolved.ip().to_string(), "203.0.113.7");
+        assert!(resolved.is_secure());
+        assert_eq!(resolved.origin(), "https://example.com:8443");
+        assert!(resolved.removed_forwarded_headers().is_empty());
+
+        // The original request stays as the kernel handed it over...
+        assert_eq!(untrusted.ip().to_string(), "10.0.0.1");
+        assert!(untrusted.headers().get("x-forwarded-for").is_none());
+    }
+
+    #[test]
+    fn candidate_proxies_read_the_port_only_when_the_application_does() {
+        let untrusted = handed_over(&[], "10.0.0.1");
+        let candidate = TrustProxies::try_at(["*"]).unwrap();
+
+        assert_eq!(
+            trusting(false).resolve_with(&untrusted, &candidate).origin(),
+            "https://example.com"
+        );
+        assert_eq!(
+            trusting(true).resolve_with(&untrusted, &candidate).origin(),
+            "https://example.com:8443"
+        );
+    }
+
+    #[test]
+    fn candidate_proxies_that_leave_out_the_peer_remove_its_headers() {
+        let trusted = handed_over(&["10.0.0.0/8"], "10.0.0.1");
+        assert_eq!(trusted.ip().to_string(), "203.0.113.7");
+
+        let resolved = trusting(false).resolve_with(&trusted, &TrustProxies::try_at(["192.168.0.0/16"]).unwrap());
+        assert_eq!(resolved.ip().to_string(), "10.0.0.1");
+        assert!(!resolved.is_secure());
+        assert_eq!(
+            resolved.removed_forwarded_headers(),
+            [
+                "x-forwarded-for",
+                "x-forwarded-host",
+                "x-forwarded-port",
+                "x-forwarded-proto"
+            ]
+        );
+
+        let nobody = trusting(false).resolve_with(&trusted, &TrustProxies::try_at(Vec::<&str>::new()).unwrap());
+        assert_eq!(nobody.ip().to_string(), "10.0.0.1");
+    }
+
+    #[test]
+    fn try_at_rejects_a_proxy_that_isnt_an_address() {
+        assert_eq!(
+            TrustProxies::try_at(["10.0.0.0/8", "proxy.internal"])
+                .unwrap_err()
+                .to_string(),
+            "`proxy.internal` isn't an IP address or network, such as `10.0.0.0/8`"
+        );
     }
 
     #[test]

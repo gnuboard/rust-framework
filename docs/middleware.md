@@ -418,7 +418,17 @@ use laravel::http::middleware::trusted_proxies;
 trusted_proxies().trust(["10.0.0.0/8", "192.168.0.10"])?;
 ```
 
-Laravel removes the forwarded headers of a request that didn't come through a trusted proxy. `request.removed_forwarded_headers()` names the ones it removed, such as `x-forwarded-for`. A request that lost headers came through a proxy you don't trust, so you may use it to warn an administrator that the trusted proxies aren't set.
+Laravel removes the forwarded headers of a request that didn't come through a trusted proxy. `request.removed_forwarded_headers()` names the ones it removed, such as `x-forwarded-for`, and `request.removed_forwarded_header_values()` returns them with their values. A request that lost headers came through a proxy you don't trust, so you may use it to warn an administrator that the trusted proxies aren't set.
+
+To show an administrator what a setting would do before saving it, `resolve_with` reads the request as if other proxies were trusted. It puts back the headers Laravel removed and doesn't change the proxies your application trusts:
+
+```rust
+use laravel::http::middleware::{TrustProxies, trusted_proxies};
+
+let candidate = TrustProxies::try_at(["10.0.0.0/8"])?;
+let resolved = trusted_proxies().resolve_with(&request, &candidate);
+let (client, secure) = (resolved.ip(), resolved.is_secure());
+```
 
 When the proxies come from a setting that may change while the application runs, `trust_proxies_asking` asks your function for them on every request, so the first request after a change already sees the new proxies. The kernel calls the function before any middleware runs, outside the request's context, so give it what it reads:
 

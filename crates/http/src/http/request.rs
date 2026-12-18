@@ -695,7 +695,21 @@ impl Request {
     /// so it's a sign that the trusted proxies aren't set.
     pub fn removed_forwarded_headers(&self) -> &[header::HeaderName] {
         self.extension::<crate::http::middleware::RemovedForwardedHeaders>()
-            .map_or(&[], |removed| &removed.0)
+            .map_or(&[], |removed| &removed.names)
+    }
+
+    /// The forwarded headers that the kernel removed, as
+    /// [`removed_forwarded_headers`](Self::removed_forwarded_headers) names them, with every
+    /// value they arrived with. It's empty when the kernel removed none.
+    ///
+    /// To see how other trusted proxies would read the request, pass it to
+    /// [`TrustedProxies::resolve_with`](crate::http::middleware::TrustedProxies::resolve_with),
+    /// which puts these headers back first.
+    pub fn removed_forwarded_header_values(&self) -> &HeaderMap {
+        static NONE: LazyLock<HeaderMap> = LazyLock::new(HeaderMap::new);
+
+        self.extension::<crate::http::middleware::RemovedForwardedHeaders>()
+            .map_or(&*NONE, |removed| &*removed.values)
     }
 
     /// The client's IP address. Behind a [trusted proxy](crate::http::MiddlewareConfig::trust_proxies),

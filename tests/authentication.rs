@@ -336,6 +336,30 @@ async fn logout_current_device(auth: Auth<User>) -> laravel::Result<Redirect> {
     Ok(Redirect::to("/"))
 }
 
+async fn logout_keeping_session(auth: Auth<User>) -> laravel::Result<Redirect> {
+    auth.logout_keeping_session().await?;
+
+    Ok(Redirect::to("/"))
+}
+
+/// Stores a note in the session and logs out keeping the session, then answers whether the
+/// session kept its ID, its CSRF token, and the note, and who the user is now.
+async fn logout_keeping_session_and_ask(auth: Auth<User>, request: Request) -> laravel::Result<String> {
+    let session = request.session()?;
+    session.put("note", "kept");
+    let (id, token) = (session.id(), session.token());
+
+    auth.logout_keeping_session().await?;
+
+    Ok(format!(
+        "{} {} {} {}",
+        session.id() == id,
+        !token.is_empty() && session.token() == token,
+        session.get::<String>("note").unwrap_or_default(),
+        auth.user().await?.map_or_else(|| "guest".to_owned(), |user| user.email),
+    ))
+}
+
 /// Renames a team. Only Taylor may, and the name can't be the team's slug.
 #[derive(Deserialize, Validate)]
 struct RenameTeam {
@@ -501,6 +525,8 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     });
                 route.post("/logout", logout);
                 route.post("/logout-current-device", logout_current_device);
+                route.post("/logout-keeping-session", logout_keeping_session);
+                route.post("/logout-keeping-session-and-ask", logout_keeping_session_and_ask);
                 route.post("/sessions/{email}", log_in_by_email);
                 route.post("/password", update_password).middleware(Authenticate);
                 route.post("/password/default", reset_to_a_default_password);
@@ -522,6 +548,7 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     route.get("/me", me);
                     route.post("/logout", api_logout);
                     route.post("/logout-current-device", logout_current_device);
+                    route.post("/logout-keeping-session", logout_keeping_session);
                     route.get("/logged-in", logged_in);
                 });
             });
@@ -1111,6 +1138,42 @@ async fn logging_out_the_current_device_keeps_the_users_other_remember_cookies()
 }
 
 #[tokio::test]
+async fn logging_out_keeping_the_session_keeps_its_id_token_and_data() {
+    let (app, _) = with_taylor().await;
+    let response = log_in(&app, "secret-password", false).await;
+
+    let logged_out = app
+        .post("/logout-keeping-session-and-ask")
+        .with_cookies_from(&response)
+        .await;
+    logged_out.assert_ok().assert_guest();
+    assert_eq!(logged_out.text(), "true true kept guest");
+
+    // The same session cookie now belongs to a guest...
+    app.get("/dashboard")
+        .with_cookies_from(&response)
+        .await
+        .assert_redirect_to("http://localhost/login");
+}
+
+#[tokio::test]
+async fn logging_out_keeping_the_session_forgets_the_users_remember_cookies() {
+    let (app, users) = with_taylor().await;
+    let laptop = log_in(&app, "secret-password", true).await;
+    let phone = log_in(&app, "secret-password", true).await;
+    let token = users.get("taylor@example.com").remember_token;
+
+    let response = app.post("/logout-keeping-session").with_cookies_from(&phone).await;
+    response.assert_redirect_to("/").assert_cookie_expired("remember_web");
+    assert_ne!(users.get("taylor@example.com").remember_token, token);
+
+    app.get("/dashboard")
+        .cookie("remember_web", laptop.cookie("remember_web").unwrap())
+        .await
+        .assert_redirect_to("http://localhost/login");
+}
+
+#[tokio::test]
 async fn changing_a_password_logs_out_every_other_session_and_remember_cookie() {
     let (app, _) = with_taylor().await;
     let laptop = log_in(&app, "secret-password", true).await;
@@ -1604,6 +1667,11 @@ async fn session_methods_fail_for_users_from_a_request_guard() {
         .await
         .assert_internal_server_error()
         .assert_see("`Auth::logout_current_device` needs a session guard");
+    app.post("/api/logout-keeping-session")
+        .header("authorization", "Bearer taylor@example.com")
+        .await
+        .assert_internal_server_error()
+        .assert_see("`Auth::logout_keeping_session` needs a session guard");
 }
 
 #[tokio::test]
@@ -1943,6 +2011,7 @@ async fn logging_out_dispatches_the_logout_for_how_the_user_logged_out() {
     for (uri, event) in [
         ("/logout", "logout 1"),
         ("/logout-current-device", "current device logout 1"),
+        ("/logout-keeping-session", "logout 1"),
     ] {
         let response = log_in(&app, "secret-password", false).await;
         dispatched.take();
