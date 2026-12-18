@@ -14,12 +14,21 @@ use crate::Result;
 use crate::db::identifier::{TableName, push_quoted};
 use crate::db::{Driver, Value};
 
+/// A text vector binding awaiting embedding right before the query executes.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingVector {
+    pub(crate) index: usize,
+    pub(crate) text: Arc<str>,
+    pub(crate) for_query: bool,
+}
+
 /// The SQL text of a query and its bindings in placeholder order, which
 /// [`Builder::to_sql`](crate::db::Builder::to_sql) returns.
 #[derive(Clone, Debug)]
 pub struct Sql {
     pub(crate) text: String,
     pub(crate) bindings: Vec<Value<'static>>,
+    pub(crate) pending_vectors: Vec<PendingVector>,
 }
 
 impl Sql {
@@ -86,12 +95,16 @@ pub(crate) enum Conflict<'a> {
 /// Compile `statement` for a connection of `driver` whose tables have `prefix` before their names.
 pub(crate) fn compile(driver: Driver, prefix: &str, statement: Statement<'_>) -> Result<Sql> {
     let mut bindings = Vec::new();
+    let mut pending_vectors = Vec::new();
     let mut compiler = Compiler {
         driver,
         prefix,
         unaliased: None,
         sql: String::new(),
         parameters: &mut bindings,
+        pending_vectors: Some(&mut pending_vectors),
+        binding_count: 0,
+        embed_as_query: true,
     };
     match statement {
         Statement::Select(query) => compiler.select(query)?,
@@ -120,6 +133,7 @@ pub(crate) fn compile(driver: Driver, prefix: &str, statement: Statement<'_>) ->
     Ok(Sql {
         text: compiler.sql,
         bindings,
+        pending_vectors,
     })
 }
 
@@ -143,6 +157,9 @@ pub(crate) fn render(
         unaliased: None,
         sql: String::new(),
         parameters,
+        pending_vectors: None,
+        binding_count: 0,
+        embed_as_query: true,
     };
     match fragment {
         Fragment::Expr(expr) => compiler.expr(expr)?,
@@ -183,6 +200,9 @@ struct Compiler<'p> {
     unaliased: Option<String>,
     sql: String,
     parameters: &'p mut dyn Parameters,
+    pending_vectors: Option<&'p mut Vec<PendingVector>>,
+    binding_count: usize,
+    embed_as_query: bool,
 }
 
 /// The connective a condition appears under, which decides whether a group needs parentheses.
@@ -771,21 +791,29 @@ impl Compiler<'_> {
             ExprKind::Relevance(search) => self.search(search, true)?,
             ExprKind::Null => self.sql.push_str("null"),
             ExprKind::Vector(embedding) => self.vector(embedding)?,
-            ExprKind::CosineDistance(left, right) => match self.driver {
-                Driver::Postgres => self.parenthesized(|compiler| {
-                    compiler.expr(left)?;
-                    compiler.sql.push_str(" <=> ");
-                    compiler.expr(right)
-                })?,
-                Driver::MariaDb => {
-                    self.sql.push_str("vec_distance_cosine(");
-                    self.expr(left)?;
-                    self.sql.push_str(", ");
-                    self.expr(right)?;
-                    self.sql.push(')');
-                }
-                Driver::MySql | Driver::Sqlite => return Err(vectors_unsupported()),
-            },
+            ExprKind::TextVector(text) => self.text_vector(text)?,
+            ExprKind::CosineDistance(left, right) => {
+                let prev = self.embed_as_query;
+                self.embed_as_query = true;
+                let outcome = match self.driver {
+                    Driver::Postgres => self.parenthesized(|compiler| {
+                        compiler.expr(left)?;
+                        compiler.sql.push_str(" <=> ");
+                        compiler.expr(right)
+                    }),
+                    Driver::MariaDb => {
+                        self.sql.push_str("vec_distance_cosine(");
+                        self.expr(left)?;
+                        self.sql.push_str(", ");
+                        self.expr(right)?;
+                        self.sql.push(')');
+                        Ok(())
+                    }
+                    Driver::MySql | Driver::Sqlite => Err(vectors_unsupported()),
+                };
+                self.embed_as_query = prev;
+                outcome?;
+            }
             ExprKind::IfNull(expr, fallback) => {
                 self.sql.push_str(match self.driver {
                     Driver::Postgres => "coalesce(",
@@ -1229,6 +1257,35 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    fn text_vector(&mut self, text: &Arc<str>) -> Result<()> {
+        let index = self.binding_count;
+        let for_query = self.embed_as_query;
+        match self.driver {
+            Driver::Postgres => {
+                self.bind(Value::Text(Some(std::borrow::Cow::Borrowed(""))));
+                self.sql.push_str("::vector");
+            }
+            Driver::MariaDb => {
+                self.sql.push_str("vec_fromtext(");
+                self.bind(Value::Text(Some(std::borrow::Cow::Borrowed(""))));
+                self.sql.push(')');
+            }
+            Driver::MySql | Driver::Sqlite => return Err(vectors_unsupported()),
+        }
+        let Some(pending) = self.pending_vectors.as_deref_mut() else {
+            return Err(crate::error::fail(
+                "text vector embeddings can't be used in DDL defaults or constraints",
+            ));
+        };
+        pending.push(PendingVector {
+            index,
+            text: Arc::clone(text),
+            for_query,
+        });
+
+        Ok(())
+    }
+
     fn json_length(&mut self, expr: &Expr) -> Result<()> {
         match self.driver {
             Driver::Postgres => {
@@ -1462,10 +1519,16 @@ impl Compiler<'_> {
                 self.identifier(name);
             }
             self.sql.push_str(") values ");
+            let prev = self.embed_as_query;
+            self.embed_as_query = false;
             for (index, row) in rows.iter().enumerate() {
                 self.separator(index, ", ");
-                self.parenthesized(|compiler| compiler.list(row.iter().copied()))?;
+                if let Err(error) = self.parenthesized(|compiler| compiler.list(row.iter().copied())) {
+                    self.embed_as_query = prev;
+                    return Err(error);
+                }
             }
+            self.embed_as_query = prev;
         }
 
         match conflict {
@@ -1491,7 +1554,11 @@ impl Compiler<'_> {
                     Driver::MySql => self.sql.push_str(" as `excluded` on duplicate key update "),
                     Driver::MariaDb => self.sql.push_str(" on duplicate key update "),
                 }
-                self.assignments(updates)?;
+                let prev = self.embed_as_query;
+                self.embed_as_query = false;
+                let outcome = self.assignments(updates);
+                self.embed_as_query = prev;
+                outcome?;
             }
         }
         match returning {
@@ -1556,7 +1623,11 @@ impl Compiler<'_> {
         self.sql.push_str("update ");
         self.table("update", &query.from, true)?;
         self.sql.push_str(" set ");
-        self.assignments(values)?;
+        let prev = self.embed_as_query;
+        self.embed_as_query = false;
+        let outcome = self.assignments(values);
+        self.embed_as_query = prev;
+        outcome?;
         self.where_clause(query)?;
         if returning {
             if !matches!(self.driver, Driver::Postgres | Driver::Sqlite) {
@@ -1652,6 +1723,7 @@ impl Compiler<'_> {
 
     fn bind(&mut self, value: Value<'static>) {
         self.parameters.write(self.driver, &mut self.sql, value);
+        self.binding_count += 1;
     }
 
     fn identifier(&mut self, name: &str) {
@@ -1831,7 +1903,7 @@ fn different_columns(index: usize) -> crate::Error {
 }
 
 /// A vector as the text pgvector and MariaDB's `vec_fromtext` read, such as `[0.1,0.2]`.
-fn vector_text(embedding: &[f32]) -> String {
+pub(crate) fn vector_text(embedding: &[f32]) -> String {
     let mut text = String::with_capacity(embedding.len() * 10 + 2);
     text.push('[');
     for (index, component) in embedding.iter().enumerate() {

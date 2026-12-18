@@ -1140,6 +1140,15 @@ fn register(
             .map_err(|error| StartupError::Search(error.to_string()))?;
         registrar.part(engines);
     }
+    #[cfg(feature = "ai")]
+    {
+        let settings = config.get::<crate::config::ai::Ai>().cloned().unwrap_or_default();
+        let registry = laravel_ai::ai::registry(std::mem::take(&mut registrar.ai), &settings)
+            .map_err(|error| StartupError::Ai(error.to_string()))?;
+        registrar.part(registry);
+        #[cfg(feature = "database")]
+        registrar.part(laravel_ai::ai::db_text_embedder());
+    }
     let queue_drivers = std::mem::take(&mut registrar.queue)
         .register(&registrar.services)
         .map_err(StartupError::Queue)?;
@@ -1413,6 +1422,9 @@ pub enum StartupError {
     /// The configured search engine names a driver that isn't registered.
     #[error("the application's search engine is invalid: {0}")]
     Search(String),
+    /// The configured AI provider settings are invalid.
+    #[error("the application's AI configuration is invalid: {0}")]
+    Ai(String),
     /// The default queue connection isn't defined, a connection is invalid, or two jobs share a name.
     #[error("the application's queue is invalid: {0}")]
     Queue(String),
