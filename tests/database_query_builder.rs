@@ -406,6 +406,38 @@ fn if_null_follows_each_dialect() {
     );
 }
 
+#[cfg(all(feature = "database-postgres", feature = "database-mysql"))]
+#[test]
+fn prefix_follows_each_dialect_and_writes_its_length() {
+    let build = |connection: Connection| {
+        connection
+            .table("users")
+            .select((col("login").prefix(3).alias("initials"),))
+            .filter(col("nickname").if_null(col("login")).prefix(1).eq("홍"))
+            .group_by([col("login").prefix(3)])
+            .order_by(col("login").prefix(3).asc())
+    };
+    let bindings = [text("홍")];
+
+    assert_sql(
+        &build(postgres()),
+        r#"select left("login"::text, 3) as "initials" from "users" where left((coalesce("nickname", "login"))::text, 1) = $1 group by left("login"::text, 3) order by left("login"::text, 3) asc"#,
+        &bindings,
+    );
+    for connection in [mysql(), mariadb()] {
+        assert_sql(
+            &build(connection),
+            "select left(`login`, 3) as `initials` from `users` where left(ifnull(`nickname`, `login`), 1) = ? group by left(`login`, 3) order by left(`login`, 3) asc",
+            &bindings,
+        );
+    }
+    assert_sql(
+        &build(sqlite()),
+        "select substr(`login`, 1, 3) as `initials` from `users` where substr(ifnull(`nickname`, `login`), 1, 1) = ? group by substr(`login`, 1, 3) order by substr(`login`, 1, 3) asc",
+        &bindings,
+    );
+}
+
 #[test]
 fn case_sensitive_like_on_sqlite_needs_a_text_pattern() {
     assert_error(
@@ -1040,6 +1072,7 @@ async fn execution_contract(definition: ConnectionConfig) -> laravel::Result<()>
         inserts_from_queries().await?;
         rows_as_tuples().await?;
         null_safe_comparisons().await?;
+        text_prefixes().await?;
         case_sensitive_matches().await?;
         dates_against_the_clock(&app).await?;
         json_paths().await?;
@@ -1504,6 +1537,69 @@ async fn null_safe_comparisons() -> laravel::Result<()> {
     assert_eq!(ids(col("b").is_distinct_from(2_i64)).await?, [1, 3, 4]);
     assert_eq!(ids(col("b").ne(2_i64)).await?, [1]);
     assert_eq!(ids(!col("b").is_distinct_from(None::<i64>)).await?, [3, 4]);
+
+    Ok(())
+}
+
+/// A prefix counts characters, not bytes, keeps NULL, reads a number as text, and groups and
+/// orders by the prefix alone.
+async fn text_prefixes() -> laravel::Result<()> {
+    db::query!(
+        "CREATE TEMPORARY TABLE qb_prefixes (id BIGINT NOT NULL, name VARCHAR(255) NULL, votes BIGINT NOT NULL)"
+    )
+    .statement()
+    .await?;
+    let rows = || db::table("qb_prefixes");
+    rows()
+        .insert([
+            values! { id: 1, name: "Élan", votes: 12345 },
+            values! { id: 2, name: "a", votes: 7 },
+            values! { id: 3, name: "abz", votes: 1 },
+            values! { id: 4, name: None::<String>, votes: 0 },
+            values! { id: 5, name: "aby", votes: 1 },
+            values! { id: 6, name: "aba", votes: 1 },
+        ])
+        .await?;
+
+    let prefixes = rows()
+        .filter(col("id").le(4_i64))
+        .order_by("id")
+        .pluck::<Option<String>>(col("name").prefix(2))
+        .await?;
+    assert_eq!(
+        prefixes,
+        [Some("Él".to_owned()), Some("a".to_owned()), Some("ab".to_owned()), None]
+    );
+    assert_eq!(
+        rows()
+            .filter(col("id").eq(1_i64))
+            .pluck::<String>(col("votes").prefix(2))
+            .await?,
+        ["12"]
+    );
+    assert_eq!(
+        rows()
+            .filter(col("id").eq(1_i64))
+            .pluck::<String>(col("name").prefix(0))
+            .await?,
+        [""]
+    );
+
+    let tied = rows()
+        .filter(col("id").is_in([3_i64, 5, 6]))
+        .order_by(col("name").prefix(2).asc())
+        .order_by(col("id").desc())
+        .pluck::<i64>("id")
+        .await?;
+    assert_eq!(tied, [6, 5, 3]);
+    let groups = rows()
+        .select((col("name").prefix(2).alias("head"), col("*").count().alias("total")))
+        .filter(col("id").ge(2_i64))
+        .group_by([col("name").prefix(2)])
+        .having(col("*").count().gt(1_i64))
+        .get::<(String, i64)>()
+        .await?;
+    assert_eq!(groups, [("ab".to_owned(), 3)]);
 
     Ok(())
 }

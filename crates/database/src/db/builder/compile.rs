@@ -796,6 +796,25 @@ impl Compiler<'_> {
                 self.expr(fallback)?;
                 self.sql.push(')');
             }
+            // Each of these counts characters of a text, not bytes. PostgreSQL's `left` takes only
+            // text, so the expression is cast the way `like` casts it.
+            ExprKind::Prefix(expr, length) => match self.driver {
+                Driver::Postgres => {
+                    self.sql.push_str("left(");
+                    self.cast_operand(expr)?;
+                    let _ = write!(self.sql, "::text, {length})");
+                }
+                Driver::MySql | Driver::MariaDb => {
+                    self.sql.push_str("left(");
+                    self.expr(expr)?;
+                    let _ = write!(self.sql, ", {length})");
+                }
+                Driver::Sqlite => {
+                    self.sql.push_str("substr(");
+                    self.expr(expr)?;
+                    let _ = write!(self.sql, ", 1, {length})");
+                }
+            },
             ExprKind::Random => self.sql.push_str(match self.driver {
                 Driver::Postgres | Driver::Sqlite => "random()",
                 Driver::MySql | Driver::MariaDb => "rand()",

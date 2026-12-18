@@ -277,6 +277,14 @@ To use another value where a column is `NULL`, call `if_null`, which compiles to
 db::table("users").select((col("nickname").if_null(col("name")).alias("shown_name"),));
 ```
 
+To use the first characters of a text, call `prefix`, which compiles to `left` on MySQL, MariaDB, and PostgreSQL and to `substr` on SQLite. Every database counts characters, not bytes, and PostgreSQL reads the value as `text` first. You may select, filter, group, and order by it:
+
+```rust
+db::table("users")
+    .select((col("login").prefix(3).alias("initials"),))
+    .order_by(col("login").prefix(3).asc());
+```
+
 For database-specific or custom operators that don't have a dedicated method, such as PostgreSQL's regex operator (`~*`), pass a [`db::raw!`](#raw-expressions) condition to `filter`:
 
 ```rust

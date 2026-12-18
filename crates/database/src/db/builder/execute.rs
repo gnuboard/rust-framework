@@ -1433,7 +1433,9 @@ fn map_columns(expr: &mut Expr, map: &impl Fn(&mut ColumnRef)) {
             map_columns(left, map);
             map_columns(right, map);
         }
-        ExprKind::Function(_, inner) | ExprKind::JsonLength(inner) => map_columns(inner, map),
+        ExprKind::Function(_, inner) | ExprKind::JsonLength(inner) | ExprKind::Prefix(inner, _) => {
+            map_columns(inner, map);
+        }
         _ => {}
     }
 }

@@ -513,7 +513,10 @@ impl Requalify<'_> {
                 self.expr(left);
                 self.expr(right);
             }
-            ExprKind::Function(_, expr) | ExprKind::Aggregate(_, expr) | ExprKind::JsonLength(expr) => self.expr(expr),
+            ExprKind::Function(_, expr)
+            | ExprKind::Aggregate(_, expr)
+            | ExprKind::JsonLength(expr)
+            | ExprKind::Prefix(expr, _) => self.expr(expr),
             ExprKind::Subquery(query) => self.select(Arc::make_mut(query)),
             ExprKind::Condition(condition) => self.condition(condition),
             ExprKind::Relevance(search) => self.search(search),
@@ -624,6 +627,8 @@ pub(crate) enum ExprKind {
     CosineDistance(Box<Expr>, Box<Expr>),
     /// The first expression, or the second where the first is NULL.
     IfNull(Box<Expr>, Box<Expr>),
+    /// The first characters of the expression's text, up to the length.
+    Prefix(Box<Expr>, u32),
     Random,
     /// `case when matches[0] then 0 when .. else matches.len() end`, the position of the first
     /// condition a row meets.
@@ -721,9 +726,10 @@ impl Expr {
             ExprKind::Binary(left, _, right)
             | ExprKind::CosineDistance(left, right)
             | ExprKind::IfNull(left, right) => left.has_subquery() || right.has_subquery(),
-            ExprKind::Function(_, expr) | ExprKind::Aggregate(_, expr) | ExprKind::JsonLength(expr) => {
-                expr.has_subquery()
-            }
+            ExprKind::Function(_, expr)
+            | ExprKind::Aggregate(_, expr)
+            | ExprKind::JsonLength(expr)
+            | ExprKind::Prefix(expr, _) => expr.has_subquery(),
             ExprKind::Condition(condition) => condition.has_subquery(),
             ExprKind::Sequence(conditions) => conditions.iter().any(Condition::has_subquery),
             ExprKind::Column(_)
@@ -1092,6 +1098,27 @@ impl Expr {
     #[must_use]
     pub fn if_null(self, fallback: impl IntoExpr) -> Self {
         Self(ExprKind::IfNull(Box::new(self), Box::new(fallback.into_expr())))
+    }
+
+    /// Return the first `length` characters of this expression's text, as `left` on MySQL,
+    /// MariaDB, and PostgreSQL and `substr` on SQLite.
+    ///
+    /// Every database counts characters rather than bytes, so a multibyte name keeps whole
+    /// characters. PostgreSQL reads the expression as `text` first, so a number or a date works
+    /// too. A NULL stays NULL, and a shorter text comes back whole. The length is written into
+    /// the SQL rather than bound, so the same prefix in a select and an order or group reads as
+    /// the same expression.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let users = db::table("users")
+    ///     .select((col("login").prefix(3).alias("initials"),))
+    ///     .order_by(col("login").prefix(3).asc());
+    /// ```
+    #[must_use]
+    pub fn prefix(self, length: u32) -> Self {
+        Self(ExprKind::Prefix(Box::new(self), length))
     }
 
     fn function(self, function: Function) -> Self {

@@ -40,6 +40,7 @@ Laravel now retries reads and writes once on a new connection if the database co
 * `CacheHeaders::revalidating` compares the request with an `ETag` or `Last-Modified` header that the handler set, and leaves empty responses alone, as PHP Laravel does.
 * A session cookie that is too large for browsers follows the mode that `config::replace_app_debug` set.
 * `SERVER_TIMEOUT_EXCLUDES_BODY` leaves the time a handler waits for the request's body out of [the route's timeout](docs/middleware.md#timeouts), as PHP's `max_execution_time` leaves out the upload. `SERVER_BODY_TIMEOUT` still ends a body that stops arriving.
+* `col("login").prefix(3)` [returns the first characters of a text](docs/queries.md#comparing-columns-and-values), counting characters rather than bytes on every database, so queries can select, group, and order by it without raw SQL.
 
 ### Changed
 
