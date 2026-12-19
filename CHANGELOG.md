@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.4.0...0.x)
 
+### Unique job dispatch results
+
+Awaiting `queue::dispatch`, `queue::bulk`, or `queue::chain` now returns `Option<JobId>`, `Vec<Option<JobId>>`, and `Option<ChainDispatched>`, yielding `None` when a unique job is skipped because another dispatch already holds its lock.
+
 ### IPv6 rate limits
 
 Laravel now [limits guest requests](docs/rate-limiting.md) by IPv6 `/64` network and login attempts by login and network. IPv4 limits still apply per address. Use `request.ip_network()` for the same behavior in custom limits.
@@ -52,6 +56,13 @@ Laravel now retries reads and writes once on a new connection if the database co
 * `.env` files now [follow PHP Laravel's syntax](docs/configuration.md#environment-configuration). Only `${NAME}` refers to a variable, so a password such as `pa$sword` or `abc$` reads as written. The [upgrade guide](docs/upgrade.md#unreleased) lists what else reads differently.
 * `Console::is_interactive` returns `true` in a test that [scripts answers](docs/console.md#testing-commands), so you can test what a command asks only when someone is there to answer.
 * Route parameters such as `{user}` no longer accept a value with [an encoded slash](docs/routing.md#encoded-slashes). Read the [upgrade guide](docs/upgrade.md#unreleased) if your routes need one.
+* `Auth::validate` now works on routes without a session, such as stateless `/api/*` login endpoints and routes authenticated by a `RequestGuard`, whenever the application registers a session guard for the user type.
+
+### Fixed
+
+* `update!` and `UpdateBuilder` now keep an explicit `updated_at` value even when it equals the value the model already holds, instead of replacing it with the current time.
+* Scoped futures and panic-catching wrappers now keep large futures off the stack in debug builds, preventing stack overflows on 2 MiB worker and test threads when running scheduled tasks, nested `Context::scope` calls, or synchronous queue jobs.
+* `#[derive(Section)]` fields combining `separator` with a string `default` now split the default on the separator instead of failing to compile.
 
 ## [v0.4.0](https://github.com/laravel/rust-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 

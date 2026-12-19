@@ -696,6 +696,22 @@ impl<A: Agent> PendingPrompt<A> {
         self
     }
 
+    /// Start a new conversation for `participant` when `conversation_id` is `None`, or resume
+    /// that existing conversation (ownership-checked against `participant`) when `Some`.
+    pub fn conversation(
+        mut self,
+        conversation_id: Option<impl Into<super::conversation::ConversationId>>,
+        participant: impl Participant,
+    ) -> Self {
+        let (participant_type, participant_id) = participant.participant_identity();
+        self.conversation = Some(ConversationTarget {
+            participant_type,
+            participant_id,
+            conversation_id: conversation_id.map(Into::into),
+        });
+        self
+    }
+
     /// Turn this prompt into a live [`Stream<A::Output>`] of typed events (which is also an HTTP
     /// server-sent events response).
     pub fn stream(self) -> Stream<A::Output> {

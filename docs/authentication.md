@@ -744,7 +744,7 @@ pub async fn record_last_login(event: Event<LoggedIn<User>>) -> laravel::Result<
 }
 ```
 
-`LoggedIn` includes `event.remember`, which is `true` when a "remember me" cookie logged the user back in.
+`LoggedIn` includes `event.remember`, which is `true` both when a user logs in with "remember me" enabled and when their remember cookie logs them back in. To tell the two apart, check [`via_remember`](#remembering-users) on the request.
 
 `AttemptingLogin`, `LoginFailed`, and `LoginThrottled` include `event.login`, the email address or other login the user entered, but never the password. On `LoginFailed`, `event.user` contains the matching user or `None` if the provider found no match.
 

@@ -58,7 +58,7 @@ pub use embeddings::{
 };
 pub use error::{
     ApprovalMismatch, Cancelled, InsufficientCredits, InvalidOutput, NoSuchTool, Overloaded, ProviderError,
-    RateLimited, TooManySteps,
+    RateLimited, TooManySteps, UnsupportedAttachment,
 };
 pub use ext::{
     AiEmbeddings, AiMedia, AiSlice, AiText, ChoiceItem, DirectChoice, EmbeddableItem, PendingByDecision,

@@ -80,6 +80,32 @@ Keys that earlier versions stored are in uppercase, and a `Ulid` is now bound in
 
 **What to search for:** `TypesenseEngine {` across `src/` and `tests/`.
 
+#### Scoped route bindings require a relationship
+
+A [nested model](models.md#nested-models) is scoped to its parent when the child parameter uses a custom key, such as `/users/{user}/blog/{post:slug}`, or when the route or group calls `scope_bindings`. When a handler binds both models and no relationship connects them, earlier versions looked up the child without its parent. Laravel now responds with a `500` error that names both models. Because the route still compiles, the error appears only when a request hits the route. Scoped broadcast channels fail with a `500` when the bound models have no relationship, and a hand-written `RouteModel` implementation fails with a `500` whenever it is bound as a scoped child.
+
+If the child belongs to the parent, add the [relationship](model-relationships.md) between them. If the two models are unrelated, such as a shared period in `/groups/{group}/periods/{period:number}`, call `without_scoped_bindings` on the route or group:
+
+```rust
+route
+    .put("/groups/{group}/periods/{period:number}", groups::periods::update)
+    .without_scoped_bindings();
+```
+
+**What to search for:** route paths that nest a `{child:key}` parameter under another parameter, `scope_bindings`, and `impl RouteModel` across `src/`.
+
+#### `RequestGuard::user` takes `&mut Request`
+
+`laravel::auth::RequestGuard::user` now takes `request: &mut Request` instead of `request: &Request` so guards can attach verified credentials, such as token scopes, to `request.extensions_mut()`. Update your `RequestGuard` implementations to accept `&mut Request`.
+
+**What to search for:** `impl RequestGuard for` across `src/` and `tests/`.
+
+#### `S3Disk` has `prefix`, `connect_timeout`, and `timeout` fields
+
+`laravel::config::filesystems::S3Disk` gains `prefix`, `connect_timeout`, and `timeout`. `S3Disk::from_env` reads `prefix` from `AWS_PREFIX`. A struct literal that lists every field no longer compiles. Add `prefix: String::new()`, `connect_timeout: None`, and `timeout: None`, or fill the fields you don't set with `..S3Disk::from_env(env)` or `..S3Disk::new(bucket, region)`.
+
+**What to search for:** `S3Disk {` across `src/` and `tests/`.
+
 ---
 
 ### Behavioral changes and optional cleanups

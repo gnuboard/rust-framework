@@ -127,11 +127,11 @@ AI support is an optional Cargo feature so applications that do not use it pay z
 laravel-rust = { version = "1", features = ["ai"] }
 ```
 
-Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default text provider (`anthropic`, `openai`, `gemini`, `xai`, `laravel-cloud`, `ollama`, or a custom name you register in configuration). You may also choose separate default providers for embeddings (`AI_EMBEDDINGS_PROVIDER`), classification (`AI_CLASSIFICATION_PROVIDER`), image generation (`AI_IMAGES_PROVIDER`), audio generation (`AI_AUDIO_PROVIDER`), and transcription (`AI_TRANSCRIPTION_PROVIDER`):
+Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default text provider (`laravel-cloud`, `anthropic`, `openai`, `gemini`, `xai`, `ollama`, or a custom name you register in configuration). You may also choose separate default providers for embeddings (`AI_EMBEDDINGS_PROVIDER`), classification (`AI_CLASSIFICATION_PROVIDER`), image generation (`AI_IMAGES_PROVIDER`), audio generation (`AI_AUDIO_PROVIDER`), and transcription (`AI_TRANSCRIPTION_PROVIDER`):
 
 ```ini
-AI_PROVIDER=anthropic
-AI_EMBEDDINGS_PROVIDER=openai
+AI_PROVIDER=laravel-cloud
+AI_EMBEDDINGS_PROVIDER=laravel-cloud
 AI_CLASSIFICATION_PROVIDER=laravel-cloud
 AI_IMAGES_PROVIDER=gemini
 AI_AUDIO_PROVIDER=openai
@@ -147,11 +147,9 @@ The [Laravel Cloud Model Gateway](https://laravel.com/cloud/docs/model-gateway) 
 - **Unified balance and spending caps:** Draw from a single credit balance and set per-key monthly spending limits to prevent runaway AI or agent costs.
 - **Automatic environment wiring:** Attaching the Model Gateway resource to an environment on Laravel Cloud injects `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY` automatically, with usage tracking in the Cloud dashboard.
 
-For local development, you can mint a gateway key from the Cloud dashboard or with the Cloud CLI and add it to `.env`:
+Because `laravel-cloud` is the default provider for text, embeddings, and classification, local development only needs a gateway key. Mint one from the Cloud dashboard or with the Cloud CLI and add it to `.env`:
 
 ```ini
-AI_PROVIDER=laravel-cloud
-AI_EMBEDDINGS_PROVIDER=laravel-cloud
 LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY=your-gateway-key
 ```
 
@@ -162,7 +160,7 @@ Requests go to `https://gateway.laravel.cloud` by default (`LARAVEL_CLOUD_MODEL_
 <a name="anthropic"></a>
 ### Anthropic
 
-To use Anthropic's Messages API, set `ANTHROPIC_API_KEY` in your `.env` file. You can also configure the default model or tier models (`Model::Cheapest` and `Model::Smartest`) through environment variables:
+To use Anthropic's Messages API, set `ANTHROPIC_API_KEY` and switch `AI_PROVIDER` to `anthropic` in your `.env` file. You can also configure the default model or tier models (`Model::Cheapest` and `Model::Smartest`) through environment variables:
 
 ```ini
 AI_PROVIDER=anthropic
@@ -535,7 +533,6 @@ use laravel::time::ToSpan;
 let response = ai::prompt("Summarize this changelog in two bullets.")
     .provider("anthropic")
     .model("claude-sonnet-5-5")
-    .temperature(0.2)
     .max_tokens(300)
     .timeout(30.seconds())
     .await?;
@@ -945,6 +942,18 @@ pub async fn chat(user: &User) -> laravel::Result<String> {
     Ok(second.output)
 }
 ```
+
+When an endpoint accepts an optional conversation ID (starting a new conversation when `None` and continuing when `Some`), pass it directly to `.conversation(...)`:
+
+```rust
+let reply = SupportAgent
+    .for_user(&user)
+    .conversation(input.conversation_id)
+    .prompt(&input.message)
+    .await?;
+```
+
+For one-off prompts, `.conversation(input.conversation_id, &user)` does the same in a single call.
 
 Laravel verifies that the stored conversation's `(participant_type, participant_id)` matches the caller before loading any messages. If another user tries to resume someone else's conversation ID, Laravel aborts with `404 Not Found`.
 
@@ -1406,7 +1415,7 @@ let tools = Tools::new()
     .with(tools::code_execution());
 ```
 
-`ai::tools` provides `web_search()`, `web_fetch()`, `code_execution()`, and `file_search(store_ids)`.
+`ai::tools` provides `web_search()`, `web_fetch()`, `code_execution()`, and `file_search(store_ids)`. The Laravel Cloud Model Gateway doesn't run provider tools, so `laravel-cloud` refuses them before sending the request.
 
 <a name="tool-choice-and-repair"></a>
 ### Tool choice and repair
@@ -2292,7 +2301,7 @@ use laravel::config::ai::{Ai, OpenAiCompatible};
 ```
 
 > [!NOTE]
-> Anthropic does not offer an embeddings endpoint, so `AI_EMBEDDINGS_PROVIDER` defaults to `openai` even when `AI_PROVIDER` is `anthropic`. Set `AI_EMBEDDINGS_PROVIDER` to `openai`, `gemini`, `laravel-cloud`, `ollama`, or another embedding-capable provider in `.env`.
+> Anthropic does not offer an embeddings endpoint, so `AI_EMBEDDINGS_PROVIDER` defaults to `laravel-cloud` even when `AI_PROVIDER` is `anthropic`. Set `AI_EMBEDDINGS_PROVIDER` to `laravel-cloud`, `openai`, `gemini`, `ollama`, or another embedding-capable provider in `.env`.
 
 <a name="multimodal-embeddings"></a>
 ### Multimodal embeddings
@@ -2839,7 +2848,7 @@ let review = ai::classify(&listing.description)
     .await?;
 ```
 
-Cloudflare Clef 2 and TypeSafe Jev accept up to 32 image attachments per request. Google Gemini's decision models accept images, audio, video, and PDF attachments.
+Cloudflare Clef 2 and TypeSafe Jev accept up to 32 image attachments per request. Clef 2 accepts PNG, JPEG, and WebP images and needs text or structured data alongside them. Google Gemini's decision models accept images, audio, video, and PDF attachments.
 
 <a name="classification-providers-and-failover"></a>
 ### Classification providers and failover

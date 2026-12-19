@@ -220,6 +220,13 @@ impl<A: Agent> ForUser<A> {
         self
     }
 
+    /// Continue `conversation_id` when `Some`, or start a new conversation when `None`.
+    #[must_use]
+    pub fn conversation(mut self, conversation_id: Option<impl Into<ConversationId>>) -> Self {
+        self.conversation_id = conversation_id.map(Into::into);
+        self
+    }
+
     /// Limit how many prior messages are loaded when resuming this conversation (defaults to 100).
     #[must_use]
     pub fn max_conversation_messages(mut self, limit: usize) -> Self {

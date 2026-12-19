@@ -3548,3 +3548,55 @@ async fn optional_request_guard_works_without_a_session_guard_and_integrates_wit
         .await
         .assert_status(429);
 }
+
+#[tokio::test]
+async fn validate_works_on_stateless_routes() {
+    async fn api_user(auth: Auth<User>) -> laravel::Result<String> {
+        Ok(auth.user().await?.map_or_else(|| "guest".to_owned(), |user| user.email))
+    }
+
+    let users = Arc::new(Users::default());
+    let app = configure(&users)
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.post("/validate", validate_credentials);
+                route.post("/login", login);
+                route.get("/user", api_user);
+                route
+                    .post("/guarded-validate", validate_credentials)
+                    .middleware(Authenticate::via::<EmailTokens>());
+            });
+        })
+        .create();
+    let secret = laravel::str::random(24);
+    let password = app.scope(async || hash::make(&secret).await).await.unwrap();
+    users.add("taylor@example.com", Some(password));
+
+    app.post("/api/validate")
+        .json(json!({ "email": "taylor@example.com", "password": &secret }))
+        .await
+        .assert_ok()
+        .assert_see("true");
+    app.post("/api/validate")
+        .json(json!({ "email": "taylor@example.com", "password": "wrong-password" }))
+        .await
+        .assert_ok()
+        .assert_see("false");
+
+    app.post("/api/guarded-validate")
+        .header("authorization", "Bearer taylor@example.com")
+        .json(json!({ "email": "taylor@example.com", "password": &secret }))
+        .await
+        .assert_ok()
+        .assert_see("true");
+
+    app.get("/api/user")
+        .await
+        .assert_internal_server_error()
+        .assert_see("this route has no request guard and no session");
+    app.post("/api/login")
+        .json(json!({ "email": "taylor@example.com", "password": &secret }))
+        .await
+        .assert_internal_server_error()
+        .assert_see("`Auth::attempt` needs a session");
+}

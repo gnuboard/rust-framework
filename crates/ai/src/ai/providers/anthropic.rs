@@ -1,6 +1,6 @@
 //! Anthropic Messages API text provider (`/v1/messages`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
@@ -107,19 +107,11 @@ impl AnthropicProvider {
             Value::Array(encode_messages(&self.name, &request.messages)),
         );
 
-        if let Some(temp) = request.temperature {
-            body.insert("temperature".into(), json!(temp));
-        }
-        if let Some(top_p) = request.top_p {
-            body.insert("top_p".into(), json!(top_p));
-        }
-        if !request.stop_sequences.is_empty() {
-            body.insert("stop_sequences".into(), json!(request.stop_sequences));
-        }
-
         let mut output_config = Map::new();
+        let mut thinking_enabled = false;
 
         if let Some((thinking, effort)) = encode_reasoning(&request.model, request.reasoning) {
+            thinking_enabled = true;
             if request.max_tokens.is_none()
                 && let Some(budget) = thinking.get("budget_tokens").and_then(Value::as_u64)
             {
@@ -135,20 +127,40 @@ impl AnthropicProvider {
             }
         }
 
-        if !request.tools.is_empty() {
-            let mut tools = encode_tools(&request.tools);
-            if request.cache_tool_definitions
-                && let Some(Value::Object(last)) = tools.last_mut()
-            {
-                last.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+        if supports_sampling_params(&request.model, thinking_enabled) {
+            if let Some(temp) = request.temperature {
+                body.insert("temperature".into(), json!(temp));
             }
-            if !tools.is_empty() {
-                body.insert("tools".into(), Value::Array(tools));
+            if let Some(top_p) = request.top_p {
+                body.insert("top_p".into(), json!(top_p));
             }
         }
+        if !request.stop_sequences.is_empty() {
+            body.insert("stop_sequences".into(), json!(request.stop_sequences));
+        }
 
-        if let Some(choice) = &request.tool_choice {
-            body.insert("tool_choice".into(), encode_tool_choice(choice));
+        // Anthropic's Claude 5.x models return empty responses when given `tools` alongside
+        // `tool_choice: {"type": "none"}`. Omit both when history has no prior tool blocks;
+        // keep them only when replaying prior tool turns where Anthropic requires tool schemas.
+        let omit_tools_for_none =
+            matches!(request.tool_choice, Some(ToolChoice::None)) && !history_has_tool_blocks(&request.messages);
+
+        if !omit_tools_for_none {
+            if !request.tools.is_empty() {
+                let mut tools = encode_tools(&request.tools);
+                if request.cache_tool_definitions
+                    && let Some(Value::Object(last)) = tools.last_mut()
+                {
+                    last.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+                }
+                if !tools.is_empty() {
+                    body.insert("tools".into(), Value::Array(tools));
+                }
+            }
+
+            if let Some(choice) = &request.tool_choice {
+                body.insert("tool_choice".into(), encode_tool_choice(choice));
+            }
         }
 
         if let ResponseFormat::JsonSchema { schema, .. } = &request.response_format {
@@ -292,6 +304,7 @@ struct AnthropicStreamState {
     reasoning: String,
     tool_calls: Vec<ToolCall>,
     citations: Vec<Citation>,
+    seen_citation_urls: HashSet<String>,
     replay_blocks: Vec<ReplayBlock>,
     raw_usage: Map<String, Value>,
     finish_reason: FinishReason,
@@ -327,6 +340,7 @@ impl AnthropicStreamState {
             reasoning: String::new(),
             tool_calls: Vec::new(),
             citations: Vec::new(),
+            seen_citation_urls: HashSet::new(),
             replay_blocks: Vec::new(),
             raw_usage: Map::new(),
             finish_reason: FinishReason::Stop,
@@ -437,7 +451,10 @@ impl AnthropicStreamState {
                         }));
                     }
                     (_, "citations_delta") => {
-                        if let Some(citation) = parse_citation(delta.get("citation")) {
+                        if let Some(citation) = parse_citation(delta.get("citation"))
+                            && !citation.url.is_empty()
+                            && self.seen_citation_urls.insert(citation.url.clone())
+                        {
                             self.citations.push(citation.clone());
                             out.push(Ok(StepEvent::Citation(citation)));
                         }
@@ -538,6 +555,7 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
     let mut tool_calls = Vec::new();
     let mut replay_blocks = Vec::new();
     let mut citations = Vec::new();
+    let mut seen_citation_urls = HashSet::new();
 
     if let Some(blocks) = payload.get("content").and_then(Value::as_array) {
         for block in blocks {
@@ -548,7 +566,10 @@ fn parse_response(provider: &str, fallback_model: &str, payload: &Value) -> Step
                     }
                     if let Some(cits) = block.get("citations").and_then(Value::as_array) {
                         for cit in cits {
-                            if let Some(parsed) = parse_citation(Some(cit)) {
+                            if let Some(parsed) = parse_citation(Some(cit))
+                                && !parsed.url.is_empty()
+                                && seen_citation_urls.insert(parsed.url.clone())
+                            {
                                 citations.push(parsed);
                             }
                         }
@@ -768,6 +789,29 @@ fn encode_tool_choice(choice: &ToolChoice) -> Value {
         ToolChoice::Required => json!({ "type": "any" }),
         ToolChoice::Tool(name) => json!({ "type": "tool", "name": name }),
     }
+}
+
+fn supports_sampling_params(model: &str, thinking_enabled: bool) -> bool {
+    if thinking_enabled {
+        return false;
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    let lower = lower.strip_prefix("anthropic/").unwrap_or(&lower);
+    !(lower.starts_with("claude-5")
+        || lower.starts_with("claude-opus-5")
+        || lower.starts_with("claude-sonnet-5")
+        || lower.starts_with("claude-haiku-5")
+        || lower.starts_with("claude-fable-5")
+        || lower.starts_with("claude-mythos-5"))
+}
+
+fn history_has_tool_blocks(messages: &[Message]) -> bool {
+    messages.iter().any(|message| {
+        message
+            .content
+            .iter()
+            .any(|part| matches!(part, ContentPart::ToolCall(_) | ContentPart::ToolResult(_)))
+    })
 }
 
 /// Normalize a JSON Schema for Anthropic's structured-output grammar compiler, which rejects

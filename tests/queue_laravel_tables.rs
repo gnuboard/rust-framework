@@ -138,7 +138,8 @@ async fn records(app: &Application) -> Vec<String> {
 }
 
 async fn dispatch(app: &Application, job: Step) -> laravel::Result<JobId> {
-    app.scope(async || queue::dispatch(job).await).await
+    let id = app.scope(async || queue::dispatch(job).await).await?;
+    Ok(id.expect("a job that isn't unique is always pushed"))
 }
 
 type JobRow = (String, i64, Option<i64>, i64, i64);

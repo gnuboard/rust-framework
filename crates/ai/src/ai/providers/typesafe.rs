@@ -178,10 +178,10 @@ pub(crate) fn encode_questions(questions: &[(String, Question)]) -> Value {
                 if true_description.is_some() || false_description.is_some() {
                     let mut criteria = Map::new();
                     if let Some(desc) = true_description {
-                        criteria.insert("true_description".into(), json!(desc));
+                        criteria.insert("true".into(), json!(desc));
                     }
                     if let Some(desc) = false_description {
-                        criteria.insert("false_description".into(), json!(desc));
+                        criteria.insert("false".into(), json!(desc));
                     }
                     q.insert("criteria".into(), Value::Object(criteria));
                 }

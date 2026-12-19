@@ -169,11 +169,13 @@ impl OpenAiProvider {
         if let Some(max_tokens) = request.max_tokens {
             body.insert("max_output_tokens".into(), json!(max_tokens));
         }
-        if let Some(temp) = request.temperature {
-            body.insert("temperature".into(), json!(temp));
-        }
-        if let Some(top_p) = request.top_p {
-            body.insert("top_p".into(), json!(top_p));
+        if supports_sampling_params(&request.model) {
+            if let Some(temp) = request.temperature {
+                body.insert("temperature".into(), json!(temp));
+            }
+            if let Some(top_p) = request.top_p {
+                body.insert("top_p".into(), json!(top_p));
+            }
         }
 
         if let Some(effort) = encode_reasoning(request.reasoning) {
@@ -1092,6 +1094,18 @@ fn encode_tool_choice(choice: &ToolChoice) -> Value {
         ToolChoice::Required => json!("required"),
         ToolChoice::Tool(name) => json!({ "type": "function", "name": name }),
     }
+}
+
+fn supports_sampling_params(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let lower = lower.strip_prefix("openai/").unwrap_or(&lower);
+    !(lower.starts_with("gpt-6")
+        || lower == "o1"
+        || lower.starts_with("o1-")
+        || lower == "o3"
+        || lower.starts_with("o3-")
+        || lower == "o4"
+        || lower.starts_with("o4-"))
 }
 
 fn encode_reasoning(effort: ReasoningEffort) -> Option<&'static str> {

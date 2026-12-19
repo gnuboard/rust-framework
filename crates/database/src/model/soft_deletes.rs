@@ -150,7 +150,7 @@ pub fn __restore<M: SoftDeletes>(model: &mut M) -> impl Future<Output = Result<(
         let mut restored = model.clone();
         (M::DELETED_AT.set)(&mut restored, None);
         let before = model.__without_relations();
-        let event = write_changes(&mut restored, key, before, Vec::new(), location).await?;
+        let event = write_changes(&mut restored, key, before, Vec::new(), false, location).await?;
         *model = restored;
         dispatch_updated(event).await
     }

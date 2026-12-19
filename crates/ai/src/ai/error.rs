@@ -175,6 +175,30 @@ impl ApprovalMismatch {
     }
 }
 
+/// The selected provider does not support one of the supplied attachments (for example, remote URLs
+/// on the Laravel Cloud AI gateway).
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
+pub struct UnsupportedAttachment {
+    /// The provider name.
+    pub provider: String,
+    /// Explanation of why the attachment is unsupported.
+    pub message: String,
+}
+
+impl UnsupportedAttachment {
+    /// Wrap as a `422 Unprocessable Entity` Laravel error.
+    pub(crate) fn unprocessable(provider: impl Into<String>, message: impl Into<String>) -> Error {
+        Error::new(
+            422,
+            Self {
+                provider: provider.into(),
+                message: message.into(),
+            },
+        )
+    }
+}
+
 /// The run was cancelled before completing.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("AI run was cancelled")]

@@ -77,10 +77,10 @@ pub use laravel_ai::ai::{
     ScoreQuestion, Steering, SteeringHandle, SteeringOutcome, Step, StepEvent, StepRequest, StepResponse, StepResult,
     StepStream, Stop, StopContext, StoppedBy, Stream, TextProvider, ThresholdChoice, TooManySteps, Tool, ToolCall,
     ToolChoice, ToolContext, ToolDefinition, ToolOutput, ToolResult, Tools, TranscriptionResponse,
-    TranscriptionSegment, TranscriptionUsage, TranscriptionsFake, Usage, Voice, agent, audio, classify, classify_as,
-    custom_provider, embed, embeddings, events, failover, fake, fake_audio, fake_classification, fake_embedding,
-    fake_embedding_for, fake_embeddings, fake_images, fake_transcriptions, image, middleware, middleware_fn, prompt,
-    prune_conversations, prune_messages, steering, tool, tools, transcribe,
+    TranscriptionSegment, TranscriptionUsage, TranscriptionsFake, UnsupportedAttachment, Usage, Voice, agent, audio,
+    classify, classify_as, custom_provider, embed, embeddings, events, failover, fake, fake_audio, fake_classification,
+    fake_embedding, fake_embedding_for, fake_embeddings, fake_images, fake_transcriptions, image, middleware,
+    middleware_fn, prompt, prune_conversations, prune_messages, steering, tool, tools, transcribe,
 };
 
 pub(crate) struct AiServiceProvider;

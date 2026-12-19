@@ -334,7 +334,7 @@ async fn work(app: &Application, options: &str) -> TestCommandResult {
     .expect("the worker should stop once no job is available")
 }
 
-async fn dispatch<J: laravel::queue::Job>(app: &Application, job: J) -> JobId {
+async fn dispatch<J: laravel::queue::Job>(app: &Application, job: J) -> Option<JobId> {
     app.scope(async || laravel::queue::dispatch(job).await).await.unwrap()
 }
 
@@ -410,8 +410,8 @@ fn row(queue: &str, attempts: i64, available_in: i64) -> Row {
 
 async fn worker_contract(app: &Application) {
     let flaky = "queue::queue_worker::Flaky";
-    let first = dispatch(app, Flaky { id: 1, failures: 2 }).await;
-    let second = dispatch(app, Flaky { id: 2, failures: 5 }).await;
+    let first = dispatch(app, Flaky { id: 1, failures: 2 }).await.unwrap();
+    let second = dispatch(app, Flaky { id: 2, failures: 5 }).await.unwrap();
 
     let result = work(app, "").await;
     result.assert_successful();
@@ -797,7 +797,7 @@ mod sqlite {
         let (_directory, url) = sqlite("queue-unique-retry");
         let app = application(url).await;
         dispatch(&app, Index(1, 1)).await;
-        let failed_id = dispatch(&app, Index(2, 2)).await;
+        let failed_id = dispatch(&app, Index(2, 2)).await.unwrap();
         work(&app, "").await.assert_successful();
         app.scope(async || laravel::queue::bulk([Index(1, 0), Index(2, 0)]).await)
             .await
@@ -881,6 +881,36 @@ mod sqlite {
         dispatch(&app, Index(1, 0)).await;
         dispatch(&app, CollectGarbage).await;
         assert_eq!(rows(&app).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn dropped_unique_dispatches_return_none() {
+        let (_directory, url) = sqlite("queue-unique-none");
+        let app = application(url).await;
+
+        app.scope(async || {
+            assert!(Index(1, 0).dispatch().await.unwrap().is_some());
+            assert_eq!(Index(1, 0).dispatch().await.unwrap(), None);
+
+            let bulk_ids = laravel::queue::bulk([Index(1, 0), Index(2, 0), Index(2, 0)])
+                .await
+                .unwrap();
+            assert_eq!(bulk_ids.len(), 3);
+            assert!(bulk_ids[0].is_none());
+            assert!(bulk_ids[1].is_some());
+            assert!(bulk_ids[2].is_none());
+
+            let chained = laravel::queue::chain((Index(1, 0), Note("skipped".into())))
+                .await
+                .unwrap();
+            assert_eq!(chained, None);
+
+            let fake = laravel::queue::fake();
+            assert!(Index(1, 0).dispatch().await.unwrap().is_some());
+            assert_eq!(Index(1, 0).dispatch().await.unwrap(), None);
+            drop(fake);
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -1306,7 +1336,7 @@ mod sqlite {
         assert_eq!(records(&app).await, ["first"], "`--once` runs one job");
 
         // `Reject` sets no tries, so the worker's apply, with the worker's backoff between them...
-        let id = dispatch(&app, Reject).await;
+        let id = dispatch(&app, Reject).await.unwrap();
         work(&app, "--tries=2 --backoff=5 --timeout=30")
             .await
             .assert_error_output_contains(" retrying  ");
@@ -1349,7 +1379,7 @@ mod sqlite {
         let (_directory, url) = sqlite("queue-delay");
         let app = application(url).await;
 
-        let id = dispatch(&app, Reject).await;
+        let id = dispatch(&app, Reject).await.unwrap();
         work(&app, "--tries=2 --delay=5 --backoff=2")
             .await
             .assert_error_output_contains(" retrying  ");
@@ -1365,7 +1395,7 @@ mod sqlite {
     async fn max_errors_fails_a_job_after_its_errors_not_its_releases() {
         let (_directory, url) = sqlite("queue-max-errors");
         let app = application(url).await;
-        let id = dispatch(&app, Unsteady(1)).await;
+        let id = dispatch(&app, Unsteady(1)).await.unwrap();
 
         work(&app, "").await.assert_error_output_contains(" released  ");
         app.travel(30.seconds());
@@ -1464,9 +1494,9 @@ mod sqlite {
             .assert_error_output_contains("No failed jobs found.");
 
         let ids = [
-            dispatch(&app, Flaky { id: 1, failures: 9 }).await,
-            dispatch(&app, Flaky { id: 2, failures: 9 }).await,
-            dispatch(&app, Flaky { id: 3, failures: 9 }).await,
+            dispatch(&app, Flaky { id: 1, failures: 9 }).await.unwrap(),
+            dispatch(&app, Flaky { id: 2, failures: 9 }).await.unwrap(),
+            dispatch(&app, Flaky { id: 3, failures: 9 }).await.unwrap(),
         ];
         statement(&app, "UPDATE jobs SET attempts = 2").await;
         work(&app, "").await.assert_successful();

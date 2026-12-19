@@ -123,8 +123,8 @@ impl EmbeddingsCache {
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
-/// | `default` | `AI_PROVIDER` | `"anthropic"` |
-/// | `default_embeddings` | `AI_EMBEDDINGS_PROVIDER` | `"openai"` |
+/// | `default` | `AI_PROVIDER` | `"laravel-cloud"` |
+/// | `default_embeddings` | `AI_EMBEDDINGS_PROVIDER` | `"laravel-cloud"` |
 /// | `default_classification` | `AI_CLASSIFICATION_PROVIDER` | `"laravel-cloud"` |
 /// | `embeddings_cache` | `AI_EMBEDDINGS_CACHE`, `AI_EMBEDDINGS_CACHE_STORE`, `AI_EMBEDDINGS_CACHE_INDIVIDUALLY` | disabled, 30 days, individual |
 /// | `providers` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY`, `TYPESAFE_API_KEY`, `OLLAMA_URL` | `anthropic`, `openai`, `gemini`, `laravel-cloud`, `typesafe`, `ollama` |
@@ -186,8 +186,8 @@ impl Default for Ai {
         );
 
         Self {
-            default: "anthropic".to_owned(),
-            default_embeddings: "openai".to_owned(),
+            default: "laravel-cloud".to_owned(),
+            default_embeddings: "laravel-cloud".to_owned(),
             default_classification: "laravel-cloud".to_owned(),
             default_images: "gemini".to_owned(),
             default_audio: "openai".to_owned(),
@@ -206,11 +206,11 @@ impl Ai {
         let default = env
             .get::<String>("AI_PROVIDER")
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "anthropic".to_owned());
+            .unwrap_or_else(|| "laravel-cloud".to_owned());
         let default_embeddings = env
             .get::<String>("AI_EMBEDDINGS_PROVIDER")
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "openai".to_owned());
+            .unwrap_or_else(|| "laravel-cloud".to_owned());
         let default_classification = env
             .get::<String>("AI_CLASSIFICATION_PROVIDER")
             .filter(|name| !name.is_empty())
