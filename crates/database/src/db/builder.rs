@@ -18,9 +18,9 @@ pub use self::compile::Sql;
 pub(crate) use self::compile::{Fragment, Parameters, PendingVector, render, search_language, sql_name, vector_text};
 pub use self::execute::{IntoRows, IntoUpdates, MultipleRecordsFound, RecordNotFound};
 pub use self::expr::{
-    Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoSelections,
-    IntoVector, Operator, Order, OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, any_present,
-    col, excluded, exists, expr, random, search, vector,
+    CaseExpr, Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList,
+    IntoSelections, IntoVector, Operator, Order, OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any,
+    any_present, col, excluded, exists, expr, random, search, vector, when,
 };
 pub use self::internals::{BuilderInternals, ColumnTest, ConditionInternals, ExprInternals, OrderInternals, Test};
 pub(crate) use self::model::{Creates, Entries, InlineColumn, Loader, Timestamps};

@@ -438,6 +438,52 @@ fn prefix_follows_each_dialect_and_writes_its_length() {
     );
 }
 
+#[cfg(all(feature = "database-postgres", feature = "database-mysql"))]
+#[test]
+fn case_expressions_compile_the_same_on_each_dialect() {
+    let build = |connection: Connection| {
+        let member = db::table("users")
+            .select(["name"])
+            .filter(col("users.id").eq(col("posts.user_id")));
+        let author = db::when(col("posts.user_id").is_not_null(), member).otherwise(col("posts.guest_name"));
+        connection
+            .table("posts")
+            .select((
+                "id",
+                db::when(col("votes").ge(100_i64), "hot")
+                    .when(col("votes").ge(10_i64) & col("pinned"), "warm")
+                    .otherwise(None::<String>)
+                    .alias("heat"),
+            ))
+            .filter(db::when(col("draft"), 0_i64).otherwise(col("votes") + 1_i64).gt(5_i64))
+            .order_by(author.asc())
+            .order_by(col("id").desc())
+    };
+    let bindings = [
+        value(100_i64),
+        text("hot"),
+        value(10_i64),
+        text("warm"),
+        Value::Text(None),
+        value(0_i64),
+        value(1_i64),
+        value(5_i64),
+    ];
+
+    assert_sql(
+        &build(postgres()),
+        r#"select "id", case when "votes" >= $1 then $2 when "votes" >= $3 and "pinned" then $4 else $5 end as "heat" from "posts" where case when "draft" then $6 else "votes" + $7 end > $8 order by case when "posts"."user_id" is not null then (select "name" from "users" where "users"."id" = "posts"."user_id") else "posts"."guest_name" end asc, "id" desc"#,
+        &bindings,
+    );
+    for connection in [mysql(), mariadb(), sqlite()] {
+        assert_sql(
+            &build(connection),
+            "select `id`, case when `votes` >= ? then ? when `votes` >= ? and `pinned` then ? else ? end as `heat` from `posts` where case when `draft` then ? else `votes` + ? end > ? order by case when `posts`.`user_id` is not null then (select `name` from `users` where `users`.`id` = `posts`.`user_id`) else `posts`.`guest_name` end asc, `id` desc",
+            &bindings,
+        );
+    }
+}
+
 #[test]
 fn case_sensitive_like_on_sqlite_needs_a_text_pattern() {
     assert_error(
@@ -1073,6 +1119,7 @@ async fn execution_contract(definition: ConnectionConfig) -> laravel::Result<()>
         rows_as_tuples().await?;
         null_safe_comparisons().await?;
         text_prefixes().await?;
+        case_expressions().await?;
         case_sensitive_matches().await?;
         dates_against_the_clock(&app).await?;
         json_paths().await?;
@@ -1408,6 +1455,83 @@ async fn inserts_from_queries() -> laravel::Result<()> {
         ["Abigail", "Mohamed", "Nuno", "Taylor Otwell"]
     );
     assert_eq!(names().order_by("name").pluck::<i64>("votes").await?, [30, 0, 1, 26]);
+
+    Ok(())
+}
+
+/// Orders posts by their author's name, a member's from a subquery or else a guest's, and labels
+/// them with values that each row takes from the first branch it matches.
+async fn case_expressions() -> laravel::Result<()> {
+    for sql in [
+        "CREATE TEMPORARY TABLE qb_case_members (id BIGINT NOT NULL, name VARCHAR(255) NOT NULL)",
+        "CREATE TEMPORARY TABLE qb_case_posts (id BIGINT NOT NULL, member_id BIGINT NULL, guest_name VARCHAR(255) NULL, votes BIGINT NOT NULL)",
+    ] {
+        db::default_connection()?.query(AssertSqlSafe(sql)).statement().await?;
+    }
+    db::table("qb_case_members")
+        .insert([values! { id: 1, name: "Dayle" }, values! { id: 2, name: "Bob" }])
+        .await?;
+    db::table("qb_case_posts")
+        .insert([
+            values! { id: 1, member_id: 1, guest_name: None::<String>, votes: 150 },
+            values! { id: 2, member_id: None::<i64>, guest_name: "Carol", votes: 50 },
+            values! { id: 3, member_id: 2, guest_name: "Zed", votes: 5 },
+            values! { id: 4, member_id: None::<i64>, guest_name: "Alice", votes: 10 },
+        ])
+        .await?;
+    let author = || {
+        let member = db::table("qb_case_members")
+            .select(["name"])
+            .filter(col("qb_case_members.id").eq(col("qb_case_posts.member_id")));
+        db::when(col("qb_case_posts.member_id").is_not_null(), member).otherwise(col("qb_case_posts.guest_name"))
+    };
+
+    let ordered = db::table("qb_case_posts")
+        .order_by(author().asc())
+        .order_by(col("id").asc())
+        .pluck::<i64>("id")
+        .await?;
+    assert_eq!(ordered, [4, 3, 2, 1]);
+    assert_eq!(
+        db::table("qb_case_posts")
+            .order_by(col("id").asc())
+            .pluck::<String>(author())
+            .await?,
+        ["Dayle", "Carol", "Bob", "Alice"]
+    );
+
+    let heat = db::table("qb_case_posts")
+        .select((
+            "id",
+            db::when(col("votes").ge(100_i64), "hot")
+                .when(col("votes").ge(10_i64), "warm")
+                .otherwise(None::<String>)
+                .alias("heat"),
+        ))
+        .order_by(col("id").asc())
+        .get::<(i64, Option<String>)>()
+        .await?;
+    assert_eq!(
+        heat,
+        [
+            (1, Some("hot".to_owned())),
+            (2, Some("warm".to_owned())),
+            (3, None),
+            (4, Some("warm".to_owned())),
+        ]
+    );
+    assert_eq!(
+        db::table("qb_case_posts")
+            .filter(
+                db::when(col("member_id").is_null(), col("votes") * 10_i64)
+                    .otherwise(col("votes"))
+                    .ge(100_i64)
+            )
+            .order_by(col("id").asc())
+            .pluck::<i64>("id")
+            .await?,
+        [1, 2, 4]
+    );
 
     Ok(())
 }

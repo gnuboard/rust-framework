@@ -856,6 +856,19 @@ impl Compiler<'_> {
                 }
                 let _ = write!(self.sql, " else {} end", matches.len());
             }
+            // Every database reads the same searched `case`, so it compiles the same on each...
+            ExprKind::Case(branches, otherwise) => {
+                self.sql.push_str("case");
+                for (condition, value) in branches {
+                    self.sql.push_str(" when ");
+                    self.condition(condition, Group::Top)?;
+                    self.sql.push_str(" then ");
+                    self.expr(value)?;
+                }
+                self.sql.push_str(" else ");
+                self.expr(otherwise)?;
+                self.sql.push_str(" end");
+            }
             ExprKind::RowNumber(partition, order) => {
                 self.sql.push_str("row_number() over ");
                 self.parenthesized(|compiler| {

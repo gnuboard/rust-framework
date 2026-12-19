@@ -436,6 +436,9 @@ default_disk_operation! {
     fn exists(path: &str) -> Result<bool>;
     /// Whether a file is missing from the default disk. See [`Disk::missing`].
     fn missing(path: &str) -> Result<bool>;
+    /// Whether the default disk's bucket exists and its credentials may reach it. See
+    /// [`Disk::bucket_exists`].
+    fn bucket_exists() -> Result<bool>;
     /// Deletes a file from the default disk. See [`Disk::delete`].
     fn delete(path: &str) -> Result<()>;
     /// A file's size, MIME type, and modification time on the default disk. See [`Disk::metadata`].

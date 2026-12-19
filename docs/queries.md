@@ -285,6 +285,23 @@ db::table("users")
     .order_by(col("login").prefix(3).asc());
 ```
 
+To choose a value row by row, start a `case` expression with `db::when`, add branches with `when`, and finish it with `otherwise`, which gives the value of the rows that no branch matches. It compiles to the same `case when .. then .. else .. end` on every database, and each row takes the value of the first branch whose condition holds. You may select, filter, group, and order by it. For example, this orders posts by their member author's name, or by the guest's name where no member wrote the post:
+
+```rust
+let member = db::table("users")
+    .select(["name"])
+    .filter(col("users.id").eq(col("posts.user_id")));
+
+db::table("posts")
+    .select((
+        "id",
+        db::when(col("votes").ge(100), "hot").when(col("votes").ge(10), "warm").otherwise("cold").alias("heat"),
+    ))
+    .order_by(db::when(col("posts.user_id").is_not_null(), member).otherwise(col("posts.guest_name")).asc());
+```
+
+Give every branch a value of the same type. PostgreSQL rejects a `case` whose branches mix types, such as text and integers.
+
 For database-specific or custom operators that don't have a dedicated method, such as PostgreSQL's regex operator (`~*`), pass a [`db::raw!`](#raw-expressions) condition to `filter`:
 
 ```rust

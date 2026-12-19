@@ -190,6 +190,21 @@ impl S3 {
 }
 
 impl Bucket for S3 {
+    async fn bucket_exists(&self) -> Result<bool> {
+        let result = self
+            .client()
+            .await
+            .head_bucket()
+            .bucket(&self.config.bucket)
+            .send()
+            .await;
+        match result {
+            Ok(_) => Ok(true),
+            Err(e) if e.as_service_error().is_some_and(|e| e.is_not_found()) => Ok(false),
+            Err(e) => Err(backend(e)),
+        }
+    }
+
     async fn head(&self, key: &str) -> Result<Head> {
         let output = self
             .client()
@@ -437,5 +452,34 @@ mod tests {
         assert_eq!(timeouts.operation_attempt_timeout(), attempt);
         assert_eq!(timeouts.read_timeout(), None);
         assert_eq!(timeouts.operation_timeout(), None);
+    }
+
+    #[rstest]
+    #[case::when_it_answers(200, Some(true))]
+    #[case::when_it_doesnt_exist(404, Some(false))]
+    #[case::when_access_is_denied(403, None)]
+    #[tokio::test]
+    async fn buckets_are_checked_with_head_bucket(#[case] status: u16, #[case] exists: Option<bool>) {
+        let (endpoint, requests) = super::super::bucket::answering(status).await;
+        let disk = S3Disk::new("reports", "us-east-1")
+            .endpoint(endpoint)
+            .path_style()
+            .prefix("team")
+            .credentials("storage-test", "storage-test-secret");
+        let s3 = S3::new(disk).unwrap();
+
+        assert_eq!(s3.bucket_exists().await.ok(), exists);
+        // The request names the bucket alone, without the disk's prefix...
+        let requests = requests.lock().unwrap();
+        let sent: Vec<_> = requests
+            .iter()
+            .map(|line| {
+                let mut parts = line.split(' ');
+                let method = parts.next().unwrap_or_default();
+                let path = parts.next().unwrap_or_default().split('?').next().unwrap_or_default();
+                format!("{method} {}", path.trim_end_matches('/'))
+            })
+            .collect();
+        assert_eq!(sent, ["HEAD /reports"]);
     }
 }

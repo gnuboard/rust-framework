@@ -44,6 +44,8 @@ Laravel now retries reads and writes once on a new connection if the database co
 * `Auth::logout_keeping_session` [logs the user out](docs/authentication.md#logging-out-keeping-the-session) but keeps the session's ID, CSRF token, and data, as PHP Laravel's `Auth::logout` does.
 * `TrustedProxies::resolve_with` [reads a request as other trusted proxies would](docs/middleware.md#trusting-proxies), without trusting them, `TrustProxies::try_at` is public, and `request.removed_forwarded_header_values()` returns the forwarded headers Laravel removed with their values.
 * A route's `constraints()` [returns the patterns of its constrained parameters](docs/routing.md#listing-your-routes), including its groups', and `laravel::routing::routes()` returns the application's route table where there's no `Application` at hand, as PHP Laravel's `Route::getRoutes()` does.
+* `db::when(condition, value).when(..).otherwise(value)` builds [a `case` expression](docs/queries.md#comparing-columns-and-values) that compiles to the same `case when .. then .. else .. end` on every database, so queries can select, filter, and order by a value chosen row by row without raw SQL.
+* `Disk::bucket_exists` and `storage::bucket_exists` [check a disk's bucket](docs/filesystem.md#checking-the-bucket) with S3's `HeadBucket` request on S3 and Laravel Cloud disks: `true` when the bucket answers, `false` when it doesn't exist, and an error when the credentials may not reach it.
 
 ### Changed
 

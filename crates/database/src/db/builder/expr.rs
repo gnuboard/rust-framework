@@ -200,6 +200,61 @@ pub fn random() -> Expr {
     Expr(ExprKind::Random)
 }
 
+/// Start a `case` expression whose value is `value` in the rows where `condition` holds. Add more
+/// branches with [`CaseExpr::when`], and finish with [`CaseExpr::otherwise`], which gives the value of the
+/// rows that no branch matches.
+///
+/// Every database compiles it to the same `case when .. then .. else .. end`, and each row takes
+/// the value of the first branch whose condition holds. A condition that is NULL doesn't hold. The
+/// values may be columns, bound values, subqueries, or other expressions, so you may select,
+/// filter, group, and order by the result. Give the branches values of the same type, as SQL
+/// requires; PostgreSQL rejects a `case` that mixes, say, text and integers.
+///
+/// ```
+/// use laravel::db::{self, col};
+///
+/// // Order posts by the member's name when a member wrote them, or else by the guest's name...
+/// let member = db::table("users").select(["name"]).filter(col("users.id").eq(col("posts.user_id")));
+/// let author = db::when(col("posts.user_id").is_not_null(), member).otherwise(col("posts.guest_name"));
+/// let posts = db::table("posts").order_by(author.asc());
+///
+/// let labeled = db::table("orders").select((
+///     "id",
+///     db::when(col("total").ge(1000), "large")
+///         .when(col("total").ge(100), "medium")
+///         .otherwise("small")
+///         .alias("size"),
+/// ));
+/// ```
+pub fn when(condition: impl Into<Condition>, value: impl IntoExpr) -> CaseExpr {
+    CaseExpr {
+        branches: vec![(condition.into(), value.into_expr())],
+    }
+}
+
+/// A `case` expression that [`when`] starts. It becomes an [`Expr`] once
+/// [`otherwise`](Self::otherwise) gives the value of the rows that no branch matches.
+#[derive(Clone, Debug)]
+#[must_use = "a `case` expression needs `otherwise` to become an `Expr`"]
+pub struct CaseExpr {
+    branches: Vec<(Condition, Expr)>,
+}
+
+impl CaseExpr {
+    /// Add a branch whose value is `value` in the rows where `condition` holds and no earlier
+    /// branch's condition does.
+    pub fn when(mut self, condition: impl Into<Condition>, value: impl IntoExpr) -> Self {
+        self.branches.push((condition.into(), value.into_expr()));
+        self
+    }
+
+    /// Finish the expression, with `value` for the rows that no branch matches. Pass
+    /// `None::<String>` or another `None` for NULL.
+    pub fn otherwise(self, value: impl IntoExpr) -> Expr {
+        Expr(ExprKind::Case(self.branches, Box::new(value.into_expr())))
+    }
+}
+
 /// Search `columns` for `terms` with a full-text search, as a condition for `filter`.
 ///
 /// The columns need a full-text index. PostgreSQL, MySQL, and MariaDB run the search, each with
@@ -598,6 +653,13 @@ impl Requalify<'_> {
                 order.iter_mut().for_each(|order| self.expr(&mut order.expr));
             }
             ExprKind::Sequence(matches) => matches.iter_mut().for_each(|condition| self.condition(condition)),
+            ExprKind::Case(branches, otherwise) => {
+                for (condition, value) in branches {
+                    self.condition(condition);
+                    self.expr(value);
+                }
+                self.expr(otherwise);
+            }
             ExprKind::Value(_)
             | ExprKind::Excluded(_)
             | ExprKind::Null
@@ -708,6 +770,8 @@ pub(crate) enum ExprKind {
     /// `case when matches[0] then 0 when .. else matches.len() end`, the position of the first
     /// condition a row meets.
     Sequence(Vec<Condition>),
+    /// `case when branches[0].0 then branches[0].1 when .. else otherwise end`, from [`when`].
+    Case(Vec<(Condition, Expr)>, Box<Expr>),
     /// `row_number() over (partition by .. order by ..)`.
     RowNumber(Vec<Expr>, Vec<Order>),
     Raw(Raw),
@@ -807,6 +871,12 @@ impl Expr {
             | ExprKind::Prefix(expr, _) => expr.has_subquery(),
             ExprKind::Condition(condition) => condition.has_subquery(),
             ExprKind::Sequence(conditions) => conditions.iter().any(Condition::has_subquery),
+            ExprKind::Case(branches, otherwise) => {
+                branches
+                    .iter()
+                    .any(|(condition, value)| condition.has_subquery() || value.has_subquery())
+                    || otherwise.has_subquery()
+            }
             ExprKind::Column(_)
             | ExprKind::Json(_)
             | ExprKind::Value(_)

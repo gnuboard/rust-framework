@@ -45,7 +45,7 @@ pub use laravel_database::db::{
 };
 #[doc(inline)]
 pub use laravel_database::db::{
-    AfterCommitError, AssertSqlSafe, Binding, Builder, ColumnIndex, Condition, Connection, DatabaseError,
+    AfterCommitError, AssertSqlSafe, Binding, Builder, CaseExpr, ColumnIndex, Condition, Connection, DatabaseError,
     DatabaseManager, Decode, Direction, Driver, Embed, EncodedJson, ErrorKind, Expr, FromRow, InOrderOfColumn,
     IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows, IntoSelections, IntoUpdates, IntoVector, Json,
     JsonElement, Literal, Migrations, MultipleRecordsFound, Nullable, Order, OrderColumn, Query, QueryError, QueryInfo,
@@ -54,7 +54,7 @@ pub use laravel_database::db::{
     Values, Vector, after_commit, all, any, any_present, begin, col, connection, default_connection, excluded, exists,
     expr, in_transaction, is_check_violation, is_foreign_key_violation, is_lost_connection, is_unique_violation,
     listen, manager, migrate, observe_transaction, query, random, raw, schema, search, seeder, show_bound_values, sub,
-    table, transaction, transaction_with_attempts, union, union_all, using_connection, vector,
+    table, transaction, transaction_with_attempts, union, union_all, using_connection, vector, when,
 };
 /// A struct whose fields are columns of a model's table, re-exported here beside its derive.
 #[doc(inline)]

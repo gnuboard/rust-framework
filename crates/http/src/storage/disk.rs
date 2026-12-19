@@ -568,6 +568,32 @@ impl Disk {
         crate::error::returned_here(async move { Ok(!self.exists(path).await?) })
     }
 
+    /// Whether the disk's bucket exists and the disk's credentials may reach it, as S3's
+    /// `HeadBucket` request answers. Use it to check a disk's settings, such as before saving
+    /// them, without reading or writing a file. The check ignores the disk's prefix. A
+    /// read-through disk checks the bucket of its primary, where it writes, and a
+    /// [fake](super::fake) disk always has its bucket.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::storage;
+    ///
+    /// if !storage::disk("s3")?.bucket_exists().await? {
+    ///     // Ask an administrator to create the bucket...
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails for a local disk, which has no bucket, and when the bucket gives another answer than
+    /// that it exists or doesn't, such as when the credentials are wrong or may not reach it, or
+    /// when the bucket can't be reached at all.
+    #[track_caller]
+    pub fn bucket_exists(&self) -> impl Future<Output = Result<bool>> + Send {
+        crate::error::returned_here(async move { self.write_store().bucket_exists().await })
+    }
+
     /// The filesystem path of `path` on a local disk, for a tool that needs a real file, such as
     /// an image library or a command-line program. An empty `path` is the disk's root. Returns
     /// `None` for a disk that isn't local, such as an S3 bucket. A read-through disk gives its
@@ -1093,6 +1119,23 @@ impl Store {
 
     async fn directory_exists(&self, path: &str) -> Result<bool> {
         on_driver!(self, driver => driver.directory_exists(path).await)
+    }
+
+    /// A local disk has no bucket, but a fake one stands in for a disk that may have one.
+    async fn bucket_exists(&self) -> Result<bool> {
+        match self {
+            Self::Local(local) if local.fake.is_some() => Ok(true),
+            Self::Local(_) => Err(error::unsupported("a local disk has no bucket to check")),
+            #[cfg(feature = "s3")]
+            Self::S3(s3) => s3
+                .bucket_exists()
+                .await
+                .map_err(|error| self.failed("reach", "", error)),
+            Self::LaravelCloud(cloud) => cloud
+                .bucket_exists()
+                .await
+                .map_err(|error| self.failed("reach", "", error)),
+        }
     }
 
     async fn delete_directory(&self, path: &str) -> Result<()> {

@@ -257,6 +257,15 @@ impl LaravelCloud {
 }
 
 impl Bucket for LaravelCloud {
+    async fn bucket_exists(&self) -> Result<bool> {
+        // `send` reads a `404` answer to `HEAD` as a missing object, which here is the bucket...
+        match self.send(Method::HEAD, "", &[], HeaderMap::new(), Bytes::new()).await {
+            Ok(_) => Ok(true),
+            Err(error) if error.is::<super::NotFound>() => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn head(&self, key: &str) -> Result<Head> {
         let response = self
             .send(Method::HEAD, key, &[], HeaderMap::new(), Bytes::new())
@@ -623,6 +632,17 @@ mod tests {
             sign(SECRET, "us-east-1", DATE, &Method::GET, &url, &host, "UNSIGNED-PAYLOAD").1,
             "aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
         );
+    }
+
+    #[tokio::test]
+    async fn buckets_are_checked_with_a_signed_head_of_the_bucket() {
+        for (status, exists) in [(200, Some(true)), (404, Some(false)), (403, None)] {
+            let (endpoint, requests) = super::super::bucket::answering(status).await;
+            let cloud = LaravelCloud::new(LaravelCloudDisk::new("reports", endpoint, "key", SECRET));
+
+            assert_eq!(cloud.bucket_exists().await.ok(), exists, "{status}");
+            assert_eq!(*requests.lock().unwrap(), ["HEAD /reports HTTP/1.1"], "{status}");
+        }
     }
 
     #[test]

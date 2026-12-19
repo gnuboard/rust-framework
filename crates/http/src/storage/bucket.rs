@@ -53,6 +53,10 @@ pub(super) struct ListPage {
 /// A bucket's requests. A missing object fails [`head`](Self::head) and [`get`](Self::get) with
 /// [`NotFound`](super::NotFound).
 pub(super) trait Bucket: Clone + Send + Sync + 'static {
+    /// Sends S3's `HeadBucket` request: `true` when the bucket answers, `false` when it doesn't
+    /// exist, and an error for any other answer, such as denied access.
+    fn bucket_exists(&self) -> impl Future<Output = Result<bool>> + Send;
+
     fn head(&self, key: &str) -> impl Future<Output = Result<Head>> + Send;
 
     fn get(&self, key: &str, range: Option<&Range>) -> impl Future<Output = Result<Object>> + Send;
@@ -280,6 +284,41 @@ pub(super) fn backend(error: impl std::error::Error + Send + Sync + 'static) -> 
 
 pub(super) fn invalid_response(reason: &str) -> Error {
     backend(std::io::Error::other(format!("the bucket {reason}")))
+}
+
+/// A server that answers every request with `status` and an empty body, for tests of a driver's
+/// requests. Returns the server's URL and the request lines it has received.
+#[cfg(test)]
+pub(super) async fn answering(status: u16) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let received = std::sync::Arc::clone(&requests);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            let mut buffer = [0; 1024];
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                match socket.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => head.extend_from_slice(&buffer[..read]),
+                }
+            }
+            let line = String::from_utf8_lossy(&head)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            received.lock().unwrap().push(line);
+            let response = format!("HTTP/1.1 {status} Answer\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    (url, requests)
 }
 
 #[cfg(test)]

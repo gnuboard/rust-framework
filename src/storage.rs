@@ -83,9 +83,9 @@ pub(crate) use laravel_http::storage::*;
 #[doc(inline)]
 pub use laravel_http::storage::{
     ByteStream, Bytes, Contents, Disk, EntryStream, FakeDisk, FileResponse, InvalidPath, Metadata, NotFound, ReadFile,
-    SignedRequest, StorageManager, TooLarge, WriteOptions, all_directories, all_files, build, copy, default_disk,
-    delete, delete_directory, directories, directory_exists, disk, download, exists, fake, fake_from_now, files, get,
-    get_with_limit, json, last_modified, make_directory, manager, metadata, mime_type, missing, move_to, path, put,
-    put_file, put_file_as, read_stream, response, size, temporary_upload_url, temporary_upload_url_with_type,
-    temporary_url, url, write_stream,
+    SignedRequest, StorageManager, TooLarge, WriteOptions, all_directories, all_files, bucket_exists, build, copy,
+    default_disk, delete, delete_directory, directories, directory_exists, disk, download, exists, fake, fake_from_now,
+    files, get, get_with_limit, json, last_modified, make_directory, manager, metadata, mime_type, missing, move_to,
+    path, put, put_file, put_file_as, read_stream, response, size, temporary_upload_url,
+    temporary_upload_url_with_type, temporary_url, url, write_stream,
 };

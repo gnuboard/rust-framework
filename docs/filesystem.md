@@ -202,6 +202,26 @@ filesystems.add_disk(
 
 The `timeout` limit applies to each individual request attempt (the AWS SDK retries timed-out attempts automatically) and includes the time spent uploading a file's contents, so choose a value large enough for your biggest uploads.
 
+<a name="checking-the-bucket"></a>
+#### Checking the bucket
+
+To check a disk's settings without reading or writing a file, such as before an administrator saves them, call `bucket_exists`. It sends S3's `HeadBucket` request on S3 and Laravel Cloud disks and returns `true` when the bucket answers or `false` when the bucket doesn't exist. Wrong credentials, denied access, and an endpoint that can't be reached are errors:
+
+```rust
+use laravel::storage;
+use laravel::config::filesystems::S3Disk;
+
+let disk = storage::build(S3Disk::new("acme-documents", "eu-west-1").credentials(key, secret))?;
+
+match disk.bucket_exists().await {
+    Ok(true) => { /* The settings work... */ }
+    Ok(false) => { /* The bucket doesn't exist... */ }
+    Err(error) => { /* The bucket can't be reached with these settings... */ }
+}
+```
+
+The check ignores the disk's prefix. A read-through disk checks the bucket of its primary, a [fake](#testing) disk always has its bucket, and a local disk fails, since it has no bucket.
+
 <a name="read-through-disks"></a>
 ### Read-through disks
 

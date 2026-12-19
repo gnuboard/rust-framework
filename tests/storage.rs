@@ -1161,6 +1161,50 @@ mod bucket_protocol {
     }
 
     #[laravel::test(app = crate::storage::application)]
+    async fn bucket_checks_head_the_writing_bucket_and_need_one(_app: laravel::Application) {
+        for &driver in DRIVERS {
+            let root = tempfile::tempdir().unwrap();
+            let server = Server::start().await;
+            let mut config = Filesystems::default();
+            config.add_disk("primary", driver.config(&server.url, "primary"));
+            config.add_disk("fallback", LocalDisk::new("fallback"));
+            config.add_disk("through", ReadThroughDisk::new("primary", "fallback"));
+            config.add_disk("backwards", ReadThroughDisk::new("fallback", "primary"));
+            config.add_disk("faked", LocalDisk::new("faked"));
+            let manager = StorageManager::new(&config, root.path());
+            let _fake = manager.fake("faked").unwrap();
+
+            assert!(manager.disk("primary").unwrap().bucket_exists().await.unwrap());
+            assert!(manager.disk("through").unwrap().bucket_exists().await.unwrap());
+            let requests: Vec<_> = server
+                .recording
+                .lock()
+                .unwrap()
+                .requests
+                .iter()
+                .map(|(method, uri, _)| {
+                    let path = uri.split('?').next().unwrap();
+                    (method.clone(), path.trim_end_matches('/').to_owned())
+                })
+                .collect();
+            assert_eq!(
+                requests,
+                [
+                    (Method::HEAD, "/primary".to_owned()),
+                    (Method::HEAD, "/primary".to_owned())
+                ]
+            );
+
+            let local = manager.disk("backwards").unwrap().bucket_exists().await.unwrap_err();
+            assert_eq!(
+                local.to_string(),
+                "unsupported storage operation: a local disk has no bucket to check"
+            );
+            assert!(manager.disk("faked").unwrap().bucket_exists().await.unwrap());
+        }
+    }
+
+    #[laravel::test(app = crate::storage::application)]
     async fn read_error_on_existing_primary_never_reads_fallback(_app: laravel::Application) {
         for &driver in DRIVERS {
             let root = tempfile::tempdir().unwrap();
