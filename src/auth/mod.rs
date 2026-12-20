@@ -59,6 +59,8 @@ mod verification;
 
 #[doc(inline)]
 pub use laravel_http::auth::current;
+#[doc(inline)]
+pub use laravel_http::auth::forget_request_user;
 pub(crate) use laravel_http::auth::*;
 #[doc(hidden)]
 pub use laravel_http::auth::{__Page, __PageKind, __VerifiedUser, __authenticated, __private};

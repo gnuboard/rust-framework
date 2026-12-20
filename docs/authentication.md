@@ -26,6 +26,7 @@
 - [Stateless authentication](#request-guards)
     - [Fallback guards](#fallback-guards)
     - [Optional authentication](#optional-authentication)
+    - [Forgetting the request's user](#forgetting-the-request-user)
 - [Events](#events)
 - [Testing](#testing)
 
@@ -702,6 +703,24 @@ route
 route
     .get("/feed", feed::index)
     .middleware(Authenticate::via::<ApiTokens>().or_session().optional());
+```
+
+<a name="forgetting-the-request-user"></a>
+### Forgetting the request's user
+
+Middleware that runs after a request guard can treat the rest of the request as a guest's, as PHP Laravel's `Auth::forgetGuards()` with `$request->setUserResolver(fn () => null)` does, such as when the user the token belongs to has been suspended. `laravel::auth::forget_request_user::<User>(request.extensions_mut())` removes the request guard's user and forgets the request's `Auth<User>`. Later middleware and the handler see a guest through `Auth<User>`, `Authenticated<User>`, `request.user()`, and `request.authenticated()`; throttles count the request by IP address; and the `current_password` rule fails. The session's user stays hidden for the rest of the request too, though on routes with a session the handler can still log a user in:
+
+```rust
+use laravel::auth::RequestUser;
+
+#[middleware]
+async fn suspended_users_are_guests(mut request: Request, next: Next) -> laravel::Result<Response> {
+    if request.user::<User>().await?.is_some_and(|user| user.suspended) {
+        laravel::auth::forget_request_user::<User>(request.extensions_mut());
+    }
+
+    Ok(next.run(request).await)
+}
 ```
 
 <a name="events"></a>

@@ -3600,3 +3600,146 @@ async fn validate_works_on_stateless_routes() {
         .assert_internal_server_error()
         .assert_see("`Auth::attempt` needs a session");
 }
+
+/// Leaves the rest of the request without a user, as middleware that downgrades an inactive user
+/// on a public route does.
+struct ForgetUser;
+
+impl laravel::http::Middleware for ForgetUser {
+    async fn handle(
+        &self,
+        mut request: Request,
+        next: laravel::http::Next,
+    ) -> laravel::Result<laravel::http::Response> {
+        laravel::auth::forget_request_user::<User>(request.extensions_mut());
+
+        Ok(next.run(request).await)
+    }
+}
+
+#[tokio::test]
+async fn forgetting_the_request_user_leaves_a_guest_for_the_rest_of_the_request() {
+    async fn user_from_request(request: Request) -> laravel::Result<String> {
+        Ok(match request.user::<User>().await? {
+            Some(user) => format!("user:{}", user.email),
+            None => "guest".to_owned(),
+        })
+    }
+
+    async fn confirm_password(Valid(form): Valid<UpdatePassword>) -> NoContent {
+        let _ = form;
+        NoContent
+    }
+
+    let users = Arc::new(Users::default());
+    let app = configure(&users)
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route
+                    .middleware(Authenticate::via::<EmailTokens>().optional())
+                    .middleware(WarmUserCache)
+                    .middleware(ForgetUser)
+                    .group(|route| {
+                        route.get("/forgotten/auth", maybe_me);
+                        route.get("/forgotten/extracted", greeting);
+                        route.get("/forgotten/request", user_from_request);
+                        route.get("/forgotten/logged-in", logged_in);
+                        route.get("/forgotten/required", me);
+                        route.post("/forgotten/password", confirm_password);
+                        route
+                            .get("/forgotten/limited", maybe_me)
+                            .middleware(laravel::http::middleware::Throttle::per_minute(1));
+                    });
+                route
+                    .get("/kept/auth", maybe_me)
+                    .middleware(Authenticate::via::<EmailTokens>());
+            });
+            routing.web(|route| {
+                route
+                    .middleware(Authenticate::via::<EmailTokens>().or_session().optional())
+                    .middleware(ForgetUser)
+                    .group(|route| {
+                        route.get("/forgotten/session", maybe_me);
+                        route.get("/forgotten/session-logged-in", logged_in);
+                        route.post("/forgotten/sessions/{email}", log_in_by_email);
+                    });
+            });
+        })
+        .create();
+    let password = app.scope(async || hash::make("secret-password").await).await.unwrap();
+    users.add("taylor@example.com", Some(password));
+    users.add("abigail@example.com", None);
+
+    // The request guard authenticates the token on its own...
+    app.get("/api/kept/auth")
+        .token("taylor@example.com")
+        .await
+        .assert_ok()
+        .assert_see("user:taylor@example.com");
+
+    // ...but after `forget`, `Auth<User>`, `Option<Authenticated<User>>`, `request.user()`, and
+    // `request.authenticated()` see a guest, though middleware loaded the user before `forget`.
+    for (path, guest) in [
+        ("/api/forgotten/auth", "guest"),
+        ("/api/forgotten/extracted", "Hello, guest"),
+        ("/api/forgotten/request", "guest"),
+        ("/api/forgotten/logged-in", "false"),
+    ] {
+        app.get(path)
+            .token("taylor@example.com")
+            .await
+            .assert_ok()
+            .assert_see(guest)
+            .assert_dont_see("taylor@example.com");
+    }
+    app.get("/api/forgotten/required")
+        .token("taylor@example.com")
+        .await
+        .assert_unauthorized();
+
+    // The `current_password` rule no longer checks against the forgotten user's password...
+    app.post("/api/forgotten/password")
+        .token("taylor@example.com")
+        .json(json!({ "current_password": "secret-password", "password": "new-password" }))
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[("current_password", "The password is incorrect.")])
+        .assert_valid(&["password"]);
+
+    // ...and throttles count the request by IP address, as a guest's, not by the user's ID.
+    app.get("/api/forgotten/limited")
+        .token("taylor@example.com")
+        .with_ip([203, 0, 113, 1])
+        .await
+        .assert_ok()
+        .assert_see("guest");
+    app.get("/api/forgotten/limited")
+        .with_ip([203, 0, 113, 1])
+        .await
+        .assert_status(429);
+    app.get("/api/forgotten/limited")
+        .token("taylor@example.com")
+        .with_ip([203, 0, 113, 2])
+        .await
+        .assert_ok();
+
+    // On a route with a session, the session's user stays forgotten for this request, though the
+    // route's request guard falls back to the session, but the handler can still log a user in
+    // through the session guard.
+    let session = app.post("/sessions/taylor@example.com").await;
+    app.get("/forgotten/session")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see("guest");
+    app.get("/forgotten/session-logged-in")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see("false");
+    app.post("/forgotten/sessions/abigail@example.com")
+        .token("taylor@example.com")
+        .await
+        .assert_redirect_to("/dashboard")
+        .assert_authenticated_as(&users.get("abigail@example.com"));
+}

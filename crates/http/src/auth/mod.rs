@@ -32,6 +32,14 @@ pub use self::confirm::RequirePassword;
 pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
 #[doc(hidden)]
 pub use self::guard::{AuthCache, RequestUser};
+
+/// Forgets the request's user for the rest of the request, as PHP Laravel's `Auth::forgetGuards()`
+/// with `$request->setUserResolver(fn () => null)` does. Returns whether there was a user to forget.
+///
+/// See [`RequestUser::forget`] for what later middleware and the handler see.
+pub fn forget_request_user<U: Authenticatable>(extensions: &mut http::Extensions) -> bool {
+    RequestUser::<U>::forget(extensions)
+}
 use self::guard::{ErasedGuestUser, ErasedRequestUser};
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;

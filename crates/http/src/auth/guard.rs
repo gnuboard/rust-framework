@@ -155,6 +155,12 @@ impl<U> fmt::Debug for RequestUser<U> {
 #[derive(Clone)]
 struct GuestUser<U>(std::marker::PhantomData<fn() -> U>);
 
+/// Marks that [`RequestUser::forget`] left the request without a user of type `U`, so a later
+/// [`Auth<U>`] starts as a guest, whether or not the route has a session. Unlike [`GuestUser`], it
+/// keeps the session guard on routes with a session, so the handler can still log a user in.
+#[derive(Clone)]
+struct ForgottenUser<U>(std::marker::PhantomData<fn() -> U>);
+
 /// The [`RequestUser`] without its type, for code that doesn't know the user type, such as
 /// [`Throttle`](crate::http::middleware::Throttle) and the `current_password` validation rule.
 #[derive(Clone)]
@@ -164,8 +170,9 @@ pub(crate) struct ErasedRequestUser {
     pub(crate) password: Option<PasswordHash>,
 }
 
-/// The [`GuestUser`] without its type, so stateless validation rules can tell a route protected by
-/// an optional [`RequestGuard`](super::RequestGuard) from one with no guard at all.
+/// The [`GuestUser`] or [`ForgottenUser`] without its type, so stateless validation rules can tell
+/// a route protected by an optional [`RequestGuard`](super::RequestGuard), or a request whose user
+/// [`RequestUser::forget`] forgot, from one with no guard at all.
 #[derive(Clone, Copy)]
 pub(crate) struct ErasedGuestUser {
     pub(crate) user_type: &'static str,
@@ -196,6 +203,65 @@ impl<U: Authenticatable> RequestUser<U> {
         let removed_guest = Self::clear_guest(extensions);
 
         removed_user || removed_guest
+    }
+
+    /// Leaves the rest of the request without a user of type `U`, as PHP Laravel's
+    /// `Auth::forgetGuards()` followed by `$request->setUserResolver(fn () => null)` does. Returns
+    /// whether a request guard's user, a guest mark, or the request's [`Auth<U>`] was there to
+    /// forget.
+    ///
+    /// Middleware calls it after a request guard has run, to treat the request as a guest's from
+    /// then on, such as when the user that the guard found may no longer use the application.
+    /// `forget` removes the request guard's or [`acting_as`](Self::acting_as) user for `U`,
+    /// forgets the request's [`Auth<U>`], and leaves the context without a user, so later:
+    ///
+    /// - [`Auth<U>`], [`Authenticated<U>`], and [`Request::user`] see a guest, even on routes that
+    ///   start a session after this, and even when the session holds a user;
+    /// - [`Request::authenticated`], [`Throttle`](crate::http::middleware::Throttle), and the
+    ///   `current_password` validation rule see a guest, so throttles count the request by IP
+    ///   address;
+    /// - on routes with a session, the handler can still log a user in through [`Auth<U>`], and
+    ///   that user is the request's user from then on.
+    ///
+    /// A request guard that runs after `forget` and finds a user makes that user the request's
+    /// user again. An `Auth<U>` that code took before `forget` and still holds keeps its user;
+    /// call [`Auth::forget_user`] on it too. An `Auth<U>` that code takes after `forget` but before
+    /// a later middleware starts the session keeps no session guard, as on any route without a
+    /// session, so call `forget` again after the session starts when the handler should log users
+    /// in. `forget` leaves the request's headers alone, so remove a bearer token yourself when a
+    /// later request guard shouldn't read it again.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::Authenticatable;
+    /// # use laravel::hash::PasswordHash;
+    /// # #[derive(Clone)] struct User;
+    /// # impl Authenticatable for User {
+    /// #     type Id = u64;
+    /// #     fn auth_id(&self) -> u64 { 1 }
+    /// #     fn auth_password(&self) -> Option<&PasswordHash> { None }
+    /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// use laravel::http::{Next, Request, Response, middleware};
+    ///
+    /// #[middleware]
+    /// async fn treat_as_guest(mut request: Request, next: Next) -> laravel::Result<Response> {
+    ///     laravel::auth::forget_request_user::<User>(request.extensions_mut());
+    ///
+    ///     Ok(next.run(request).await)
+    /// }
+    /// ```
+    pub fn forget(extensions: &mut http::Extensions) -> bool {
+        let removed = Self::clear(extensions);
+        extensions.insert(ForgottenUser::<U>(std::marker::PhantomData));
+        extensions.insert(ErasedGuestUser {
+            user_type: std::any::type_name::<U>(),
+        });
+        let forgot_auth = AuthCache::of(extensions).is_some_and(|cache| cache.forget::<U>());
+        if removed || forgot_auth {
+            super::current::forget_user();
+        }
+
+        removed || forgot_auth
     }
 
     /// Marks `U` as a guest from an optional request guard, replacing any earlier request-guard
@@ -249,10 +315,13 @@ impl AuthCache {
     }
 
     /// Forgets the `Auth` for `U`, so the next `Auth` sees the user that a request guard found.
-    pub(crate) fn forget<U: Authenticatable>(&self) {
+    /// Returns whether there was one.
+    pub(crate) fn forget<U: Authenticatable>(&self) -> bool {
         let removed = self.lock().remove::<Auth<U>>();
+        let forgot = removed.is_some();
         // Drop the `Auth` after the lock, since it can hold the last copy of a loaded user...
         drop(removed);
+        forgot
     }
 }
 
@@ -498,6 +567,7 @@ impl<U: Authenticatable> Auth<U> {
         let registry = services.resolve::<Registry>().await?;
         let preset = extensions.get::<RequestUser<U>>().map(|user| user.user.clone());
         let guest = preset.is_none() && extensions.get::<GuestUser<U>>().is_some();
+        let forgotten = preset.is_none() && extensions.get::<ForgottenUser<U>>().is_some();
 
         let definition = registry.find::<U>();
         let lazy_provider = |definition: Arc<Definition<U>>| LazyProvider {
@@ -519,7 +589,8 @@ impl<U: Authenticatable> Auth<U> {
                 remember_for: registry.remember_for,
                 rejects_changed_passwords: !registry.password_check_in_middleware,
             }),
-            (definition, _) if preset.is_some() => Guard::Request(definition.map(lazy_provider)),
+            // A forgotten user leaves a guest even without a session...
+            (definition, _) if preset.is_some() || forgotten => Guard::Request(definition.map(lazy_provider)),
             (None, _) => return Err(super::no_session_guard::<U>()),
             (Some(definition), None) => Guard::Stateless(lazy_provider(definition)),
         };
@@ -530,7 +601,7 @@ impl<U: Authenticatable> Auth<U> {
         }
         let user = match preset {
             Some(user) => Loaded::User(Arc::new(user)),
-            None if guest => Loaded::Guest,
+            None if guest || forgotten => Loaded::Guest,
             None => Loaded::NotYet,
         };
 
