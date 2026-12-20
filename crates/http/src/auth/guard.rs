@@ -121,6 +121,17 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
             Ok(auth.current().password_changed)
         })
     }
+
+    fn logout_current_device<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            let auth = Auth::<U>::of(request.parts()).await?;
+            if auth.user().await?.is_some() {
+                auth.logout_current_device().await?;
+            }
+
+            Ok(())
+        })
+    }
 }
 
 /// A user that a source other than the session authenticated for this request. The source is
@@ -327,6 +338,9 @@ struct Stateful<U: Authenticatable> {
     cookies: Option<QueuedCookies>,
     remembered: Option<Remembered<U::Id>>,
     remember_for: Duration,
+    /// Whether a login from before a password change logs nobody in. When it is `false`, the
+    /// guard logs the user in and leaves rejecting the login to `AuthenticateSession`.
+    rejects_changed_passwords: bool,
 }
 
 /// What a request knows about its user. Once the request learns the user's remember token, it
@@ -336,7 +350,7 @@ struct Current<U> {
     remember_token: Option<String>,
     via_remember: bool,
     /// Whether the session or the remember cookie held a login from before the user's password
-    /// changed, which logged nobody in.
+    /// changed. It logged nobody in, unless the guard leaves that check to `AuthenticateSession`.
     password_changed: bool,
 }
 
@@ -503,6 +517,7 @@ impl<U: Authenticatable> Auth<U> {
                 cookies: extensions.get::<QueuedCookies>().cloned(),
                 remembered: Self::read_remember_cookie(parts),
                 remember_for: registry.remember_for,
+                rejects_changed_passwords: !registry.password_check_in_middleware,
             }),
             (definition, _) if preset.is_some() => Guard::Request(definition.map(lazy_provider)),
             (None, _) => return Err(super::no_session_guard::<U>()),
@@ -942,7 +957,8 @@ impl<U: Authenticatable> Auth<U> {
 
     /// Loads the user from the session or, failing that, from the remember cookie, and keeps a
     /// user it finds. A session or cookie with a stale password fingerprint logs nobody in, and
-    /// `load` removes it.
+    /// `load` removes it, unless the guard leaves that check to `AuthenticateSession`: then it
+    /// logs the user in and notes the password change for the middleware.
     async fn load(&self) -> Result<Option<U>> {
         let state = match &self.0.guard {
             Guard::Session(state) => state,
@@ -958,6 +974,10 @@ impl<U: Authenticatable> Auth<U> {
         if let Some(stored) = state.session.get::<Stored<U::Id>>(SESSION_KEY) {
             let user = match state.provider.find(&stored.id).await? {
                 Some(user) if fingerprint_matches(state, &user, &stored.fingerprint) => user,
+                Some(user) if !state.rejects_changed_passwords => {
+                    self.current().password_changed = true;
+                    user
+                }
                 stale => {
                     state.session.invalidate()?;
                     self.forget_remember_cookie(state);
@@ -994,7 +1014,7 @@ impl<U: Authenticatable> Auth<U> {
                 self.current().password_changed = true;
             }
 
-            remembered_user && unchanged
+            remembered_user && (unchanged || !state.rejects_changed_passwords)
         });
 
         match user {

@@ -287,7 +287,9 @@ pub trait Authenticatable: Clone + Send + Sync + 'static {
     /// password, such as one who signs in through another service, can't log in with a password.
     ///
     /// The session and the remember cookie keep a fingerprint of the hash. When the hash changes,
-    /// every session and remember cookie made before the change stops working.
+    /// every session and remember cookie made before the change stops working, or, after
+    /// [`AuthConfig::check_password_changes_in_middleware`], stops working on routes with
+    /// [`AuthenticateSession`].
     fn auth_password(&self) -> Option<&PasswordHash>;
 
     /// The token that the user's remember cookies hold, if the user has one.
@@ -559,6 +561,7 @@ pub struct AuthConfig {
     marks: pages::Marks,
     shares_user: bool,
     remember_for: Option<Duration>,
+    password_check_in_middleware: bool,
 }
 
 /// Resolves a guard's provider from the container.
@@ -656,6 +659,31 @@ impl AuthConfig {
         self
     }
 
+    /// Leaves logging out a session or remember cookie from before a password change to
+    /// [`AuthenticateSession`], as PHP Laravel's session guard does.
+    ///
+    /// By default the session guard compares the password fingerprint that the session and the
+    /// remember cookie keep on every request, and a login made before the user's password changed
+    /// logs nobody in. With this setting the guard still logs the user in, and only a route with
+    /// `AuthenticateSession` logs them out and rejects the request. PHP Laravel only makes that
+    /// check in its `auth.session` middleware, so an application that leaves the middleware out,
+    /// as many do, keeps a user logged in when their password changes in another request.
+    ///
+    /// [`Auth::update_password`] still gives the current session a new fingerprint, and the
+    /// `database` and `memory` session drivers still delete the user's other stored sessions. A
+    /// remember cookie from before the change, though, logs its user in again unless the route has
+    /// `AuthenticateSession`, as with PHP Laravel's `logoutOtherDevices`.
+    ///
+    /// ```no_run
+    /// laravel::Application::configure().with_auth(|auth, _| {
+    ///     auth.check_password_changes_in_middleware();
+    /// });
+    /// ```
+    pub fn check_password_changes_in_middleware(&mut self) -> &mut Self {
+        self.password_check_in_middleware = true;
+        self
+    }
+
     #[doc(hidden)]
     pub fn __page<H: RouteHandler<T>, T>(&mut self, kind: __PageKind, handler: H, location: &'static str) {
         self.marks.mark(kind, HandlerId::of(handler), location);
@@ -686,6 +714,7 @@ impl AuthConfigInternals for AuthConfig {
             pages: self.marks.pages,
             shares_user: self.shares_user,
             remember_for: self.remember_for.unwrap_or(guard::DEFAULT_REMEMBER_LIFETIME),
+            password_check_in_middleware: self.password_check_in_middleware,
         };
 
         Ok((registry, problems))
@@ -698,6 +727,7 @@ impl fmt::Debug for AuthConfig {
             .field("session", &self.guard.as_ref().map(|guard| guard.user_type()))
             .field("pages", &self.marks.pages)
             .field("remember_for", &self.remember_for)
+            .field("password_check_in_middleware", &self.password_check_in_middleware)
             .finish()
     }
 }
@@ -709,6 +739,8 @@ pub struct Registry {
     /// Whether guards set the context's current user.
     shares_user: bool,
     remember_for: Duration,
+    /// Whether only [`AuthenticateSession`] rejects a login from before a password change.
+    password_check_in_middleware: bool,
 }
 
 impl fmt::Debug for Registry {
@@ -835,8 +867,13 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
     ) -> BoxFuture<'a, Result<bool>>;
 
     /// Whether the request's session or remember cookie logged in a user whose password has
-    /// changed since, so the guard didn't log them in.
+    /// changed since. By default the guard then didn't log them in; after
+    /// [`AuthConfig::check_password_changes_in_middleware`] it did.
     fn password_changed<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<bool>>;
+
+    /// Logs the request's user out of the current device, as [`Auth::logout_current_device`]
+    /// does, if the guard logged a user in.
+    fn logout_current_device<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<()>>;
 }
 
 /// The ID of the request's user, as JSON, and the column that holds it, for code that doesn't know

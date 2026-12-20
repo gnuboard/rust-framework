@@ -114,6 +114,11 @@ async fn confirm(request: Request) -> laravel::Result<&'static str> {
 }
 
 fn app(users: &Arc<Users>) -> Application {
+    app_with(users, false)
+}
+
+/// The application, with the password check left to `AuthenticateSession` when `in_middleware`.
+fn app_with(users: &Arc<Users>, in_middleware: bool) -> Application {
     let users = Arc::clone(users);
 
     Application::configure()
@@ -121,8 +126,11 @@ fn app(users: &Arc<Users>) -> Application {
         .with_services(move |app| {
             app.instance_as(users);
         })
-        .with_auth(|auth, _| {
+        .with_auth(move |auth, _| {
             auth.session::<Users>();
+            if in_middleware {
+                auth.check_password_changes_in_middleware();
+            }
         })
         .with_routing(|routing, _| {
             routing.web(|route| {
@@ -277,6 +285,53 @@ async fn a_session_from_before_a_password_change_is_rejected_where_the_check_run
         .await
         .assert_ok()
         .assert_see("guest");
+}
+
+#[tokio::test]
+async fn a_password_change_logs_out_only_where_the_check_runs_when_the_guard_leaves_it_to_the_middleware() {
+    let users = Arc::new(Users::default());
+    let app = app_with(&users, true);
+    let password = app.scope(async || hash::make("secret-password").await).await.unwrap();
+    let taylor = users.add("taylor@example.com", Some(password));
+    let change_password = async |password: &str| {
+        let hash = app.scope(async || hash::make(password).await).await.unwrap();
+        users.update(taylor.id, |user| user.password = Some(hash));
+    };
+
+    let session = app.post("/sessions/taylor@example.com").await;
+    change_password("changed-elsewhere").await;
+
+    // Without the check, the session keeps its user, as PHP Laravel's does...
+    app.get("/open")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see("taylor@example.com");
+    app.get("/open")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see("taylor@example.com");
+
+    // The check logs the session out, and it stays logged out...
+    let checked = app.get("/checked").with_cookies_from(&session).await;
+    checked
+        .assert_status(401)
+        .assert_error::<Unauthenticated>()
+        .assert_guest();
+    app.get("/open")
+        .with_cookies_from(&checked)
+        .await
+        .assert_ok()
+        .assert_see("guest");
+
+    // A login after the change passes the check...
+    let session = app.post("/sessions/taylor@example.com").await;
+    app.get("/checked")
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see("taylor@example.com");
 }
 
 #[tokio::test]
