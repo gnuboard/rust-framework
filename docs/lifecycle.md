@@ -9,6 +9,7 @@
     - [Global middleware and routing](#global-middleware-and-routing)
     - [The route](#the-route)
     - [Sending the response](#sending-the-response)
+    - [Deferred callbacks](#deferred-callbacks)
 - [Where your startup code goes](#focus-on-service-providers)
 
 <a name="introduction"></a>
@@ -80,6 +81,32 @@ The matched route runs its middleware, then its handler:
 The response travels back out through the route's middleware in reverse order, so each one may inspect or change it. When a handler returns an error or panics, Laravel [renders the error](errors.md) as a response first. The route's middleware then see an ordinary response, such as a `404` or `500` page, the same as when the handler succeeds.
 
 If a middleware fails or panics instead, the kernel turns that into an error response too. One failing request never takes down the server. Finally, the kernel logs the request with its status and duration and sends the response.
+
+<a name="deferred-callbacks"></a>
+### Deferred callbacks
+
+Some work doesn't need to make the user wait, such as recording analytics or warming a cache. Defer it with `laravel::defer`, and Laravel runs it after the server has sent the response:
+
+```rust
+async fn show(post: Post) -> Response {
+    laravel::defer(move || record_view(post.id));
+
+    post.into_response()
+}
+```
+
+Deferred callbacks run in registration order, in a background task that keeps the request's [context](context.md), so helpers such as `laravel::config()` and the request's context values still work. They run outside any database transaction the handler opened. An error or panic in one callback is reported, and the others still run.
+
+By default, a callback runs only when the response succeeds, with a status below 400. Call `always` to run it after an error response too. Name a callback to replace an earlier one with the same name, or to cancel it with `laravel::defer::forget`:
+
+```rust
+laravel::defer(move || sync_search_index(post.id)).name("search-index").always();
+
+// Later in the same request...
+laravel::defer::forget("search-index");
+```
+
+Console commands and queued jobs defer callbacks the same way. They run when the command exits with code `0` or the job doesn't fail, or in every case with `always`. A job run with `dispatch_sync` or on a `sync` connection hands its deferred callbacks to the code that dispatched it. [`context::on_finish`](context.md) is different: its callbacks run before the response is sent.
 
 <a name="focus-on-service-providers"></a>
 ## Where your startup code goes

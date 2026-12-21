@@ -23,6 +23,10 @@
 pub enum RuleError {
     /// The field is invalid. The string is the message to show for the field.
     Invalid(String),
+    /// The field is invalid for several reasons, each with its message, in order. An empty list
+    /// rejects nothing. [`RuleError::invalid_all`] and [`Field::reject_all`](super::Field::reject_all)
+    /// return it.
+    InvalidAll(Vec<String>),
     /// The check couldn't run, such as when the database is unavailable.
     Failed(crate::Error),
 }
@@ -32,6 +36,33 @@ impl RuleError {
     /// `:attribute` stay as they are, so use [`Field::reject`](super::Field::reject) to fill them in.
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid(message.into())
+    }
+
+    /// Returns an error that rejects the field with each of `messages` as written, in order, as a
+    /// PHP Laravel rule that calls `$fail` more than once does. The field gets each message once,
+    /// as it would from several rules. An empty list rejects nothing, as a PHP rule that never
+    /// calls `$fail` passes.
+    ///
+    /// ```
+    /// use laravel::validation::{Field, RuleError, ValidationRule};
+    ///
+    /// struct KnownTags(&'static [&'static str]);
+    ///
+    /// impl ValidationRule for KnownTags {
+    ///     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+    ///         let tags = field.value.and_then(|value| value.as_array()).into_iter().flatten();
+    ///         let unknown: Vec<String> = tags
+    ///             .filter_map(|tag| tag.as_str())
+    ///             .filter(|tag| !self.0.iter().any(|known| known == tag))
+    ///             .map(|tag| format!("The tag {tag} isn't known."))
+    ///             .collect();
+    ///
+    ///         if unknown.is_empty() { Ok(()) } else { Err(RuleError::invalid_all(unknown)) }
+    ///     }
+    /// }
+    /// ```
+    pub fn invalid_all(messages: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self::InvalidAll(messages.into_iter().map(Into::into).collect())
     }
 }
 

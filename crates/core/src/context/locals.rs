@@ -18,4 +18,12 @@ impl Locals {
 
         Arc::clone(value).downcast().expect("a local has its key's type")
     }
+
+    /// The `T` already created, without creating one.
+    pub(crate) fn existing<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        let values = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let value = values.get(&TypeId::of::<T>())?;
+
+        Some(Arc::clone(value).downcast().expect("a local has its key's type"))
+    }
 }

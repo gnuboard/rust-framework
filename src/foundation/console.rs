@@ -146,6 +146,9 @@ impl Application {
                         code
                     }
                 });
+                // Laravel runs deferred callbacks once a command finishes, those marked `always`
+                // even when it fails...
+                crate::defer::__invoke(code == 0).instrument(span.clone()).await;
                 if let Some(finish) = context.finish() {
                     finish.instrument(span.clone()).await;
                 }

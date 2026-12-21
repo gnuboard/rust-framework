@@ -381,7 +381,7 @@ where
                             self.set(Self::Slow(Box::pin(async move {
                                 let response = race_cut_off(&context, async {
                                     finish.await;
-                                    response
+                                    crate::defer::__after_response(response, &context)
                                 })
                                 .await
                                 .unwrap_or_else(stopped);
@@ -390,6 +390,7 @@ where
                             return self.poll(cx);
                         }
 
+                        let response = crate::defer::__after_response(response, context);
                         Poll::Ready(Ok(with_request_id(response, id())))
                     }
                     Poll::Ready(Err(never)) => match never {},
@@ -653,6 +654,8 @@ where
     };
 
     warn_of_dropped_flash(&mut response, &context, &span);
+    // Deferred callbacks start once the server drops the body, after the request's line below...
+    let response = crate::defer::__after_response(response, &context);
 
     let status = response.status().as_u16();
     if has_span {

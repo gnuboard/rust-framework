@@ -127,7 +127,7 @@ impl<J: Job> TestJob<J> {
                 let context = Context::expect("laravel::testing::RunsJobs::job()");
                 let connection = crate::queue::manager().default_connection();
                 let queue = J::options().queue.unwrap_or("default");
-                let ran = match EncodedJob::new(job).map(|job| Payload::new(job, &context.values())) {
+                let mut ran = match EncodedJob::new(job).map(|job| Payload::new(job, &context.values())) {
                     Ok(mut payload) => {
                         payload.debounce_id = None;
                         payload.batch = batch;
@@ -140,6 +140,9 @@ impl<J: Job> TestJob<J> {
                     }
                     Err(error) => Ran::failed(error),
                 };
+                // Run the job's deferred callbacks once it ends, as a worker does...
+                let succeeded = ran.outcome.__succeeded_for_deferred();
+                std::mem::take(&mut ran.__deferred).invoke(succeeded).await;
 
                 TestJobResult {
                     job: J::NAME,

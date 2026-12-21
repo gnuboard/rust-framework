@@ -21,6 +21,7 @@
 - [Check constraints](#check-constraints)
 - [Vector columns](#vector-columns)
 - [Changing large tables](#changing-large-tables)
+- [Creating and dropping databases](#creating-and-dropping-databases)
 - [Inspecting the schema](#inspecting-the-schema)
 
 <a name="introduction"></a>
@@ -537,6 +538,22 @@ tx.schema()
     })
     .await?;
 ```
+
+<a name="creating-and-dropping-databases"></a>
+## Creating and dropping databases
+
+A tool that prepares a database, such as an installer or a test runner, can create and drop whole databases. Connect to the server without selecting a database, and call `create_database` or `drop_database_if_exists`, as PHP Laravel's `Schema::createDatabase` and `Schema::dropDatabaseIfExists` do:
+
+```rust
+let server = db::connection("server")?;
+
+server.schema().drop_database_if_exists("app_testing").await?;
+server.schema().create_database("app_testing").await?;
+```
+
+The name is one quoted identifier, and the connection's table prefix doesn't apply to it. On MySQL and MariaDB, the new database's default character set and collation are the connection's schema options `charset` and `collation`, when set. On PostgreSQL, the `charset` becomes the database's `encoding`, and PostgreSQL can't create or drop a database inside a transaction. Creating a database that exists fails.
+
+On SQLite, a database is a file. The name is its path, relative to the application's base path as a connection's file is. `create_database` writes an empty file there and fails when a file is already at that path (PHP Laravel overwrites it; failing keeps a wrongly named database from being emptied, as on the server databases), and `drop_database_if_exists` deletes the file when it exists. Call them on the connection's schema, not a transaction's.
 
 <a name="inspecting-the-schema"></a>
 ## Inspecting the schema

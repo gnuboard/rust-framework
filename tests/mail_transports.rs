@@ -259,7 +259,7 @@ async fn smtp_reports_what_the_server_refused() {
 }
 
 #[tokio::test]
-async fn smtp_fails_when_the_server_cant_be_reached_or_takes_no_login() {
+async fn smtp_fails_when_the_server_cant_be_reached() {
     // Nothing listens on the port once the listener is gone...
     let unused = TcpListener::bind("127.0.0.1:0")
         .await
@@ -273,14 +273,22 @@ async fn smtp_fails_when_the_server_cant_be_reached_or_takes_no_login() {
             assert!(error.to_string().contains("couldn't be reached"), "{error}");
         })
         .await;
+}
 
-    let (port, _received) = smtp_server(Script::default()).await;
+#[tokio::test]
+async fn smtp_sends_without_a_login_when_the_server_takes_none() {
+    // As PHP Laravel's Symfony transport does, the username is left unused and a warning logged...
+    let (port, received) = smtp_server(Script::default()).await;
     smtp_app(Smtp::new("127.0.0.1", port).credentials("mailer", "s3cret"))
         .scope(async || {
-            let error = mail::to("taylor@laravel.com").send(message()).await.unwrap_err();
-            assert!(error.to_string().contains("doesn't accept a login"), "{error}");
+            mail::to("taylor@laravel.com").send(message()).await.unwrap();
         })
         .await;
+
+    let received = received.await.unwrap();
+    assert_eq!(received[0], "EHLO [127.0.0.1]");
+    assert_eq!(received[1], "MAIL FROM:<orders@acme.test>");
+    assert!(!received.iter().any(|line| line.starts_with("AUTH")), "{received:?}");
 }
 
 #[tokio::test]

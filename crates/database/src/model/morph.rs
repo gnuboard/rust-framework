@@ -1,7 +1,8 @@
 //! Polymorphic relations.
 //!
-//! A `#[morph_to]` field holds one of the models that a `#[morph]` enum lists. The
-//! `#[morph_one]` and `#[morph_many]` relations point back to it.
+//! A `#[morph_to]` field holds one of the models that a `#[morph]` enum lists, or, as an
+//! [`AnyMorph`](super::AnyMorph), any model of the morph map that applications and packages fill
+//! as they boot. The `#[morph_one]` and `#[morph_many]` relations point back to it.
 
 use std::any::{Any, TypeId, type_name};
 use std::borrow::Cow;
@@ -41,6 +42,33 @@ pub trait Morph: Clone + fmt::Debug + Serialize + Send + Sync + Sized + 'static 
     #[doc(hidden)]
     const __VARIANTS: &'static [&'static dyn __MorphVariant<Self>];
 
+    /// Returns the models that the type column may name: the enum's variants, or the models that
+    /// the morph map holds now.
+    #[doc(hidden)]
+    #[must_use]
+    fn __variants() -> Cow<'static, [&'static dyn __MorphVariant<Self>]> {
+        Cow::Borrowed(Self::__VARIANTS)
+    }
+
+    /// Returns the morph name that a type column read from the database holds, or `None` when the
+    /// query should fail because no model has the name.
+    #[doc(hidden)]
+    #[must_use]
+    fn __read_name(name: &str) -> Option<&'static str> {
+        Self::__variants()
+            .iter()
+            .find(|variant| variant.morph_name() == name)
+            .map(|variant| variant.morph_name())
+    }
+
+    /// Returns the value of a relation whose type column names no model of `__variants`, or
+    /// `None` for an enum, whose type column can't hold such a name.
+    #[doc(hidden)]
+    #[must_use]
+    fn __unresolved(_morph: MorphType<Self>, _key: Self::Key) -> Option<Self> {
+        None
+    }
+
     /// Returns the morph name of the model this value holds, such as `post`.
     fn morph(&self) -> MorphType<Self>;
 
@@ -62,7 +90,9 @@ pub trait Variant<N>: From<N> {}
 /// The value is the morph name of one of the models that the `#[morph]` enum `E` lists. A model's
 /// morph name defaults to its struct's name in snake case, such as `blog_post` for `BlogPost`.
 /// `#[model(morph = "..")]` sets a different one. When a query reads a name that no variant of
-/// `E` has, the query fails, so the column never holds a model that the enum doesn't list.
+/// `E` has, the query fails, so the column never holds a model that the enum doesn't list. A
+/// `MorphType<AnyMorph<K>>` column instead reads the names of the models that the morph map holds
+/// and, unless [`enforce_morph_map`](super::enforce_morph_map) is on, any other name too.
 ///
 /// ```no_run
 /// # use laravel::model::{MorphTo, MorphType, model, morph};
@@ -84,7 +114,7 @@ pub struct MorphType<E> {
 }
 
 impl<E> MorphType<E> {
-    const fn named(name: &'static str) -> Self {
+    pub(super) const fn named(name: &'static str) -> Self {
         Self {
             name,
             morph: PhantomData,
@@ -120,7 +150,7 @@ impl<E: Morph> MorphType<E> {
     /// Returns the morph type for `name`, or `None` when `E` lists no model with that name.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
-        E::__VARIANTS
+        E::__variants()
             .iter()
             .find(|variant| variant.morph_name() == name)
             .map(|variant| Self::named(variant.morph_name()))
@@ -175,7 +205,7 @@ impl<'de, E: Morph> Deserialize<'de> for MorphType<E> {
 }
 
 fn unknown<E: Morph>(name: &str) -> String {
-    let names: Vec<String> = E::__VARIANTS
+    let names: Vec<String> = E::__variants()
         .iter()
         .map(|variant| format!("`{}`", variant.morph_name()))
         .collect();
@@ -194,7 +224,9 @@ fn short_name<T>() -> &'static str {
 impl<E: Morph> Decode for MorphType<E> {
     fn decode(row: &Row, index: usize) -> Result<Self> {
         let name = String::decode(row, index)?;
-        Self::parse(&name).ok_or_else(|| crate::Error::msg(unknown::<E>(&name)))
+        E::__read_name(&name)
+            .map(Self::named)
+            .ok_or_else(|| crate::Error::msg(unknown::<E>(&name)))
     }
 }
 
@@ -644,10 +676,11 @@ async fn find<E: Morph>(
     connection: &__Connection,
     location: &'static Location<'static>,
 ) -> Result<Option<E>> {
-    let variant = E::__VARIANTS
-        .iter()
-        .find(|variant| variant.morph_name() == morph.name())
-        .expect("a `MorphType` holds a morph name that its enum lists");
+    let variants = E::__variants();
+    let Some(variant) = variants.iter().find(|variant| variant.morph_name() == morph.name()) else {
+        // Only an open morph type reads a name that no model has...
+        return Ok(E::__unresolved(morph, key));
+    };
     Ok(variant
         .load(vec![key], None, connection, false, location)
         .await?
@@ -749,7 +782,7 @@ where
 }
 
 fn exists_any<K: MorphField>() -> Condition {
-    <K::Enum as Morph>::__VARIANTS
+    <K::Enum as Morph>::__variants()
         .iter()
         .map(|variant| {
             K::TYPE.expr().eq(variant.morph_name()) & variant.exists(<K::Parent as Model>::META.table, K::ID.expr())
@@ -872,17 +905,24 @@ impl<K: MorphField> MorphEager<K> {
     /// Adds `query`, the `RelatedQuery` of `model`, merging it into an earlier query of the model.
     fn add(&mut self, model: TypeId, query: Arc<dyn Any + Send + Sync>) {
         match self.variants.iter_mut().find(|(id, _)| *id == model) {
-            Some((_, earlier)) => *earlier = Self::variant_of(model).merge(&**earlier, &*query),
+            Some((_, earlier)) => {
+                *earlier = match Self::variant_of(model) {
+                    Some(variant) => variant.merge(&**earlier, &*query),
+                    // A model that the morph map doesn't hold never loads, so either query does...
+                    None => query,
+                };
+            }
             None => self.variants.push((model, query)),
         }
     }
 
-    fn variant_of(model: TypeId) -> &'static dyn __MorphVariant<K::Enum> {
-        <K::Enum as Morph>::__VARIANTS
+    /// Returns the variant of `model`. An enum lists every model that `Variant<N>` accepts, while
+    /// the morph map of an [`AnyMorph`](super::AnyMorph) may not hold the model.
+    fn variant_of(model: TypeId) -> Option<&'static dyn __MorphVariant<K::Enum>> {
+        <K::Enum as Morph>::__variants()
             .iter()
             .copied()
             .find(|variant| variant.model() == model)
-            .expect("`Variant<N>` holds only for the enum's models")
     }
 
     fn query_of(&self, model: TypeId) -> Option<&(dyn Any + Send + Sync)> {
@@ -913,7 +953,9 @@ impl<K: MorphField> MorphEager<K> {
             .map(|parent| parent.__connection().clone())
             .unwrap_or_default();
         let mut found = HashMap::new();
-        for variant in <K::Enum as Morph>::__VARIANTS {
+        let variants = <K::Enum as Morph>::__variants();
+        let listed: HashSet<&'static str> = variants.iter().map(|variant| variant.morph_name()).collect();
+        for variant in variants.iter() {
             let Some(keys) = keys.remove(variant.morph_name()) else {
                 continue;
             };
@@ -927,7 +969,13 @@ impl<K: MorphField> MorphEager<K> {
         }
 
         for parent in parents {
-            let model = target::<K>(parent).and_then(|(morph, key)| found.get(&(morph.name(), key)).cloned());
+            let model = target::<K>(parent).and_then(|(morph, key)| {
+                if listed.contains(morph.name()) {
+                    found.get(&(morph.name(), key)).cloned()
+                } else {
+                    <K::Enum as Morph>::__unresolved(morph, key)
+                }
+            });
             MorphSlot::fill(K::field(parent), model, K::NAME).map_err(|error| error.at(location))?;
         }
 
@@ -966,7 +1014,9 @@ impl<K: MorphField> Loader<K::Parent> for MorphEager<K> {
 
             // The variants' relations load into the models that were already loaded too...
             for (model, query) in &self.variants {
-                let variant = Self::variant_of(*model);
+                let Some(variant) = Self::variant_of(*model) else {
+                    continue;
+                };
                 let related: Vec<&mut K::Enum> = models
                     .iter_mut()
                     .filter_map(|parent| K::field(parent).loaded_mut())

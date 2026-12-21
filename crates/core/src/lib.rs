@@ -18,6 +18,7 @@ pub mod crypt;
 #[cfg(feature = "database")]
 #[doc(hidden)]
 pub mod db;
+pub mod defer;
 pub mod embed;
 #[doc(hidden)]
 pub mod enums;
@@ -62,6 +63,7 @@ pub use crate::clock::{now, now_or_system};
 pub use crate::config::config;
 pub use crate::container::resolve;
 pub use crate::context::{flush_once, once, once_for};
+pub use crate::defer::defer;
 pub use crate::enums::Enum;
 pub use crate::error::{Error, ErrorContext, OrAbort, Result, abort, abort_if, abort_unless, abort_with, report};
 

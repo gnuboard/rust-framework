@@ -288,6 +288,43 @@ impl<'a> Schema<'a> {
         }
     }
 
+    /// Create a database, as PHP Laravel's `Schema::createDatabase` does.
+    ///
+    /// Call it on a connection to the server, which needn't select a database. The name is quoted
+    /// as one identifier and gets no table prefix. On MySQL and MariaDB, the database's default
+    /// character set and collation are the connection's [`SchemaOptions`] `charset` and
+    /// `collation`, when set. On PostgreSQL, the `charset` is the database's encoding. Awaiting
+    /// the change fails when the database exists, and on PostgreSQL inside a transaction.
+    ///
+    /// On SQLite, a database is a file: the name is its path, relative to the application's base
+    /// path as a connection's file is, and awaiting the change writes an empty file there,
+    /// replacing any file with that path, as PHP Laravel does. Call it on the connection's schema,
+    /// not a transaction's.
+    ///
+    /// [`SchemaOptions`]: crate::config::database::SchemaOptions
+    ///
+    /// ```no_run
+    /// # async fn example(server: &laravel::db::Connection) -> laravel::Result<()> {
+    /// server.schema().drop_database_if_exists("app_testing").await?;
+    /// server.schema().create_database("app_testing").await?;
+    /// # Ok(()) }
+    /// ```
+    #[track_caller]
+    pub fn create_database(self, name: impl Into<String>) -> Change<'a> {
+        self.change(Operation::CreateDatabase(name.into()))
+    }
+
+    /// Drop a database if it exists, as PHP Laravel's `Schema::dropDatabaseIfExists` does. The
+    /// name is quoted as one identifier and gets no table prefix.
+    ///
+    /// On SQLite, the name is the database file's path, as for
+    /// [`create_database`](Self::create_database), and awaiting the change deletes the file when
+    /// it exists.
+    #[track_caller]
+    pub fn drop_database_if_exists(self, name: impl Into<String>) -> Change<'a> {
+        self.change(Operation::DropDatabaseIfExists(name.into()))
+    }
+
     /// On PostgreSQL, create the pgvector extension if it doesn't exist, so that tables may have
     /// [`vector`](Blueprint::vector) columns. On other databases, awaiting the change fails.
     #[track_caller]
@@ -304,6 +341,8 @@ pub(crate) enum Operation {
     Drop { table: TableName, if_exists: bool },
     Rename { from: TableName, to: TableName },
     VectorExtension,
+    CreateDatabase(String),
+    DropDatabaseIfExists(String),
 }
 
 /// A schema change that a [`Schema`] method returns.
@@ -398,6 +437,15 @@ impl<'a> IntoFuture for Change<'a> {
         } = self;
         Box::pin(async move {
             let mut on = on;
+            if on.driver() == Driver::Sqlite
+                && let Operation::CreateDatabase(name) | Operation::DropDatabaseIfExists(name) = &operation
+            {
+                let create = matches!(operation, Operation::CreateDatabase(_));
+                let path = sqlite_database_path(&on, name).map_err(|error| error.at(location))?;
+                return sqlite_database_file(path, create)
+                    .await
+                    .map_err(|error| error.at(location));
+            }
             let backslashes = if compile::quotes_backslash(on.driver(), on.config(), &operation) {
                 let mode = on
                     .query("select @@session.sql_mode".into())
@@ -572,6 +620,59 @@ async fn sqlite_steps(
     }
 
     Ok(())
+}
+
+/// Create an empty SQLite database file, or delete the file when it exists, as PHP Laravel's
+/// `SQLiteBuilder::createDatabase` and `dropDatabaseIfExists` do. A relative path is relative to
+/// the application's base path, as a connection's file is.
+///
+/// Unlike PHP Laravel, which overwrites a file already at the path, creating fails when the file
+/// exists, as creating a MySQL, MariaDB or PostgreSQL database that exists does: a tool passing the
+/// wrong name doesn't empty a database that's in use.
+async fn sqlite_database_file(path: std::path::PathBuf, create: bool) -> Result<()> {
+    let done = if create {
+        tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+            .map(drop)
+    } else {
+        match tokio::fs::remove_file(&path).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        }
+    };
+    done.map_err(|error| {
+        crate::error::fail(format!(
+            "couldn't {} the SQLite database `{}`: {error}",
+            if create { "create" } else { "drop" },
+            path.display()
+        ))
+    })
+}
+
+/// The file a SQLite database name points at, read before any `.await` so the future holds no
+/// reference to the schema's target.
+fn sqlite_database_path(on: &On<'_>, name: &str) -> Result<std::path::PathBuf> {
+    let On::Connection(connection) = on else {
+        return Err(crate::error::fail(
+            "SQLite creates and drops a database file outside a transaction; call it on the \
+             connection's schema, such as `db::default_connection()?.schema()`",
+        ));
+    };
+    if name.is_empty() || name == ":memory:" {
+        return Err(crate::error::fail(format!(
+            "`{}` isn't a path SQLite can keep a database file at",
+            name.escape_debug()
+        )));
+    }
+    let path = std::path::Path::new(name);
+    Ok(if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        connection.base_path().join(path)
+    })
 }
 
 /// Where a schema change runs.

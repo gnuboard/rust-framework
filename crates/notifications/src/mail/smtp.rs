@@ -1,10 +1,13 @@
 //! The `smtp` transport: an SMTP client for one message at a time.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use hmac::{Hmac, KeyInit, Mac};
+use md5::Md5;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -13,6 +16,7 @@ use tokio_rustls::TlsConnector;
 
 use super::{Email, SentMessage, Transport};
 use crate::config::mail::Smtp;
+use crate::foundation::telemetry::MAIL_TARGET;
 use crate::queue::delivery::Refused;
 use crate::{Error, Result};
 
@@ -21,6 +25,10 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The longest reply the client reads, so a server can't make it buffer without end.
 const MAX_REPLY: usize = 64 * 1024;
+
+/// The login mechanisms the client knows, in the order it tries those that a server offers, as
+/// Symfony's `EsmtpTransport` does. `XOAUTH2` takes an OAuth access token as the password.
+const MECHANISMS: [&str; 4] = ["CRAM-MD5", "LOGIN", "PLAIN", "XOAUTH2"];
 
 /// Sends email to an SMTP server: one connection for each message, encrypted when the mailer's
 /// scheme or port asks for it or the server offers `STARTTLS`.
@@ -97,7 +105,16 @@ impl SmtpTransport {
     {
         if let Some(username) = self.settings.username.as_deref().filter(|name| !name.is_empty()) {
             let password = self.settings.password.as_deref().unwrap_or_default();
-            connection.authenticate(capabilities, username, password).await?;
+            match capabilities.parameters("AUTH") {
+                Some(offered) => connection.authenticate(&offered, username, password).await?,
+                // As Symfony's EsmtpTransport does, which PHP Laravel uses, a server that takes no
+                // login gets the message without one...
+                None => tracing::warn!(
+                    target: MAIL_TARGET,
+                    host = %self.settings.host,
+                    "The SMTP server doesn't accept a login, so the mailer sends without its username",
+                ),
+            }
         }
 
         connection
@@ -217,30 +234,108 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         Ok(Capabilities::default())
     }
 
-    /// Logs in with the first mechanism this client knows that the server offers.
-    async fn authenticate(&mut self, capabilities: &Capabilities, username: &str, password: &str) -> Result<()> {
-        let Some(offered) = capabilities.parameters("AUTH") else {
-            return Err(refused(
-                "the SMTP server doesn't accept a login, but the mailer has a username",
-            ));
-        };
-        let offers = |mechanism: &str| offered.iter().any(|offered| offered == mechanism);
+    /// Logs in with each mechanism this client knows that the server offers, in the order of
+    /// [`MECHANISMS`], until one works. After a refused mechanism the client sends `RSET` and tries
+    /// the next, as Symfony's `EsmtpTransport` does. When every mechanism is refused, the error
+    /// holds each mechanism's reply, and never the credentials.
+    async fn authenticate(&mut self, offered: &[String], username: &str, password: &str) -> Result<()> {
+        let mut refusals: Vec<(&str, Reply)> = Vec::new();
+        for mechanism in MECHANISMS {
+            if !offered.iter().any(|offered| offered == mechanism) {
+                continue;
+            }
+            match self.log_in(mechanism, username, password).await? {
+                Ok(()) => return Ok(()),
+                Err(reply) => {
+                    // A server that ends the conversation fails the next mechanism anyway...
+                    let _ = self.command("RSET", &[250]).await;
+                    refusals.push((mechanism, reply));
+                }
+            }
+        }
 
-        if offers("LOGIN") {
-            self.command("AUTH LOGIN", &[334]).await?;
-            self.secret(&STANDARD.encode(username), &[334]).await?;
-            self.secret(&STANDARD.encode(password), &[235]).await?;
-        } else if offers("PLAIN") {
-            let credentials = STANDARD.encode(format!("\0{username}\0{password}"));
-            self.secret(&format!("AUTH PLAIN {credentials}"), &[235]).await?;
-        } else {
+        let Some((_, last)) = refusals.last() else {
             return Err(refused(format!(
                 "the SMTP server offers no login this mailer knows, only {}",
                 offered.join(", ")
             )));
+        };
+        let mut message = format!(
+            "the SMTP server refused the login with {}",
+            refusals
+                .iter()
+                .map(|(mechanism, _)| *mechanism)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        for (mechanism, reply) in &refusals {
+            let _ = write!(message, "; {mechanism} got {} {}", reply.code, reply.text());
+        }
+        // A `5xx` reply is final, and logging in again gets the same one...
+        Err(if (500..600).contains(&last.code) {
+            refused(message)
+        } else {
+            crate::error::fail(message)
+        })
+    }
+
+    /// Logs in with one mechanism. Returns the server's reply as the inner error when the server
+    /// refuses the mechanism, and fails when the connection does.
+    async fn log_in(
+        &mut self,
+        mechanism: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<std::result::Result<(), Reply>> {
+        // Returns the reply as a refusal unless its code is `$code`...
+        macro_rules! expect_code {
+            ($reply:expr, $code:expr) => {{
+                let reply = $reply;
+                if reply.code != $code {
+                    return Ok(Err(reply));
+                }
+                reply
+            }};
         }
 
-        Ok(())
+        match mechanism {
+            "CRAM-MD5" => {
+                let challenge = expect_code!(self.exchange("AUTH CRAM-MD5").await?, 334);
+                // PHP's base64_decode, which Symfony uses, reads a malformed challenge as empty...
+                let challenge = STANDARD
+                    .decode(challenge.lines.first().map_or("", |line| line.trim()))
+                    .unwrap_or_default();
+                if password.is_empty() {
+                    return Err(refused("the SMTP mailer needs a password to log in with CRAM-MD5"));
+                }
+                let response = format!("{username} {}", cram_md5(password, &challenge));
+                expect_code!(self.exchange(&STANDARD.encode(response)).await?, 235);
+            }
+            "LOGIN" => {
+                expect_code!(self.exchange("AUTH LOGIN").await?, 334);
+                expect_code!(self.exchange(&STANDARD.encode(username)).await?, 334);
+                expect_code!(self.exchange(&STANDARD.encode(password)).await?, 235);
+            }
+            "PLAIN" => {
+                let credentials = STANDARD.encode(format!("\0{username}\0{password}"));
+                expect_code!(self.exchange(&format!("AUTH PLAIN {credentials}")).await?, 235);
+            }
+            "XOAUTH2" => {
+                // The password is the OAuth access token...
+                let credentials = STANDARD.encode(format!("user={username}\x01auth=Bearer {password}\x01\x01"));
+                expect_code!(self.exchange(&format!("AUTH XOAUTH2 {credentials}")).await?, 235);
+            }
+            _ => unreachable!("only the mechanisms in MECHANISMS are tried"),
+        }
+
+        Ok(Ok(()))
+    }
+
+    /// Sends a command, which may hold a credential, and returns the server's reply whatever its
+    /// code. Only a failed connection is an error.
+    async fn exchange(&mut self, command: &str) -> Result<Reply> {
+        self.send(format!("{command}\r\n").as_bytes()).await?;
+        self.reply().await
     }
 
     /// Sends a command and returns the server's reply when its code is one of `expected`.
@@ -249,12 +344,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         // A command's first word names it, and the rest may hold an address...
         self.answer(command.split([' ', ':']).next().unwrap_or(command), expected)
             .await
-    }
-
-    /// Sends a command that holds a credential, which an error must not repeat.
-    async fn secret(&mut self, command: &str, expected: &[u16]) -> Result<Reply> {
-        self.send(format!("{command}\r\n").as_bytes()).await?;
-        self.answer("AUTH", expected).await
     }
 
     /// Reads a reply that no command asked for, such as the server's greeting.
@@ -405,6 +494,22 @@ fn dot_stuffed(message: &[u8]) -> Vec<u8> {
     data.extend_from_slice(b".\r\n");
 
     data
+}
+
+/// The `CRAM-MD5` digest of a server's challenge (RFC 2195): HMAC-MD5 keyed with the password, in
+/// lowercase hexadecimal. HMAC hashes a key longer than 64 bytes first, as Symfony's
+/// `CramMd5Authenticator` does.
+fn cram_md5(password: &str, challenge: &[u8]) -> String {
+    let mut mac = <Hmac<Md5> as KeyInit>::new_from_slice(password.as_bytes()).expect("HMAC accepts keys of any size");
+    mac.update(challenge);
+
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .fold(String::with_capacity(32), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
 }
 
 #[track_caller]
@@ -674,8 +779,197 @@ mod tests {
             assert!(error.contains(REFUSED_LOGIN), "{error}");
             assert!(!error.contains("s3cret"), "{error}");
             assert!(!error.contains(&STANDARD.encode("\0mailer\0s3cret")), "{error}");
-            assert_eq!(received.await.unwrap().last(), Some(&login()));
+            // The client resets after the refusal, as Symfony does, and has no other mechanism to try...
+            let received = received.await.unwrap();
+            assert_eq!(received[received.len() - 2..], [login(), "RSET".to_owned()]);
         }
+    }
+
+    /// Starts a server without TLS for one connection, which answers each line with `answer`,
+    /// except the message and the commands around it. Returns its port and the lines it will have
+    /// received.
+    async fn scripted(answer: fn(&str) -> String) -> (u16, JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            tcp.write_all(b"220 mail.test ESMTP\r\n").await.unwrap();
+            let mut stream = BufReader::new(tcp);
+            let mut received = Vec::new();
+            let mut reading_message = false;
+            loop {
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return received;
+                }
+                let line = line.trim_end().to_owned();
+                received.push(line.clone());
+                if reading_message && line != "." {
+                    continue;
+                }
+                let reply = match line.as_str() {
+                    "." => "250 2.0.0 Ok: queued".to_owned(),
+                    "DATA" => "354 End data with <CR><LF>.<CR><LF>".to_owned(),
+                    "QUIT" => "221 2.0.0 Bye".to_owned(),
+                    "RSET" => "250 2.0.0 Ok".to_owned(),
+                    line if line.starts_with("MAIL FROM") || line.starts_with("RCPT TO") => "250 2.1.0 Ok".to_owned(),
+                    line => answer(line),
+                };
+                reading_message = line == "DATA";
+                if stream.write_all(format!("{reply}\r\n").as_bytes()).await.is_err() {
+                    return received;
+                }
+            }
+        });
+
+        (port, received)
+    }
+
+    /// The challenge of the `CRAM-MD5` example in RFC 2195.
+    const CHALLENGE: &str = "<1896.697170952@postoffice.reston.mci.net>";
+
+    #[test]
+    fn the_cram_md5_digest_matches_the_rfc_example() {
+        assert_eq!(
+            cram_md5("tanstaaftanstaaf", CHALLENGE.as_bytes()),
+            "b913a602c7eda7a495b4e6e7334d3890"
+        );
+    }
+
+    #[tokio::test]
+    async fn cram_md5_comes_first_and_answers_the_servers_challenge() {
+        let (port, received) = scripted(|line| match line {
+            line if line.starts_with("EHLO") => "250-mail.test\r\n250 AUTH LOGIN PLAIN CRAM-MD5 XOAUTH2".to_owned(),
+            "AUTH CRAM-MD5" => format!("334 {}", STANDARD.encode(CHALLENGE)),
+            _ => LOGGED_IN.to_owned(),
+        })
+        .await;
+
+        deliver(Smtp::new("127.0.0.1", port), test_roots).await.unwrap();
+
+        let response = STANDARD.encode(format!("mailer {}", cram_md5("s3cret", CHALLENGE.as_bytes())));
+        let expected = ["EHLO [127.0.0.1]", "AUTH CRAM-MD5", &response]
+            .into_iter()
+            .chain(MESSAGE);
+        assert_eq!(received.await.unwrap(), expected.collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn a_refused_mechanism_is_reset_and_the_next_one_is_tried() {
+        let (port, received) = scripted(|line| match line {
+            line if line.starts_with("EHLO") => "250-mail.test\r\n250 AUTH LOGIN CRAM-MD5".to_owned(),
+            "AUTH CRAM-MD5" => "504 5.5.4 Mechanism not available".to_owned(),
+            "AUTH LOGIN" => "334 VXNlcm5hbWU6".to_owned(),
+            line if line == STANDARD.encode("mailer") => "334 UGFzc3dvcmQ6".to_owned(),
+            _ => LOGGED_IN.to_owned(),
+        })
+        .await;
+
+        deliver(Smtp::new("127.0.0.1", port), test_roots).await.unwrap();
+
+        let (username, password) = (STANDARD.encode("mailer"), STANDARD.encode("s3cret"));
+        let expected = [
+            "EHLO [127.0.0.1]",
+            "AUTH CRAM-MD5",
+            "RSET",
+            "AUTH LOGIN",
+            &username,
+            &password,
+        ];
+        assert_eq!(
+            received.await.unwrap(),
+            expected.into_iter().chain(MESSAGE).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn xoauth2_sends_the_password_as_a_bearer_token() {
+        let (port, received) = scripted(|line| match line {
+            line if line.starts_with("EHLO") => "250-mail.test\r\n250 AUTH XOAUTH2".to_owned(),
+            _ => LOGGED_IN.to_owned(),
+        })
+        .await;
+
+        deliver(Smtp::new("127.0.0.1", port), test_roots).await.unwrap();
+
+        let login = format!(
+            "AUTH XOAUTH2 {}",
+            STANDARD.encode("user=mailer\x01auth=Bearer s3cret\x01\x01")
+        );
+        let expected = ["EHLO [127.0.0.1]", &login].into_iter().chain(MESSAGE);
+        assert_eq!(received.await.unwrap(), expected.collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn every_refused_mechanism_is_reported_without_the_credentials() {
+        let (port, received) = scripted(|line| match line {
+            line if line.starts_with("EHLO") => "250-mail.test\r\n250 AUTH XOAUTH2 PLAIN".to_owned(),
+            line if line.starts_with("AUTH PLAIN") => REFUSED_LOGIN.to_owned(),
+            line if line.starts_with("AUTH XOAUTH2") => "454 4.7.0 Temporary authentication failure".to_owned(),
+            _ => "250 2.0.0 Ok".to_owned(),
+        })
+        .await;
+
+        let error = deliver(Smtp::new("127.0.0.1", port), test_roots).await.unwrap_err();
+
+        // The last refusal is temporary, so a queued email is tried again later...
+        assert!(!crate::queue::delivery::refused(&error), "{error}");
+        let error = format!("{error:#} {error:?}");
+        assert!(error.contains("PLAIN got 535 5.7.8"), "{error}");
+        assert!(error.contains("XOAUTH2 got 454 4.7.0"), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+        assert!(!error.contains(&STANDARD.encode("\0mailer\0s3cret")), "{error}");
+        let received = received.await.unwrap();
+        assert_eq!(
+            received.iter().filter(|line| *line == "RSET").count(),
+            2,
+            "{received:?}"
+        );
+        assert!(
+            !received.iter().any(|line| line.starts_with("MAIL FROM")),
+            "{received:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_that_takes_no_login_gets_the_message_without_one() {
+        let (port, received) = scripted(|line| match line {
+            line if line.starts_with("EHLO") => "250-mail.test\r\n250 SIZE 10240000".to_owned(),
+            _ => "502 5.5.1 Unrecognized command".to_owned(),
+        })
+        .await;
+
+        // The mailer has a username, which the server doesn't ask for...
+        deliver(Smtp::new("127.0.0.1", port), test_roots).await.unwrap();
+
+        let expected = ["EHLO [127.0.0.1]"].into_iter().chain(MESSAGE);
+        assert_eq!(received.await.unwrap(), expected.collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn cram_md5_needs_a_password() {
+        let (port, received) = scripted(|line| match line {
+            line if line.starts_with("EHLO") => "250-mail.test\r\n250 AUTH CRAM-MD5".to_owned(),
+            _ => format!("334 {}", STANDARD.encode(CHALLENGE)),
+        })
+        .await;
+        let envelope = Envelope {
+            sender: "orders@acme.test",
+            recipients: vec!["taylor@laravel.com"],
+            message: b"Subject: Hi\r\n\r\nHi",
+        };
+
+        let error = SmtpTransport {
+            settings: Smtp::new("127.0.0.1", port).credentials("mailer", ""),
+            roots: test_roots,
+        }
+        .deliver(&envelope)
+        .await
+        .unwrap_err();
+
+        assert!(crate::queue::delivery::refused(&error), "{error}");
+        assert!(error.to_string().contains("needs a password"), "{error}");
+        assert_eq!(received.await.unwrap(), ["EHLO [127.0.0.1]", "AUTH CRAM-MD5"]);
     }
 
     #[tokio::test]

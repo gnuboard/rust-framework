@@ -2,6 +2,7 @@ use std::any::TypeId;
 use std::fmt;
 use std::panic::Location;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
@@ -224,6 +225,55 @@ impl Router {
         self.routes.push_mut(route)
     }
 
+    /// Return a route that this router registered, by the [`RouteId`] that [`Route::id`] gave,
+    /// to change it after registering other routes, as code that keeps PHP Laravel's `Route`
+    /// objects does. Routes and fallbacks of the router's groups count once their group is
+    /// registered. Returns `None` for a route of another router.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// # async fn show() -> &'static str { "" }
+    /// fn routes(route: &mut Router) {
+    ///     let json = route.get("/posts/{post}.json", show).id();
+    ///     let html = route.get("/posts/{post}", show).id();
+    ///
+    ///     // Both routes stay reachable, so each gets its own name...
+    ///     route.route_mut(json).unwrap().name("posts.show.json");
+    ///     route.route_mut(html).unwrap().name("posts.show");
+    /// }
+    /// ```
+    pub fn route_mut(&mut self, id: RouteId) -> Option<&mut Route> {
+        self.routes
+            .iter_mut()
+            .chain(self.fallbacks.iter_mut())
+            .find(|route| route.id == id)
+    }
+
+    /// Return the last route that this router registered with the name `name`, including the name
+    /// prefix of its groups, as PHP Laravel's `Route::getRoutes()->getByName($name)` finds it.
+    /// Routes of the router's groups count once their group is registered.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    ///
+    /// # async fn index() -> &'static str { "" }
+    /// fn routes(route: &mut Router) {
+    ///     route.name("admin.").group(|route| {
+    ///         route.get("/admin/posts/{page}", index).name("posts.index");
+    ///     });
+    ///
+    ///     route.named_mut("admin.posts.index").unwrap().where_number("page");
+    /// }
+    /// ```
+    pub fn named_mut(&mut self, name: &str) -> Option<&mut Route> {
+        self.routes
+            .iter_mut()
+            .chain(self.fallbacks.iter_mut())
+            .rev()
+            .find(|route| route.name.as_deref() == Some(name))
+    }
+
     pub(super) fn prefix_of_group(&self) -> &str {
         &self.attributes.prefix
     }
@@ -413,6 +463,7 @@ impl Router {
         let name_prefix = self.attributes.name.clone();
 
         Route {
+            id: RouteId::next(),
             methods: methods.to_vec(),
             uri: join(&self.attributes.prefix, uri),
             name: (!name_prefix.is_empty()).then(|| name_prefix.clone()),
@@ -654,10 +705,25 @@ impl<'a> RouteGroup<'a> {
     }
 }
 
+/// Names one registered route, so that [`Router::route_mut`] finds it again after other routes
+/// are registered. [`Route::id`] returns it. Each route of the process has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RouteId(u64);
+
+impl RouteId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// A registered route. The [`Router`] methods that register a route return it, so you can chain
-/// route-specific settings onto it.
+/// route-specific settings onto it. To change it later, after registering other routes, keep its
+/// [`id`](Self::id) and find it with [`Router::route_mut`], or find it by name with
+/// [`Router::named_mut`].
 #[derive(Debug)]
 pub struct Route {
+    pub(crate) id: RouteId,
     pub(crate) methods: Vec<Method>,
     pub(crate) uri: String,
     pub(crate) name: Option<String>,
@@ -718,6 +784,13 @@ impl fmt::Display for Target {
 }
 
 impl Route {
+    /// Return the route's [`RouteId`], which [`Router::route_mut`] finds it by after other routes
+    /// are registered.
+    #[must_use]
+    pub const fn id(&self) -> RouteId {
+        self.id
+    }
+
     /// Name the route, after the name prefix of its groups, as Laravel's `->name(..)` does.
     ///
     /// ```

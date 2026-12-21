@@ -10,6 +10,7 @@ mod broadcast_channels;
 mod compress_responses;
 mod cookies;
 mod cors_php_laravel;
+mod deferred;
 mod files;
 mod global_middleware_errors;
 mod head;

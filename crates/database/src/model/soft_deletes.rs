@@ -137,6 +137,7 @@ pub fn __force_delete<M: SoftDeletes>(model: M) -> impl Future<Output = Result<(
             .filter(key_is::<M>(key_of(&model)))
             .delete_rows()
             .await?;
+        super::Hooks::deleted(&model).await?;
         fire(Deleted { model }).await
     }
 }
@@ -152,7 +153,8 @@ pub fn __restore<M: SoftDeletes>(model: &mut M) -> impl Future<Output = Result<(
         let before = model.__without_relations();
         let event = write_changes(&mut restored, key, before, Vec::new(), false, location).await?;
         *model = restored;
-        dispatch_updated(event).await
+        dispatch_updated(event).await?;
+        super::Hooks::saved(&*model).await
     }
 }
 

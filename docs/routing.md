@@ -7,6 +7,7 @@
     - [View and Inertia routes](#view-and-inertia-routes)
     - [Listing your routes](#listing-your-routes)
     - [Named routes](#named-routes)
+    - [Changing routes later](#changing-routes-later)
 - [Route parameters](#route-parameters)
     - [Optional parameters](#optional-parameters)
     - [Restricting parameter values](#restricting-parameter-values)
@@ -225,6 +226,23 @@ route.prefix("/admin").name("admin.").group(|route| {
 A route in a named group that doesn't call `name` is named after the prefix alone, such as `admin.`, as in Laravel. [Resource routes](#resource-routes) are named after the resource and the action, such as `photos.index` and `photos.comments.show`, after their group's prefix. Middleware and handlers read the name from the [current route](#accessing-the-current-route), and `RouteTable::named` finds a route by its name. Names don't have to be unique: `named` finds the last route with the name.
 
 A link still names its route by its handler, as [Linking to routes](#routes-are-identified-by-their-handlers) describes.
+
+<a name="changing-routes-later"></a>
+### Changing routes later
+
+The router methods that register a route return it borrowed from the router, so you can't hold two routes at once. Code that registers several routes and lets its caller configure each one, as PHP Laravel code that returns `Route` objects does, keeps each route's `id` instead, and finds the route again with `route_mut`. `named_mut` finds the last route with a name, including its groups' prefix:
+
+```rust
+let raw = route.get("/docs/{page}/raw", docs::raw).id();
+let html = route.get("/docs/{page}", docs::show).id();
+
+route.route_mut(raw).unwrap().name("docs.raw");
+route.route_mut(html).unwrap().name("docs.show").where_number("page");
+
+route.named_mut("admin.users.index").unwrap().middleware(Audit);
+```
+
+Both find routes and fallbacks that the router registered, including those of its groups once the group is registered, and return `None` for another router's route.
 
 <a name="route-parameters"></a>
 ## Route parameters

@@ -43,6 +43,8 @@ mod model_lifecycle;
 #[cfg(feature = "database-sqlite")]
 mod model_make;
 #[cfg(feature = "database-sqlite")]
+mod model_morph_map;
+#[cfg(feature = "database-sqlite")]
 mod model_morphs;
 #[cfg(feature = "database-sqlite")]
 mod model_queries;

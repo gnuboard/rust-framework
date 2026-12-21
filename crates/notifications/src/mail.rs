@@ -89,7 +89,7 @@ pub use self::transport::Transport;
 /// implement [`Mailable`] yourself.
 pub use laravel_rust_queue_macros::Mailable;
 
-use self::transport::{ErasedTransport, FailoverTransport, LazyTransport, LogTransport, Mailer};
+use self::transport::{ErasedTransport, FailoverTransport, LazyTransport, LogTransport, Mailer, RoundRobinTransport};
 
 /// Start an email to these recipients.
 ///
@@ -447,13 +447,14 @@ impl MailManager {
             .check_mailer(ON_DEMAND, settings)
             .map_err(crate::error::fail)?;
         check_scheme(ON_DEMAND, smtp_scheme(settings))?;
-        if let MailerConfig::Failover(failover) = settings {
-            if failover.mailers.is_empty() {
+        if let Some(members) = settings.members() {
+            if members.is_empty() {
                 return Err(crate::error::fail(format!(
-                    "failover mailer `{ON_DEMAND}` has no mailers"
+                    "{} mailer `{ON_DEMAND}` has no mailers",
+                    settings.driver()
                 )));
             }
-            for member in &failover.mailers {
+            for member in members {
                 current.mailer(member)?;
             }
         }
@@ -559,7 +560,16 @@ fn create(
             MailerConfig::Smtp(settings) => Arc::new(smtp::SmtpTransport::new(settings.clone())),
             MailerConfig::Mailgun(settings) => Arc::new(mailgun::MailgunTransport::new(settings.clone())),
             MailerConfig::Log => Arc::new(LogTransport),
-            MailerConfig::Failover(failover) => Arc::new(FailoverTransport::new(name, members(&failover.mailers))),
+            MailerConfig::Failover(failover) => Arc::new(FailoverTransport::new(
+                name,
+                members(&failover.mailers),
+                failover.retry_after,
+            )),
+            MailerConfig::RoundRobin(round_robin) => Arc::new(RoundRobinTransport::new(
+                name,
+                members(&round_robin.mailers),
+                round_robin.retry_after,
+            )),
             MailerConfig::Custom(_) => unreachable!("mailers whose driver isn't registered are rejected"),
             _ => unreachable!("every mailer the configuration defines is handled above"),
         }

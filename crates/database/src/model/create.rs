@@ -869,7 +869,7 @@ impl<M: Model> Builder<M> {
 }
 
 /// Inserts the draft with the timestamps and a key, reads the row back so the model holds the
-/// database's defaults, and dispatches `Created`.
+/// database's defaults, dispatches `Created`, and runs the `saved` hook.
 ///
 /// A driver that returns inserted rows reads the row back from the insert. MySQL reads it from the
 /// writer by its key. When a required column is missing because the request left out its
@@ -895,6 +895,7 @@ async fn insert<M: Model>(
     .await?;
     let model: M = reader.read(&row)?;
     fire(Created { model: model.clone() }).await?;
+    super::Hooks::saved(&model).await?;
 
     Ok(model)
 }

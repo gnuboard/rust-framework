@@ -557,12 +557,14 @@ pub struct SchemaOptions {
     /// `Schema::defaultStringLength` sets it. Defaults to 255.
     pub string_length: u32,
     /// The default character set of the tables that `create` makes on MySQL and MariaDB, unless
-    /// a table sets its own. Defaults to `None`, which keeps the database's default. Other
-    /// databases ignore it.
+    /// a table sets its own. Defaults to `None`, which keeps the database's default. It's also
+    /// the default character set of the databases that `create_database` makes on MySQL and
+    /// MariaDB, and their encoding on PostgreSQL. SQLite ignores it.
     pub charset: Option<String>,
     /// The default collation of the tables that `create` makes on MySQL and MariaDB, unless a
-    /// table sets its own. Defaults to `None`, which keeps the database's default. Other databases
-    /// ignore it.
+    /// table sets its own. Defaults to `None`, which keeps the database's default. It's also the
+    /// default collation of the databases that `create_database` makes on MySQL and MariaDB. Other
+    /// databases ignore it.
     pub collation: Option<String>,
     /// The storage engine of the tables that `create` makes on MySQL and MariaDB, unless a table
     /// sets its own. Defaults to `None`, which keeps the database's default. Other databases ignore

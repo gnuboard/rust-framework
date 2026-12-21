@@ -14,6 +14,7 @@ pub mod lifecycle;
 mod loaded;
 mod many_to_many;
 mod morph;
+mod morph_map;
 #[doc(hidden)]
 pub mod query;
 mod queued;
@@ -73,6 +74,7 @@ pub use self::morph::{
     IntoMorph, IntoMorphParent, JoinMorphColumns, Morph, MorphEager, MorphKey, MorphOf, MorphQuery, MorphRelation,
     MorphTo, MorphType,
 };
+pub use self::morph_map::{AnyMorph, enforce_morph_map, forget_morph, morph_map_enforced, morph_names, register_morph};
 #[doc(hidden)]
 pub use self::query::{__Connection, __chosen, __is, __query};
 #[doc(hidden)]

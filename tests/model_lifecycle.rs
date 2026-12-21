@@ -137,6 +137,54 @@ fn slug(author: i64, title: &str) -> laravel::Result<String> {
     Ok(format!("{author}-{}", title.slug()))
 }
 
+/// A model whose `saved` and `deleted` hooks record what the database holds when they run.
+#[model(hooks, soft_deletes)]
+pub struct Journal {
+    pub id: i64,
+    pub title: String,
+    pub deleted_at: Option<Timestamp>,
+}
+
+impl Hooks for Journal {
+    async fn updating(&mut self, _changes: &Changes<Self>) -> laravel::Result<()> {
+        if self.title == "Refused" {
+            return Err(laravel::abort_with(422, "Refused."));
+        }
+        Ok(())
+    }
+
+    async fn deleting(&self) -> laravel::Result<()> {
+        laravel::abort_if(self.title == "Kept", 409)
+    }
+
+    async fn saved(&self) -> laravel::Result<()> {
+        let stored = Journal::query()
+            .with_trashed()
+            .filter(Journal::id.eq(self.id) & Journal::title.eq(self.title.as_str()))
+            .count()
+            .await?;
+        record(format!("saved {} stored={stored}", self.title)).await?;
+        if self.title == "Broken" {
+            return Err(laravel::abort_with(500, "Broken."));
+        }
+        Ok(())
+    }
+
+    async fn deleted(&self) -> laravel::Result<()> {
+        let rows = Journal::query()
+            .with_trashed()
+            .filter(Journal::id.eq(self.id))
+            .count()
+            .await?;
+        record(format!(
+            "deleted {} trashed={} rows={rows}",
+            self.title,
+            self.deleted_at.is_some()
+        ))
+        .await
+    }
+}
+
 #[model]
 pub struct Member {
     pub id: i64,
@@ -200,6 +248,10 @@ impl Recorded {
 
     fn take(&self) -> Vec<String> {
         std::mem::take(&mut self.events.lock().unwrap())
+    }
+
+    fn take_hooks(&self) -> Vec<String> {
+        std::mem::take(&mut self.hooks.lock().unwrap())
     }
 }
 
@@ -299,6 +351,14 @@ async fn create_tables() -> laravel::Result<()> {
             table.big_integer("priority");
             table.timestamp("due_at").nullable();
             table.string("status");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("journals", |table| {
+            table.id();
+            table.string("title");
+            table.soft_deletes();
         })
         .await?;
     connection
@@ -958,4 +1018,100 @@ async fn creating_reads_the_columns_that_a_find_or_create_condition_sets() -> la
             Ok(())
         })
         .await
+}
+
+#[tokio::test]
+async fn saved_and_deleted_hooks_run_after_the_write_as_eloquent_events_do() -> laravel::Result<()> {
+    let app = app();
+    let recorded = app.resolve::<Recorded>().await;
+
+    app.scope(async || {
+        create_tables().await?;
+        let mut journal = create!(Journal { title: "First" }).await?;
+        assert_eq!(
+            recorded.take_hooks(),
+            ["saved First stored=1"],
+            "`saved` sees the inserted row"
+        );
+
+        update!(journal { title: "Second" }).await?;
+        assert_eq!(recorded.take_hooks(), ["saved Second stored=1"]);
+
+        update!(journal { title: "Second" }).await?;
+        assert_eq!(
+            recorded.take_hooks(),
+            ["saved Second stored=1"],
+            "Eloquent fires `saved` for a save that changes nothing"
+        );
+
+        let error = update!(journal { title: "Refused" }).await.unwrap_err();
+        assert_eq!(error.status(), 422);
+        assert_eq!(
+            recorded.take_hooks(),
+            Vec::<String>::new(),
+            "a stopped update isn't saved"
+        );
+
+        journal.clone().delete().await?;
+        assert_eq!(
+            recorded.take_hooks(),
+            ["deleted Second trashed=true rows=1"],
+            "a soft delete runs `deleted` after setting `deleted_at`"
+        );
+
+        let mut trashed = Journal::query().with_trashed().find_or_fail(journal.id).await?;
+        trashed.restore().await?;
+        assert_eq!(
+            recorded.take_hooks(),
+            ["saved Second stored=1"],
+            "a restore saves the model"
+        );
+
+        trashed.force_delete().await?;
+        assert_eq!(recorded.take_hooks(), ["deleted Second trashed=false rows=0"]);
+
+        let kept = create!(Journal { title: "Kept" }).await?;
+        recorded.take_hooks();
+        assert_eq!(kept.clone().delete().await.unwrap_err().status(), 409);
+        assert_eq!(Journal::destroy([kept.id]).await.unwrap_err().status(), 409);
+        assert_eq!(
+            recorded.take_hooks(),
+            Vec::<String>::new(),
+            "a stopped delete isn't deleted"
+        );
+
+        let error = create!(Journal { title: "Broken" }).await.unwrap_err();
+        assert_eq!(error.status(), 500);
+        assert_eq!(recorded.take_hooks(), ["saved Broken stored=1"]);
+        assert_eq!(
+            Journal::query().filter(Journal::title.eq("Broken")).count().await?,
+            1,
+            "the row is written before `saved` fails"
+        );
+
+        let rolled_back = db::transaction(async |_| {
+            create!(Journal { title: "Inside" }).await?;
+            Err::<(), _>(laravel::abort_with(409, "Rolled back."))
+        })
+        .await;
+        assert!(rolled_back.is_err());
+        assert_eq!(
+            recorded.take_hooks(),
+            ["saved Inside stored=1"],
+            "inside a transaction `saved` runs right away, as Eloquent's does"
+        );
+        assert_eq!(Journal::query().filter(Journal::title.eq("Inside")).count().await?, 0);
+
+        let quiet = model::without_events(async { create!(Journal { title: "Quiet" }).await }).await?;
+        assert_eq!(
+            recorded.take_hooks(),
+            ["saved Quiet stored=1"],
+            "hooks still run without events"
+        );
+        quiet.delete().await?;
+        assert_eq!(recorded.take_hooks(), ["deleted Quiet trashed=true rows=1"]);
+
+        Ok(())
+    })
+    .await
 }

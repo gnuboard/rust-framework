@@ -446,3 +446,88 @@ async fn cancellation_drops_the_current_rule_and_never_starts_later_rules() {
     assert!(dropped.load(Ordering::SeqCst));
     assert!(calls.lock().unwrap().is_empty());
 }
+
+/// Fails a code for each reason it has, as a PHP Laravel rule that calls `$fail` more than once.
+struct CodeShape;
+impl ValidationRule for CodeShape {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let code = field.value.and_then(|value| value.as_str()).unwrap_or_default();
+        let mut failures = Vec::new();
+        if code.len() < 6 {
+            failures.push("The :attribute field is too short.");
+        }
+        if !code.chars().any(|c| c.is_ascii_digit()) {
+            failures.push("The :attribute field needs a digit.");
+        }
+        if code.len() < 6 {
+            failures.push("The :attribute field is too short.");
+        }
+        if failures.is_empty() {
+            return Ok(());
+        }
+
+        Err(field.reject_all(failures))
+    }
+}
+
+/// Rejects with literal messages, or with an empty list.
+struct Literal(&'static [&'static str]);
+impl ValidationRule for Literal {
+    async fn validate(&self, _field: &Field<'_>) -> Result<(), RuleError> {
+        Err(RuleError::invalid_all(self.0.iter().copied()))
+    }
+}
+
+#[tokio::test]
+async fn custom_rules_reject_a_field_with_several_messages_in_order_once_each() {
+    let rules = Rules::new().field(
+        "code",
+        [
+            Rule::custom(CodeShape),
+            Rule::custom(Literal(&["The code has a space.", "The code field is too short."])),
+        ],
+    );
+
+    let error = rules
+        .validate(json!({"code": "ab c"}).as_object().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid().errors()["code"],
+        [
+            "The code field is too short.",
+            "The code field needs a digit.",
+            "The code has a space.",
+        ]
+    );
+
+    // A code that passes the first rule fails only the second...
+    let error = rules
+        .validate(json!({"code": "abc123"}).as_object().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid().errors()["code"],
+        ["The code has a space.", "The code field is too short."]
+    );
+
+    // An empty list rejects nothing, as a PHP rule that never calls `$fail` passes...
+    let passing = Rules::new().field("code", [Rule::custom(Literal(&[]))]);
+    assert!(
+        passing
+            .validate(json!({"code": "x"}).as_object().unwrap())
+            .await
+            .is_ok()
+    );
+
+    // A custom message replaces every message the rule gives...
+    let custom = Rules::new().field(
+        "code",
+        [Rule::custom(CodeShape).message("The :attribute field isn't a code.")],
+    );
+    let error = custom
+        .validate(json!({"code": "ab"}).as_object().unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(error.invalid().errors()["code"], ["The code field isn't a code."]);
+}

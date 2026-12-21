@@ -840,6 +840,197 @@ async fn failover_mailers_try_each_mailer_in_order() {
     .await;
 }
 
+/// Which flaky mailers are down, and the mailer of each send in order.
+#[derive(Clone, Default)]
+struct Switchboard {
+    down: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    attempts: Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl Switchboard {
+    fn set_down(&self, mailers: &[&'static str]) {
+        *self.down.lock().unwrap() = mailers.to_vec();
+    }
+
+    /// The mailers sent through since the last call.
+    fn take(&self) -> Vec<&'static str> {
+        std::mem::take(&mut *self.attempts.lock().unwrap())
+    }
+}
+
+#[derive(Debug)]
+struct Flaky(&'static str);
+
+struct FlakyTransport {
+    name: &'static str,
+    board: Switchboard,
+}
+
+impl Transport for FlakyTransport {
+    async fn send(&self, _email: &Email) -> laravel::Result<SentMessage> {
+        self.board.attempts.lock().unwrap().push(self.name);
+        if self.board.down.lock().unwrap().contains(&self.name) {
+            return Err(laravel::Error::msg(format!("{} is down", self.name)));
+        }
+
+        Ok(SentMessage::new(self.name))
+    }
+}
+
+/// An application whose mailers `a`, `b`, and `c` fail while the switchboard has them down, and
+/// whose default mailer is `pool`.
+fn flaky(board: &Switchboard, pool: MailerConfig) -> Application {
+    let board = board.clone();
+    Application::configure()
+        .replace_env(Env::from_iter([("MAIL_FROM_ADDRESS", "orders@acme.test")]))
+        .with_config(move |config, _| {
+            for name in ["a", "b", "c"] {
+                config
+                    .mail
+                    .add_mailer(name, MailerConfig::custom("flaky").settings(Flaky(name)));
+            }
+            config.mail.add_mailer("pool", pool);
+            config.mail.default = "pool".into();
+        })
+        .with_services(move |app| {
+            app.mail().extend("flaky", move |_app, definition: MailerDefinition| {
+                let board = board.clone();
+                async move {
+                    let name = definition.settings::<Flaky>()?.0;
+                    Ok(FlakyTransport { name, board })
+                }
+            });
+        })
+        .create()
+}
+
+async fn send_one() -> laravel::Result<SentMessage> {
+    mail::to("taylor@laravel.com").send(Message::new().text("Hi")).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn failover_mailers_skip_a_failed_mailer_for_a_while_and_keep_the_one_that_works() {
+    let board = Switchboard::default();
+    let pool = MailerConfig::failover(["a", "b"]).retry_after(Duration::from_secs(60));
+
+    flaky(&board, pool)
+        .scope(async || {
+            board.set_down(&["a"]);
+            assert_eq!(send_one().await.unwrap().id(), Some("b"));
+            assert_eq!(board.take(), ["a", "b"]);
+
+            // As Symfony's failover transport does, the mailer that works stays in use, even once
+            // the failed mailer's period has passed...
+            board.set_down(&[]);
+            send_one().await.unwrap();
+            tokio::time::advance(Duration::from_secs(61)).await;
+            send_one().await.unwrap();
+            assert_eq!(board.take(), ["b", "b"]);
+
+            // ...until it fails, and the first mailer, whose period has passed, takes over...
+            board.set_down(&["b"]);
+            assert_eq!(send_one().await.unwrap().id(), Some("a"));
+            assert_eq!(board.take(), ["b", "a"]);
+
+            board.set_down(&["a", "b"]);
+            let error = send_one().await.unwrap_err();
+            assert!(error.to_string().contains("a is down"), "{error}");
+            assert_eq!(board.take(), ["a"]);
+
+            // Every mailer failed within its period, so none is tried...
+            let error = send_one().await.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("every mailer of `pool` failed within the last 60 seconds"),
+                "{error}"
+            );
+            assert!(board.take().is_empty());
+
+            board.set_down(&[]);
+            tokio::time::advance(Duration::from_secs(61)).await;
+            send_one().await.unwrap();
+            assert_eq!(board.take().len(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn round_robin_mailers_take_turns_and_skip_a_failed_mailer_for_a_while() {
+    let board = Switchboard::default();
+
+    flaky(&board, MailerConfig::round_robin(["a", "b", "c"]))
+        .scope(async || {
+            for _ in 0..3 {
+                send_one().await.unwrap();
+            }
+            // The first mailer is random, and the others follow in turn...
+            let turns = board.take();
+            let ring = ["a", "b", "c"];
+            let first = ring.iter().position(|name| *name == turns[0]).unwrap();
+            assert_eq!(turns, [0, 1, 2].map(|step| ring[(first + step) % 3]));
+
+            board.set_down(&["b"]);
+            for _ in 0..4 {
+                send_one().await.unwrap();
+            }
+            let turns = board.take();
+            assert_eq!(turns.iter().filter(|name| **name == "b").count(), 1, "{turns:?}");
+            assert_eq!(turns.len(), 5, "{turns:?}");
+
+            board.set_down(&[]);
+            tokio::time::advance(Duration::from_secs(61)).await;
+            for _ in 0..3 {
+                send_one().await.unwrap();
+            }
+            assert!(board.take().contains(&"b"));
+        })
+        .await;
+}
+
+#[test]
+fn round_robin_mailers_need_defined_mailers() {
+    let configure = || Application::configure().replace_env(Env::default());
+    let cases: [(ApplicationBuilder, &str); 3] = [
+        (
+            configure().with_config(|config, _| {
+                config
+                    .mail
+                    .add_mailer("pool", MailerConfig::round_robin(["log", "missing"]));
+            }),
+            "roundrobin mailer `pool` uses mailer `missing`, which isn't defined",
+        ),
+        (
+            configure().with_config(|config, _| {
+                config
+                    .mail
+                    .add_mailer("pool", MailerConfig::round_robin(Vec::<String>::new()));
+            }),
+            "roundrobin mailer `pool` has no mailers",
+        ),
+        (
+            configure().with_config(|config, _| {
+                config.mail.add_mailer("a", MailerConfig::round_robin(["b"]));
+                config.mail.add_mailer("b", MailerConfig::failover(["a"]));
+            }),
+            "fails over to itself",
+        ),
+    ];
+
+    for (builder, message) in cases {
+        let Err(StartupError::Mail(error)) = builder.try_create() else {
+            panic!("expected a mail startup error containing {message:?}");
+        };
+        assert!(error.contains(message), "{error:?} doesn't contain {message:?}");
+    }
+    assert_eq!(MailerConfig::round_robin(["log"]).driver(), "roundrobin");
+    assert_eq!(
+        MailerConfig::round_robin(["log"]).members(),
+        Some(&["log".to_owned()][..])
+    );
+    assert_eq!(MailerConfig::Log.members(), None);
+}
+
 #[derive(Debug)]
 struct Inbox(&'static str);
 
@@ -1489,6 +1680,82 @@ async fn queued_email_a_provider_refuses_fails_for_good_and_a_transient_error_re
         app.resolve::<Records>().await.all(),
         ["attempt 1 failed", "attempt 1 retrying"]
     );
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn queued_email_without_its_own_sender_is_from_the_sender_the_worker_has() {
+    use laravel::config::database::ConnectionConfig;
+    use laravel::config::queue::DatabaseQueue;
+    use laravel::db;
+    use laravel::testing::MakesConsoleRequests;
+
+    use crate::queue::database::{create_failed_table, create_table};
+
+    let root = views();
+    let database = TempDir::new("mail-queue-sender");
+    let url = format!("sqlite://{}?mode=rwc", database.join("queue.sqlite").display());
+    let app = configure(&root)
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config
+                .database
+                .connections
+                .insert("primary".into(), ConnectionConfig::new(url));
+            config.queue.add_connection("database", DatabaseQueue::new());
+            config.queue.default = "database".into();
+        })
+        .create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection.query(create_table(connection.driver())).statement().await?;
+        connection
+            .query(create_failed_table(connection.driver()))
+            .statement()
+            .await?;
+        let http = client::fake()
+            .with("api.resend.com/emails", resend_accepts("re_1"))
+            .prevent_stray_requests();
+
+        mail::to("taylor@laravel.com")
+            .queue(Message::new().subject("Default").text("Hi"))
+            .await?;
+        mail::to("taylor@laravel.com")
+            .queue(Message::new().subject("Own").from("billing@acme.test").text("Hi"))
+            .await?;
+        mail::to("taylor@laravel.com")
+            .from("support@acme.test")
+            .queue(Message::new().subject("Envelope").text("Hi"))
+            .await?;
+        // The settings change after the email is queued, as PHP Laravel's worker reads them again
+        // before a job, and the email that didn't choose its sender takes the new one...
+        mail::manager()
+            .configure(|mail| mail.from = Address::new("sales@acme.test").with_name("Acme Sales"))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(30), app.command("queue:work --stop-when-empty"))
+            .await
+            .unwrap()
+            .assert_successful();
+
+        let senders: Vec<(String, String)> = http
+            .sent()
+            .iter()
+            .map(|request| {
+                let body: Value = request.json().unwrap();
+                let field = |name: &str| body[name].as_str().unwrap().to_owned();
+                (field("subject"), field("from"))
+            })
+            .collect();
+        assert_eq!(senders.len(), 3, "{senders:?}");
+        let from = |subject: &str| &senders.iter().find(|(sent, _)| sent == subject).unwrap().1;
+        assert!(from("Default").contains("sales@acme.test"), "{senders:?}");
+        assert!(from("Default").contains("Acme Sales"), "{senders:?}");
+        assert!(from("Own").contains("billing@acme.test"), "{senders:?}");
+        assert!(from("Envelope").contains("support@acme.test"), "{senders:?}");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

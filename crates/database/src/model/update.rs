@@ -254,7 +254,8 @@ impl<'a, M: Model> IntoFuture for UpdateBuilder<'a, M> {
             let before = model.__without_relations();
             let event = write_changes(&mut updated, key, before, applied, updated_at_set, location).await?;
             *model = updated;
-            dispatch_updated(event).await
+            dispatch_updated(event).await?;
+            super::Hooks::saved(&*model).await
         };
         if quietly {
             Box::pin(super::without_events(update))
@@ -448,7 +449,8 @@ pub(super) fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     query.reading(M::META.table).filter(col(key).is_in(keys))
 }
 
-/// Writes the model's columns whose values differ from `before`, then dispatches `Updated`.
+/// Writes the model's columns whose values differ from `before`, then dispatches `Updated` and runs
+/// the `saved` hook.
 ///
 /// The `updating` hook runs first. The write also sets `updated_at`, unless the update or the
 /// hook already set it. A column in `arithmetic` is written as its expression, such as
@@ -456,7 +458,8 @@ pub(super) fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
 ///
 /// # Errors
 ///
-/// Returns an error when the `updating` hook, the `UPDATE` query, or an `Updated` listener fails.
+/// Returns an error when the `updating` hook, the `UPDATE` query, an `Updated` listener, or the
+/// `saved` hook fails.
 pub async fn save<M: Model>(
     model: &mut M,
     key: M::Key,
@@ -465,7 +468,8 @@ pub async fn save<M: Model>(
     location: &'static Location<'static>,
 ) -> Result<()> {
     let event = write_changes(model, key, before, arithmetic, false, location).await?;
-    dispatch_updated(event).await
+    dispatch_updated(event).await?;
+    super::Hooks::saved(&*model).await
 }
 
 pub(super) async fn write_changes<M: Model>(

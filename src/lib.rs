@@ -95,6 +95,7 @@ pub mod cookie;
 pub mod crypt;
 #[cfg(feature = "database")]
 pub mod db;
+pub mod defer;
 pub mod embed;
 pub mod errors;
 pub mod event;
@@ -148,6 +149,7 @@ pub use laravel_core::__inventory;
 pub(crate) use laravel_core::*;
 
 pub use crate::config::config;
+pub use crate::defer::defer;
 #[doc(inline)]
 pub use laravel_core::{
     Enum, Error, ErrorContext, OrAbort, Result, abort, abort_if, abort_unless, abort_with, flush_once, now,

@@ -142,6 +142,9 @@ pub enum MailerConfig {
     /// Sends email through the first of several other mailers that works. To learn more, read
     /// [`MailerConfig::failover`].
     Failover(FailoverMailer),
+    /// Spreads email over several other mailers in turn. To learn more, read
+    /// [`MailerConfig::round_robin`].
+    RoundRobin(RoundRobinMailer),
     /// Sends email through a transport that the application or a package registers by name. To
     /// learn more, read [`MailerConfig::custom`].
     Custom(CustomMailer),
@@ -164,13 +167,16 @@ impl MailerConfig {
         }
     }
 
-    /// Returns a mailer that tries the named mailers in order, and stops at the first mailer that
-    /// sends the email.
+    /// Returns a mailer that sends through the first of the named mailers, and keeps using a
+    /// mailer that works.
     ///
     /// When a mailer returns an error, the failover mailer logs a warning with that mailer's name
-    /// and the error, and tries the next mailer. If every mailer fails, it returns the last error.
-    /// If a provider accepts an email and then times out, the next mailer sends the same email
-    /// again.
+    /// and the error, and tries the next mailer. It then skips the failed mailer for 60 seconds,
+    /// or the period that [`retry_after`](Self::retry_after) sets, and keeps sending through the
+    /// mailer that worked until that one fails too, as PHP Laravel's failover mailer does. If
+    /// every mailer it tries fails, it returns the last error, and when every mailer failed within
+    /// the period it fails without trying any. If a provider accepts an email and then times out,
+    /// the next mailer sends the same email again.
     ///
     /// ```
     /// use laravel::config::mail::{Mail, MailerConfig};
@@ -181,7 +187,66 @@ impl MailerConfig {
     pub fn failover(mailers: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self::Failover(FailoverMailer {
             mailers: mailers.into_iter().map(Into::into).collect(),
+            retry_after: RETRY_AFTER,
         })
+    }
+
+    /// Returns a mailer that spreads email over the named mailers, each email through the next
+    /// mailer in turn, starting from a random one, as PHP Laravel's `roundrobin` mailer does.
+    ///
+    /// When a mailer returns an error, the round-robin mailer logs a warning with that mailer's
+    /// name and the error, and tries the next mailer. It then skips the failed mailer for 60
+    /// seconds, or the period that [`retry_after`](Self::retry_after) sets. If every mailer it
+    /// tries fails, it returns the last error, and when every mailer failed within the period it
+    /// fails without trying any.
+    ///
+    /// ```
+    /// use laravel::config::mail::{Mail, MailerConfig};
+    ///
+    /// let mut mail = Mail::default();
+    /// mail.add_mailer("roundrobin", MailerConfig::round_robin(["ses", "resend"]));
+    /// ```
+    pub fn round_robin(mailers: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self::RoundRobin(RoundRobinMailer {
+            mailers: mailers.into_iter().map(Into::into).collect(),
+            retry_after: RETRY_AFTER,
+        })
+    }
+
+    /// Sets how long a failover or round-robin mailer skips a mailer that failed, as the
+    /// `retry_after` option of PHP Laravel's mail configuration does. Other mailers ignore it.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use laravel::config::mail::{Mail, MailerConfig};
+    ///
+    /// let mut mail = Mail::default();
+    /// mail.add_mailer(
+    ///     "roundrobin",
+    ///     MailerConfig::round_robin(["ses", "resend"]).retry_after(Duration::from_secs(300)),
+    /// );
+    /// ```
+    #[must_use]
+    pub fn retry_after(mut self, period: Duration) -> Self {
+        match &mut self {
+            Self::Failover(mailer) => mailer.retry_after = period,
+            Self::RoundRobin(mailer) => mailer.retry_after = period,
+            _ => {}
+        }
+
+        self
+    }
+
+    /// The names of the mailers that a failover or round-robin mailer uses, or `None` for another
+    /// mailer.
+    #[must_use]
+    pub fn members(&self) -> Option<&[String]> {
+        match self {
+            Self::Failover(mailer) => Some(&mailer.mailers),
+            Self::RoundRobin(mailer) => Some(&mailer.mailers),
+            _ => None,
+        }
     }
 
     /// Returns the name of the transport that sends the mailer's email.
@@ -194,6 +259,7 @@ impl MailerConfig {
             Self::Mailgun(_) => "mailgun",
             Self::Log => "log",
             Self::Failover(_) => "failover",
+            Self::RoundRobin(_) => "roundrobin",
             Self::Custom(mailer) => &mailer.driver,
         }
     }
@@ -658,7 +724,24 @@ impl From<Mailgun> for MailerConfig {
 pub struct FailoverMailer {
     /// The names of the mailers to try, first to last.
     pub mailers: Vec<String>,
+    /// How long the mailer skips a mailer that failed. The default is 60 seconds.
+    pub retry_after: Duration,
 }
+
+/// A mailer that uses other mailers in turn, with the `roundrobin` transport.
+///
+/// [`MailerConfig::round_robin`] describes how the mailer chooses between them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoundRobinMailer {
+    /// The names of the mailers to use in turn.
+    pub mailers: Vec<String>,
+    /// How long the mailer skips a mailer that failed. The default is 60 seconds.
+    pub retry_after: Duration,
+}
+
+/// How long a failover or round-robin mailer skips a mailer that failed, unless the mailer sets
+/// its own period: 60 seconds, as in PHP Laravel's mail configuration.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// A mailer that uses a transport the application or a package registers by name.
 ///

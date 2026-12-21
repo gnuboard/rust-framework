@@ -278,7 +278,9 @@ impl Message {
         to.extend(envelope.to);
         cc.extend(envelope.cc);
         bcc.extend(envelope.bcc);
-        let from = from.or(envelope.from).unwrap_or_else(|| default_from.clone());
+        let from = from.or(envelope.from);
+        let is_default_from = from.is_none();
+        let from = from.unwrap_or_else(|| default_from.clone());
         let subject = subject.unwrap_or_default();
 
         check_addresses(&from, &reply_to, &to, &cc, &bcc)?;
@@ -323,6 +325,7 @@ impl Message {
             headers,
             tags,
             options,
+            default_from: is_default_from,
         })
     }
 }

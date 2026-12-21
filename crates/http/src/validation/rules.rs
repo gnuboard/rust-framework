@@ -1953,6 +1953,7 @@ impl Rule {
         match self.kind.validate(&field).await {
             Ok(()) => Ok(Vec::new()),
             Err(RuleError::Invalid(message)) => Ok(vec![message]),
+            Err(RuleError::InvalidAll(messages)) => Ok(messages),
             Err(RuleError::Failed(error)) => Err(error),
         }
     }

@@ -2402,3 +2402,143 @@ async fn mysql_reports_table_details_generated_columns_and_prefix_lengths() -> l
     let url = crate::support::mysql_or_mariadb_url().await?;
     inspection_details_contract(&connect(&url)).await
 }
+
+#[test]
+fn databases_are_created_and_dropped_as_php_laravel_writes_them() {
+    let utf8 = || SchemaOptions::new().charset("utf8mb4").collation("utf8mb4_unicode_ci");
+
+    #[cfg(feature = "database-mysql")]
+    {
+        // The name is one identifier, so a dot or a backtick stays inside it, and no table prefix applies...
+        let server = DatabaseManager::new(&Database::default(), "/tmp")
+            .connect(ConnectionConfig::new("mysql://localhost").prefix("blog_"))
+            .unwrap();
+        assert_eq!(
+            sql(&server.schema().create_database("app.v2")),
+            ["create database `app.v2`"]
+        );
+        assert_eq!(
+            sql(&server.schema().drop_database_if_exists("odd`name")),
+            ["drop database if exists `odd``name`"]
+        );
+        for url in ["mysql://localhost", "mariadb://localhost"] {
+            assert_eq!(
+                sql(&with_schema(url, utf8()).schema().create_database("app")),
+                ["create database `app` default character set `utf8mb4` default collate `utf8mb4_unicode_ci`"]
+            );
+        }
+        assert!(error(&mysql().schema().create_database("")).contains("a database needs a name"));
+    }
+
+    #[cfg(feature = "database-postgres")]
+    {
+        // PostgreSQL takes the character set as the encoding, and has no collation clause...
+        assert_eq!(
+            sql(&with_schema("postgres://localhost/postgres", utf8().charset("utf8"))
+                .schema()
+                .create_database("app")),
+            [r#"create database "app" encoding "utf8""#]
+        );
+        assert_eq!(
+            sql(&postgres().schema().create_database("app")),
+            [r#"create database "app""#]
+        );
+        assert_eq!(
+            sql(&postgres().schema().drop_database_if_exists("app")),
+            [r#"drop database if exists "app""#]
+        );
+    }
+
+    // A SQLite database is a file, which the change writes or deletes when it runs...
+    assert!(error(&sqlite().schema().create_database("app.sqlite")).contains("as a file"));
+    assert!(
+        error(
+            &with_schema("sqlite::memory:", utf8())
+                .schema()
+                .drop_database_if_exists("app.sqlite")
+        )
+        .contains("as a file")
+    );
+}
+
+#[tokio::test]
+async fn sqlite_databases_are_files_under_the_base_path() -> laravel::Result<()> {
+    let root = crate::support::TempDir::new("schema-databases");
+    let db = DatabaseManager::new(&Database::default(), root.to_path_buf())
+        .connect(ConnectionConfig::new("sqlite::memory:"))?;
+    let file = root.join("app.sqlite");
+
+    db.schema().create_database("app.sqlite").await?;
+    assert_eq!(std::fs::read(&file)?, b"");
+
+    // Unlike PHP Laravel's `File::put`, creating it again fails and keeps the file's rows, as creating
+    // a server database that exists does.
+    std::fs::write(&file, b"rows")?;
+    let error = db.schema().create_database(file.to_str().unwrap()).await.unwrap_err();
+    assert!(
+        error.to_string().contains("couldn't create the SQLite database"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&file)?, b"rows");
+
+    db.schema().drop_database_if_exists("app.sqlite").await?;
+    assert!(!file.exists());
+    db.schema().drop_database_if_exists("app.sqlite").await?;
+
+    let error = db.schema().create_database(":memory:").await.unwrap_err();
+    assert!(error.to_string().contains("isn't a path"), "{error}");
+    let error = db.schema().create_database("missing/app.sqlite").await.unwrap_err();
+    assert!(
+        error.to_string().contains("couldn't create the SQLite database"),
+        "{error}"
+    );
+
+    let mut tx = db.begin().await?;
+    let error = tx.schema().create_database("app.sqlite").await.unwrap_err();
+    assert!(error.to_string().contains("outside a transaction"), "{error}");
+    tx.rollback().await?;
+    assert!(!file.exists());
+
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn mysql_creates_and_drops_databases_from_a_server_connection() -> laravel::Result<()> {
+    let url = crate::support::mysql_or_mariadb_url().await?;
+    let (server_url, _) = url.rsplit_once('/').expect("the URL names a database");
+    // A connection that selects no database, as a tool that makes the application's database has...
+    let server = with_schema(
+        server_url,
+        SchemaOptions::new().charset("utf8mb4").collation("utf8mb4_unicode_ci"),
+    );
+    let name = "laravel_schema_created";
+
+    server.schema().drop_database_if_exists(name).await?;
+    server.schema().create_database(name).await?;
+    let created: Vec<(String, String)> = server
+        .query(
+            "select default_character_set_name, default_collation_name from information_schema.schemata \
+             where schema_name = ?",
+        )
+        .bind(name)
+        .select_as()
+        .await?;
+    assert_eq!(created, [("utf8mb4".to_owned(), "utf8mb4_unicode_ci".to_owned())]);
+
+    let again = server.schema().create_database(name).await;
+    assert!(again.is_err(), "a database that exists isn't created again");
+
+    server.schema().drop_database_if_exists(name).await?;
+    server.schema().drop_database_if_exists(name).await?;
+    let left: Option<String> = server
+        .query("select schema_name from information_schema.schemata where schema_name = ?")
+        .bind(name)
+        .scalar()
+        .await?;
+    assert!(left.is_none());
+    server.close().await;
+
+    Ok(())
+}

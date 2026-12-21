@@ -588,6 +588,12 @@ impl Context {
     pub(crate) fn memos(&self) -> &Memos {
         &self.state.cold().memos
     }
+
+    /// The context's own `T` when something already created it, without creating one, so a
+    /// request that never deferred a callback stays allocation-free.
+    pub(crate) fn existing_local<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.state.cold.get()?.locals.existing()
+    }
 }
 
 /// What Laravel's own crates read from a [`Context`] and do with one.

@@ -568,8 +568,8 @@ pub fn __delete<M: Model>(model: M) -> impl Future<Output = Result<()>> + Send {
     }
 }
 
-/// Deletes the model's row after the `deleting` hook, dispatches `Deleted`, and returns the number
-/// of deleted rows.
+/// Deletes the model's row after the `deleting` hook, runs the `deleted` hook, dispatches
+/// `Deleted`, and returns the number of deleted rows.
 ///
 /// A model declared with `#[model(soft_deletes)]` keeps its row, which gets the current time in
 /// `deleted_at`, and in `updated_at` when the model has it.
@@ -585,6 +585,7 @@ async fn delete<M: Model>(mut model: M, location: &'static Location<'static>) ->
                 .await?
         }
     };
+    super::Hooks::deleted(&model).await?;
     fire(Deleted { model }).await?;
 
     Ok(deleted)

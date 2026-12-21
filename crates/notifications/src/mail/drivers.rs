@@ -53,8 +53,8 @@ impl fmt::Debug for Factories {
 ///
 /// A mailer configured with [`MailerConfig::custom`] names its driver. On the mailer's first send,
 /// the driver's factory creates the mailer's transport. A later registration under the same name
-/// replaces an earlier one, including the built-in `resend`, `ses`, `smtp`, `mailgun`, `log`, and
-/// `failover` drivers.
+/// replaces an earlier one, including the built-in `resend`, `ses`, `smtp`, `mailgun`, `log`, `failover`, and
+/// `roundrobin` drivers.
 ///
 /// ```
 /// use laravel::Application;
@@ -156,21 +156,23 @@ fn check_failovers(mailers: &BTreeMap<String, MailerConfig>) -> Result<(), Strin
         mailers: &'a BTreeMap<String, MailerConfig>,
         path: &mut Vec<&'a str>,
     ) -> Result<(), String> {
-        let Some(MailerConfig::Failover(failover)) = mailers.get(name) else {
+        // A round-robin mailer names its mailers as a failover mailer does...
+        let Some((config, members)) = mailers.get(name).and_then(|config| Some((config, config.members()?))) else {
             return Ok(());
         };
+        let kind = config.driver();
         if path.contains(&name) {
             return Err(format!("mailer `{name}` fails over to itself"));
         }
-        if failover.mailers.is_empty() {
-            return Err(format!("failover mailer `{name}` has no mailers"));
+        if members.is_empty() {
+            return Err(format!("{kind} mailer `{name}` has no mailers"));
         }
 
         path.push(name);
-        for mailer in &failover.mailers {
+        for mailer in members {
             if !mailers.contains_key(mailer) {
                 return Err(format!(
-                    "failover mailer `{name}` uses mailer `{mailer}`, which isn't defined"
+                    "{kind} mailer `{name}` uses mailer `{mailer}`, which isn't defined"
                 ));
             }
             visit(mailer, mailers, path)?;

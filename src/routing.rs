@@ -27,5 +27,5 @@ pub use laravel_http::routing::{__AddAction, __Missing, __Parameter, __Probe, __
 #[doc(inline)]
 pub use laravel_http::routing::{
     Action, Actions, Bound, CurrentRoute, Handler, Params, Resource, ResourceRoutes, Route, RouteGroup, RouteHandler,
-    RouteInfo, RouteModel, RouteTable, Router, Routing, debug_handler, resource, routes,
+    RouteId, RouteInfo, RouteModel, RouteTable, Router, Routing, debug_handler, resource, routes,
 };

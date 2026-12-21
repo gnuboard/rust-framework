@@ -41,6 +41,7 @@ futures-util.workspace = true
 hmac.workspace = true
 inventory.workspace = true
 mail-builder.workspace = true
+md-5.workspace = true
 mime_guess.workspace = true
 laravel-rust-queue-macros.workspace = true
 percent-encoding.workspace = true

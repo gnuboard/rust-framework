@@ -2923,6 +2923,7 @@ dependencies = [
  "laravel-rust-queue",
  "laravel-rust-queue-macros",
  "mail-builder",
+ "md-5",
  "mime_guess",
  "percent-encoding",
  "rstest",

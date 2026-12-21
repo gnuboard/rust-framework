@@ -17,7 +17,7 @@ use super::sqlite::{Rebuild, Task};
 use crate::Result;
 use crate::config::database::{ConnectionConfig, SchemaOptions, TimestampType};
 use crate::db::builder::{Fragment, Parameters, render, search_language, sql_name};
-use crate::db::identifier::{TableName, quote};
+use crate::db::identifier::{TableName, push_quoted, quote};
 use crate::db::literal::escape;
 use crate::db::{Condition, Driver, Expr, Literal, Value};
 
@@ -147,6 +147,39 @@ impl Ddl {
                     return Err(crate::error::fail("the vector extension is a PostgreSQL extension"));
                 }
             },
+            // PHP Laravel's `compileCreateDatabase` of each grammar...
+            Operation::CreateDatabase(name) => {
+                let mut sql = format!("create database {}", ddl.database(name)?);
+                match driver {
+                    Driver::MySql | Driver::MariaDb => {
+                        if let Some(charset) = ddl.schema.charset.as_deref().filter(|charset| !charset.is_empty()) {
+                            let _ = write!(sql, " default character set {}", ddl.single(charset));
+                        }
+                        if let Some(collation) = ddl
+                            .schema
+                            .collation
+                            .as_deref()
+                            .filter(|collation| !collation.is_empty())
+                        {
+                            let _ = write!(sql, " default collate {}", ddl.single(collation));
+                        }
+                    }
+                    Driver::Postgres => {
+                        if let Some(charset) = ddl.schema.charset.as_deref().filter(|charset| !charset.is_empty()) {
+                            let _ = write!(sql, " encoding {}", ddl.single(charset));
+                        }
+                    }
+                    Driver::Sqlite => return Err(sqlite_database_has_no_sql()),
+                }
+                ddl.sql(sql);
+            }
+            Operation::DropDatabaseIfExists(name) => {
+                if driver == Driver::Sqlite {
+                    return Err(sqlite_database_has_no_sql());
+                }
+                let sql = format!("drop database if exists {}", ddl.database(name)?);
+                ddl.sql(sql);
+            }
         }
 
         Ok(self.steps)
@@ -1105,6 +1138,23 @@ impl Ddl {
         quote(self.driver, name)
     }
 
+    /// A name quoted as one identifier, dots and all, as PHP Laravel's `wrapValue` quotes it.
+    fn single(&self, name: &str) -> String {
+        let mut quoted = String::with_capacity(name.len() + 2);
+        push_quoted(&mut quoted, self.driver, name);
+
+        quoted
+    }
+
+    /// A database's name, quoted, without the table prefix.
+    fn database(&self, name: &str) -> Result<String> {
+        if name.is_empty() {
+            return Err(crate::error::fail("a database needs a name"));
+        }
+
+        Ok(self.single(name))
+    }
+
     fn table(&self, table: &TableName) -> String {
         table.quoted(self.driver)
     }
@@ -1186,6 +1236,12 @@ impl Quoting {
             ))),
         }
     }
+}
+
+/// SQLite keeps a database in a file, so creating or dropping one writes or deletes the file when
+/// the change runs.
+fn sqlite_database_has_no_sql() -> crate::Error {
+    crate::error::fail("SQLite creates and drops a database as a file, so the change has no SQL")
 }
 
 /// Values without a literal of their own, such as dates and decimals, are written as text, which

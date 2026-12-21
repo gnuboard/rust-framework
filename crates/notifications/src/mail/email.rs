@@ -35,6 +35,10 @@ pub struct Email {
     pub(super) headers: Vec<(String, String)>,
     pub(super) tags: Vec<(String, String)>,
     pub(super) options: BTreeMap<String, Value>,
+    /// Whether the sender is the mail configuration's default, because neither the message nor
+    /// the send set one. A queued email then takes the default when the worker sends it, as PHP
+    /// Laravel's does.
+    pub(super) default_from: bool,
 }
 
 /// How a queued delivery job stores an email, kept private so the format isn't public API and
@@ -56,6 +60,9 @@ struct Wire {
     headers: Vec<(String, String)>,
     tags: Vec<(String, String)>,
     options: BTreeMap<String, Value>,
+    /// Missing from jobs queued before the field, which keep the sender they were queued with.
+    #[serde(default)]
+    default_from: bool,
 }
 
 impl Email {

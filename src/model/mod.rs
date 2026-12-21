@@ -54,7 +54,7 @@ pub use laravel_database::model::{
 };
 #[doc(inline)]
 pub use laravel_database::model::{
-    BelongsTo, BelongsToMany, Change, Changes, ChildrenQuery, Column, Columns, ComparableList, ComparableTo,
+    AnyMorph, BelongsTo, BelongsToMany, Change, Changes, ChildrenQuery, Column, Columns, ComparableList, ComparableTo,
     CreateMany, Created, Deleted, DeletedAt, Draft, Eager, Factory, FakeInteger, Faker, Field, Fill, FillValue,
     FindOrCreate, ForMorph, ForParent, ForeignKey, FoundOrCreated, HasMany, HasManyThrough, HasOne, HasOneThrough,
     Hooks, IntoAggregate, IntoChildren, IntoCount, IntoCreate, IntoEager, IntoHas, IntoJoinValue, IntoKeys, IntoModels,
@@ -62,7 +62,7 @@ pub use laravel_database::model::{
     KeySource, Many, ManyToMany, Meta, Model, ModelKey, ModelList, ModelNotFound, Morph, MorphEager, MorphKey,
     MorphMany, MorphOf, MorphOne, MorphQuery, MorphRelation, MorphTo, MorphToMany, MorphType, MorphedByMany, Numeric,
     Ordered, Relation, RelationCount, RelationQuery, Replica, SoftDeletes, Stamp, SyncChanges, Unique, UpdateValue,
-    Updated, make, without_events,
+    Updated, enforce_morph_map, forget_morph, make, morph_map_enforced, morph_names, register_morph, without_events,
 };
 
 /// Derives [`Fill`], which fills a model's columns from a struct's fields of the same names.

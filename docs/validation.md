@@ -2117,6 +2117,21 @@ To replace a custom rule's message for one field, chain `.message(...)` onto the
 slug: String,
 ```
 
+A rule may reject a field for several reasons at once, as a PHP Laravel rule that calls `$fail` more than once does. Return `field.reject_all(messages)`, which fills in each message's placeholders, or `RuleError::invalid_all(messages)` for text as written. The field gets each message once, in order, and a replacement from `.message(...)` stands for them all. An empty list rejects nothing:
+
+```rust
+let mut failures = Vec::new();
+if code.len() < 6 {
+    failures.push("The :attribute field is too short.");
+}
+if !code.chars().any(|c| c.is_ascii_digit()) {
+    failures.push("The :attribute field needs a digit.");
+}
+if !failures.is_empty() {
+    return Err(field.reject_all(failures));
+}
+```
+
 Like most built-in rules, a custom rule skips missing fields, blank strings, and `null` on nullable fields. To check those values too, return `true` from the rule's `implicit` method.
 
 <a name="deserializing-field-values"></a>

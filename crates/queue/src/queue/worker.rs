@@ -252,6 +252,7 @@ impl Run<'_> {
                 chain,
                 batch,
                 context,
+                __deferred: deferred,
             }) => {
                 // The job stays queued until its batch and chain have it, so neither is lost...
                 let outcome = match self.payload.finish(&outcome, chain, batch, context.as_ref()).await {
@@ -262,6 +263,11 @@ impl Run<'_> {
                     }
                     Err(error) => Outcome::Failed { error, retry: true },
                 };
+                // Laravel runs the job's deferred callbacks once the attempt ends (`JobAttempted`),
+                // those marked `always` even when it failed...
+                self.payload
+                    .in_context_with(context.as_ref(), deferred.invoke(outcome.__succeeded_for_deferred()))
+                    .await;
                 (outcome, context)
             }
             Err(_) => (

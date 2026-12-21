@@ -711,6 +711,39 @@ impl<'a> Field<'a> {
         )
     }
 
+    /// Returns an error that rejects this field with several message templates, in order, as a
+    /// PHP Laravel rule that calls `$fail` more than once does. Each fills in its placeholders as
+    /// [`reject`](Self::reject) does, and the field gets each message once. When the rule has a
+    /// custom message attached with [`Rule::message`], that one message replaces them all. An
+    /// empty list rejects nothing.
+    ///
+    /// ```
+    /// use laravel::validation::{Field, RuleError, ValidationRule};
+    ///
+    /// struct Headline;
+    ///
+    /// impl ValidationRule for Headline {
+    ///     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+    ///         let text = field.value.and_then(|value| value.as_str()).unwrap_or_default();
+    ///         let mut failures = Vec::new();
+    ///         if text.ends_with('.') {
+    ///             failures.push("The :attribute field must not end with a period.");
+    ///         }
+    ///         if text.chars().any(char::is_alphabetic) && text.to_uppercase() == text {
+    ///             failures.push("The :attribute field must not be all capitals.");
+    ///         }
+    ///         if failures.is_empty() { Ok(()) } else { Err(field.reject_all(failures)) }
+    ///     }
+    /// }
+    /// ```
+    pub fn reject_all<M: Into<Message>>(&self, messages: impl IntoIterator<Item = M>) -> RuleError {
+        RuleError::invalid_all(messages.into_iter().map(|message| {
+            message
+                .into()
+                .render(self.name, self.presentation, self.message_override)
+        }))
+    }
+
     fn message(&self, message: &Message) -> String {
         if self.from_type {
             message

@@ -31,6 +31,7 @@
     - [Loading polymorphic relationships](#loading-polymorphic-relationships)
     - [Filtering by the model a relationship refers to](#filtering-polymorphic-relationships)
     - [Writing polymorphic relationships](#writing-polymorphic-relationships)
+    - [Relationships to models that packages register](#the-morph-map)
     - [Many-to-many polymorphic relationships](#many-to-many-polymorphic-relationships)
 - [Serializing relationships](#serializing-relationships)
 
@@ -1736,6 +1737,31 @@ impl CommentFactory {
     }
 }
 ```
+
+<a name="the-morph-map"></a>
+### Relationships to models that packages register
+
+A `#[morph]` enum fixes the models a relationship may hold when the application compiles. When packages that the application loads bring their own models, such as attachments that may belong to the posts of any installed board package, declare the relationship with `AnyMorph<Key>` instead, and register each model in the morph map as its package boots, as PHP Laravel packages do with `Relation::morphMap`:
+
+```rust
+use laravel::model::{self, AnyMorph, MorphTo, MorphType, model};
+
+#[model]
+pub struct Attachment {
+    pub id: i64,
+    pub attachable_type: Option<MorphType<AnyMorph<i64>>>,
+    pub attachable_id: Option<i64>,
+    #[morph_to]
+    pub attachable: MorphTo<Option<AnyMorph<i64>>>,
+}
+
+// In the board package's boot code...
+model::register_morph::<BoardPost>();
+```
+
+The type column stores the model's morph name, so give package models distinct ones with `#[model(morph = "..")]`. As with a later `Relation::morphMap` call, registering a model whose name another model already has replaces that model, and `register_morph` returns the replaced model's type name so you can report the clash. Every model that the map holds with key type `i64` may be the relationship's target, and loading, `has`, `of::<N>()`, `morph_with`, and the setters work as they do for an enum. Read the model with `target.model::<BoardPost>()`, `is::<BoardPost>()`, or `into_model::<BoardPost>()`, and find one by a form's type and key fields with `AnyMorph::<i64>::find(name, key)`.
+
+A row whose type column names a model that the map doesn't hold, such as the model of a package that was removed or disabled with `model::forget_morph::<BoardPost>()`, doesn't fail the query: the relationship holds an unresolved value whose `name()` and `key()` are the columns and whose `is_resolved()` is `false`. It serializes as `null`. To store such a name yourself, as PHP Laravel stores any class name, build the column value with `MorphType::<AnyMorph<i64>>::from_name(name)`; `MorphType::parse` accepts only the names the map holds. Call `model::enforce_morph_map(true)` to make such rows fail the query instead, as they do for an enum, and `from_name` refuse such names. The morph map belongs to the process, as PHP Laravel's does.
 
 <a name="many-to-many-polymorphic-relationships"></a>
 ### Many-to-many polymorphic relationships

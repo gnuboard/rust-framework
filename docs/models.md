@@ -39,6 +39,7 @@
     - [Soft deleting](#soft-deleting)
 - [Serializing models](#serializing-models)
 - [Hooks](#hooks)
+    - [After-write hooks](#after-write-hooks)
 - [Events](#events)
     - [Muting events](#muting-events)
     - [Which writes run hooks and events](#which-writes-run-hooks-and-events)
@@ -1636,8 +1637,39 @@ impl Hooks for Article {
 | `creating` | A `Draft` of the columns about to be inserted | Before an insert |
 | `updating` | The model with its changes, and the `Changes` | Before an update. The update also writes the changes the hook makes to the model |
 | `deleting` | The model | Before the delete |
+| `saved` | The model as it was saved | After a create, an update, or a soft-deleted model's `restore`, following the `Created` or `Updated` event. Like Eloquent's `saved`, it also runs after an update that changed nothing |
+| `deleted` | The model | After `delete`, `destroy`, or `force_delete` removed the row (or a soft delete set `deleted_at`), before the `Deleted` event |
 
 Because no model instance exists before an insert, `creating` receives a `Draft` instead of `&mut Self`. Call `draft.get(column)` to inspect a pending column value (returning `Option`) and `draft.set(column, value)` to modify it. Implementing both `creating` and `updating` keeps `slug` in sync when a record is inserted and whenever its title changes.
+
+<a name="after-write-hooks"></a>
+### After-write hooks
+
+`saved` and `deleted` run after the write, at the moments Eloquent fires its `saved` and `deleted` model events, which suits work that belongs to the model wherever it's written, such as forgetting a cache that holds it:
+
+```rust
+use laravel::model::{Hooks, model};
+
+#[model(hooks)]
+pub struct Setting {
+    pub id: i64,
+    pub key: String,
+}
+
+impl Hooks for Setting {
+    async fn saved(&self) -> laravel::Result<()> {
+        // Forget the cached settings...
+        Ok(())
+    }
+
+    async fn deleted(&self) -> laravel::Result<()> {
+        // Forget the cached settings...
+        Ok(())
+    }
+}
+```
+
+Neither runs when `creating`, `updating`, or `deleting` stopped the write. They run right away, also inside a [transaction](database.md#transactions), as Eloquent's do. To wait for the commit, as Eloquent's `$afterCommit` observers do, call `db::after_commit` in the hook. An error from either reaches the caller after the row is written, and rolls back an enclosing transaction like any other error. Like the other hooks, they run inside `without_events` and for `quietly` writes.
 
 <a name="events"></a>
 ## Events
@@ -1717,12 +1749,12 @@ Hooks and events run only for writes that operate on model instances. Bulk query
 
 | Write | Hooks | Event |
 | --- | --- | --- |
-| `create!`, `create`, lists, related models, and creates through a relationship | `creating` for each row | `Created` for each row |
-| `first_or_create` and `update_or_create` | `creating` on insert, `updating` on update | `Created` on insert, `Updated` on update |
-| `update!`, `update`, `increment`, and `decrement` | `updating` | `Updated` |
-| `delete` and `destroy` | `deleting` | `Deleted` for each model |
-| `force_delete` on a [soft-deleting](#soft-deleting) model | `deleting` | `Deleted` |
-| `restore` on a [soft-deleting](#soft-deleting) model | `updating` | `Updated` |
+| `create!`, `create`, lists, related models, and creates through a relationship | `creating` and `saved` for each row | `Created` for each row |
+| `first_or_create` and `update_or_create` | `creating` and `saved` on insert, `updating` and `saved` on update | `Created` on insert, `Updated` on update |
+| `update!`, `update`, `increment`, and `decrement` | `updating` and `saved` | `Updated` |
+| `delete` and `destroy` | `deleting` and `deleted` | `Deleted` for each model |
+| `force_delete` on a [soft-deleting](#soft-deleting) model | `deleting` and `deleted` | `Deleted` |
+| `restore` on a [soft-deleting](#soft-deleting) model | `updating` and `saved` | `Updated` |
 | `insert`, `upsert`, `update_values`, and `update!`, `update`, `delete`, `restore`, and `force_delete` on a query | None | None |
 
 <a name="testing"></a>

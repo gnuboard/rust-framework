@@ -1,7 +1,10 @@
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use tokio::time::Instant;
 use tracing::Instrument;
 
 use super::drivers::MailerDefinition;
@@ -14,7 +17,7 @@ use crate::foundation::telemetry::MAIL_TARGET;
 ///
 /// Every mailer sends its email through a `Transport`.
 ///
-/// Laravel has Resend, SES, SMTP, Mailgun, log, and failover transports. A package adds another by
+/// Laravel has Resend, SES, SMTP, Mailgun, log, failover, and round-robin transports. A package adds another by
 /// implementing this trait and registering a named factory with
 /// [`Drivers::extend`](super::Drivers::extend):
 ///
@@ -187,25 +190,87 @@ impl Transport for SesUnavailable {
     }
 }
 
-/// Tries each mailer in order and returns the first success, or the last error.
-pub(super) struct FailoverTransport {
-    name: String,
-    mailers: Vec<Mailer>,
-}
+/// Sends through the first mailer that works, and keeps using it until it fails, as Symfony's
+/// `FailoverTransport` does, which PHP Laravel's `failover` mailer uses.
+pub(super) struct FailoverTransport(Rotation);
 
 impl FailoverTransport {
-    pub(super) fn new(name: &str, mailers: Vec<Mailer>) -> Self {
-        Self {
-            name: name.to_owned(),
-            mailers,
-        }
+    pub(super) fn new(name: &str, mailers: Vec<Mailer>, retry_after: Duration) -> Self {
+        Self(Rotation::new(name, mailers, retry_after, true))
     }
 }
 
 impl Transport for FailoverTransport {
     async fn send(&self, email: &Email) -> Result<SentMessage> {
+        self.0.send(email).await
+    }
+}
+
+/// Sends each email through the next mailer in turn, starting from a random one, as Symfony's
+/// `RoundRobinTransport` does, which PHP Laravel's `roundrobin` mailer uses.
+pub(super) struct RoundRobinTransport(Rotation);
+
+impl RoundRobinTransport {
+    pub(super) fn new(name: &str, mailers: Vec<Mailer>, retry_after: Duration) -> Self {
+        Self(Rotation::new(name, mailers, retry_after, false))
+    }
+}
+
+impl Transport for RoundRobinTransport {
+    async fn send(&self, email: &Email) -> Result<SentMessage> {
+        self.0.send(email).await
+    }
+}
+
+/// The mailers of a failover or round-robin mailer, and which of them it skips because they
+/// failed. Rebuilding the mailers, as `MailManager::configure` does, forgets the failures, as PHP
+/// Laravel's `forgetMailers` does.
+struct Rotation {
+    name: String,
+    mailers: Vec<Mailer>,
+    retry_after: Duration,
+    /// Whether the mailer keeps using a mailer that works, as a failover mailer does.
+    sticky: bool,
+    turn: Mutex<Turn>,
+}
+
+/// Where a rotation is, kept apart from the sends so that concurrent sends share it.
+#[derive(Debug, Default)]
+struct Turn {
+    /// The index of the mailer to look at next, or `None` before the first send.
+    cursor: Option<usize>,
+    /// When each mailer that failed last failed, by index.
+    failed: HashMap<usize, Instant>,
+    /// The mailer that a failover mailer keeps using.
+    current: Option<usize>,
+}
+
+impl Rotation {
+    fn new(name: &str, mailers: Vec<Mailer>, retry_after: Duration, sticky: bool) -> Self {
+        assert!(
+            !mailers.is_empty(),
+            "a failover or round-robin mailer has at least one mailer"
+        );
+
+        Self {
+            name: name.to_owned(),
+            mailers,
+            retry_after,
+            sticky,
+            turn: Mutex::new(Turn::default()),
+        }
+    }
+
+    /// Sends through the mailer whose turn it is, and on an error through the next one, skipping
+    /// mailers that failed within `retry_after`. Each mailer is tried once at most.
+    async fn send(&self, email: &Email) -> Result<SentMessage> {
         let mut failure = None;
-        for mailer in &self.mailers {
+        let mut tried = Vec::new();
+        // A mailer whose period has passed comes back, even within this send, so the send stops
+        // at a mailer it has tried...
+        while let Some(index) = self.next().filter(|index| !tried.contains(index)) {
+            tried.push(index);
+            let mailer = &self.mailers[index];
             match mailer.send(email).await {
                 Ok(sent) => return Ok(sent),
                 Err(error) => {
@@ -218,13 +283,79 @@ impl Transport for FailoverTransport {
                             "Mailer failed, trying the next one",
                         )
                     });
+                    self.lock().failed.insert(index, Instant::now());
                     failure = Some(error);
                 }
             }
         }
 
-        Err(failure.expect("a failover mailer has at least one mailer"))
+        Err(failure.unwrap_or_else(|| {
+            crate::error::fail(format!(
+                "every mailer of `{}` failed within the last {} seconds",
+                self.name,
+                self.retry_after.as_secs()
+            ))
+        }))
     }
+
+    /// The index of the mailer to send through, or `None` when every mailer failed within
+    /// `retry_after`.
+    fn next(&self) -> Option<usize> {
+        let mut turn = self.lock();
+        if !self.sticky {
+            return self.rotate(&mut turn);
+        }
+        if let Some(current) = turn.current
+            && !turn.failed.contains_key(&current)
+        {
+            return Some(current);
+        }
+        let next = self.rotate(&mut turn);
+        turn.current = next;
+
+        next
+    }
+
+    /// Symfony's `RoundRobinTransport::getNextTransport`: the first mailer from the cursor that
+    /// hasn't failed, or whose period has passed, after which the cursor moves past it.
+    fn rotate(&self, turn: &mut Turn) -> Option<usize> {
+        let count = self.mailers.len();
+        let start = *turn.cursor.get_or_insert_with(|| {
+            // A random start spreads email when each process sends a few, as Symfony's does...
+            if self.sticky { 0 } else { random_index(count) }
+        });
+        let mut index = start;
+        loop {
+            match turn.failed.get(&index) {
+                None => break,
+                Some(failed) if failed.elapsed() > self.retry_after => {
+                    turn.failed.remove(&index);
+                    break;
+                }
+                Some(_) => {
+                    index = (index + 1) % count;
+                    if index == start {
+                        return None;
+                    }
+                }
+            }
+        }
+        turn.cursor = Some((index + 1) % count);
+
+        Some(index)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A random index below `count`, which is at least one.
+fn random_index(count: usize) -> usize {
+    let mut bytes = [0; 8];
+    bytes.copy_from_slice(&crate::str::random_bytes(8));
+
+    usize::try_from(u64::from_le_bytes(bytes) % count as u64).unwrap_or(0)
 }
 
 /// A custom transport, created by its driver's factory on the mailer's first send. A failed

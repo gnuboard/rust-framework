@@ -16,8 +16,24 @@ Before reusing a database connection, Laravel now pings it if it has been idle f
 
 Laravel now retries reads and writes once on a new connection if the database connection drops. Remove calls to `retry_on_lost_connection()`. Laravel skips the retry for cursors and queries inside transactions. If the database committed a write before the connection dropped, the retry can apply it twice.
 
+### Deferred callbacks
+
+`laravel::defer(|| async { .. })` runs a callback after the server has sent the response, or once a console command or queued job ends, as Laravel's `defer()` does. Callbacks run only after a successful response, command, or job unless marked `always`, and a named callback replaces earlier ones with its name or is cancelled with `laravel::defer::forget`. See [the lifecycle guide](docs/lifecycle.md#deferred-callbacks).
+
+### Failover mailers
+
+A failover mailer now skips a mailer that failed for 60 seconds and keeps sending through the mailer that worked until that one fails, as PHP Laravel's does. `MailerConfig::retry_after` changes the period. When every mailer failed within it, the send fails without trying any.
+
 ### Added
 
+* Models may implement [`saved` and `deleted` hooks](docs/models.md#after-write-hooks), which run after a create, update, or restore saved the model and after a delete removed its row, at the moments Eloquent fires its `saved` and `deleted` events.
+* [`AnyMorph`](docs/model-relationships.md#the-morph-map) lets a `#[morph_to]` relationship hold any model of the morph map that packages fill with `model::register_morph::<N>()` as they boot, as PHP Laravel's `Relation::morphMap` does. A row that names a model the map doesn't hold reads as an unresolved value instead of failing the query, unless `model::enforce_morph_map(true)`.
+* `schema().create_database(name)` and `schema().drop_database_if_exists(name)` [create and drop databases](docs/schema.md#creating-and-dropping-databases) from a server connection, as PHP Laravel's `Schema::createDatabase` and `Schema::dropDatabaseIfExists` do, with the schema options' character set and collation on MySQL and MariaDB, the encoding on PostgreSQL, and a file on SQLite.
+* A custom validation rule may [reject a field with several messages](docs/validation.md#custom-rules), with `field.reject_all(..)` or `RuleError::invalid_all(..)`, as a PHP Laravel rule that calls `$fail` more than once does. `RuleError` has a new variant, `InvalidAll`, so a `match` on it needs another arm.
+* `Route::id` and `Router::route_mut`, or `Router::named_mut` by name, [change a route after other routes are registered](docs/routing.md#changing-routes-later), as code that keeps PHP Laravel's `Route` objects does.
+* [`MailerConfig::round_robin`](docs/mail.md#round-robin) spreads email over several mailers in turn, as PHP Laravel's `roundrobin` mailer does.
+* The SMTP mailer logs in with [`CRAM-MD5`, `LOGIN`, `PLAIN`, or `XOAUTH2`](docs/mail.md#smtp), in that order among those the server offers, and tries the next after a refusal, as PHP Laravel does. A server that offers no login gets the email without one, with a warning, where the send used to fail.
+* A queued email that doesn't set its sender is from the sender the worker has when it sends the email, as in PHP Laravel, so `mail::manager().configure(..)` reaches email already in the queue.
 * A process manager can [restart the server without dropping connections](docs/deployment.md#restarting-without-dropping-connections). `serve` and `reverb:start` accept connections on a socket passed with `LISTEN_FDS`, the long-running commands report readiness to `NOTIFY_SOCKET`, and `LARAVEL_STOP_ON_STDIN_CLOSE=1` stops them gracefully once standard input closes, which also works on Windows.
 * [`Schema::tables`](docs/schema.md#inspecting-the-schema) returns each table's `size` in bytes on MySQL and MariaDB.
 * [`console::command_crate`](docs/console.md#registering-commands) returns the crate that defines a command, whether the command is a function or a struct.

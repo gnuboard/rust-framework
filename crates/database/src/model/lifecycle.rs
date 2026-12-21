@@ -8,7 +8,7 @@ use super::{Column, Entries, Model};
 use crate::Result;
 use crate::db::{Decode, IntoExpr, Value, Values};
 
-/// Code that runs before a model's writes.
+/// Code that runs before and after a model's writes.
 ///
 /// Every method has a default that does nothing. `#[model]` implements the trait with those
 /// defaults, unless you declare the model with `#[model(hooks)]` and implement `Hooks` yourself:
@@ -52,6 +52,35 @@ use crate::db::{Decode, IntoExpr, Value, Values};
 /// error. Hooks run for writes of one model: creates, updates, `delete`, and `destroy`. Writes
 /// through a query, such as `User::query().filter(..).delete()`, `insert`, and `upsert`, run no
 /// hooks.
+///
+/// [`saved`](Self::saved) and [`deleted`](Self::deleted) run after the write, as Eloquent's
+/// `saved` and `deleted` model events do, such as to clear a cache that holds the model:
+///
+/// ```no_run
+/// use laravel::model::{Hooks, model};
+///
+/// #[model(hooks)]
+/// pub struct Setting {
+///     pub id: i64,
+///     pub key: String,
+/// }
+///
+/// impl Hooks for Setting {
+///     async fn saved(&self) -> laravel::Result<()> {
+///         // Forget the cached settings...
+///         Ok(())
+///     }
+///
+///     async fn deleted(&self) -> laravel::Result<()> {
+///         // Forget the cached settings...
+///         Ok(())
+///     }
+/// }
+/// ```
+///
+/// They run right after the write, also inside a transaction. To run code only once the
+/// transaction commits, as Eloquent's `$afterCommit` observers do, call
+/// [`db::after_commit`](crate::db::after_commit) in the hook.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is declared `#[model(hooks)]` but doesn't implement `Hooks`",
     label = "expected `impl Hooks for {Self}`",
@@ -92,6 +121,36 @@ pub trait Hooks: Sized + Send + Sync + 'static {
     /// An error stops the delete, and `delete` or `destroy` returns it. `destroy` keeps the rows
     /// it deleted before the error.
     fn deleting(&self) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Runs after a create or an update saved the model, with the model as it was saved, as
+    /// Eloquent's `saved` event does.
+    ///
+    /// It runs after the write dispatches its [`Created`] or [`Updated`] event, whose listeners
+    /// may wait for the transaction to commit. Like Eloquent, which saves a model
+    /// with no changes without a query and still fires `saved`, it also runs after an update
+    /// that writes nothing because no column changed. It also runs after a soft-deleted model's
+    /// `restore`. It doesn't run when `creating` or `updating` stopped the write.
+    ///
+    /// # Errors
+    ///
+    /// The row is already written. The create or update returns the error, and inside a
+    /// transaction the error rolls the transaction back as any other error does.
+    fn saved(&self) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Runs after `delete`, `destroy`, or `force_delete` deleted the model's row, as Eloquent's
+    /// `deleted` event does. A soft delete runs it too, after setting `deleted_at`.
+    ///
+    /// It runs before the [`Deleted`] event. It doesn't run when `deleting` stopped the delete.
+    ///
+    /// # Errors
+    ///
+    /// The row is already deleted. The delete returns the error, the [`Deleted`] event isn't
+    /// dispatched, and `destroy` keeps the rows it deleted before the error.
+    fn deleted(&self) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
     }
 }

@@ -82,6 +82,20 @@ pub struct Ran {
     pub chain: Chain,
     pub batch: BatchChanges,
     pub(crate) context: Option<ContextValues>,
+    /// The callbacks the job deferred, which a worker runs once the job ends and a `sync` run
+    /// hands to the code that dispatched the job.
+    #[doc(hidden)]
+    pub __deferred: crate::defer::__Taken,
+}
+
+impl Outcome {
+    /// Whether the job ran without failing, as Laravel's `JobAttempted::successful`, which decides
+    /// whether deferred callbacks not marked `always` run.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __succeeded_for_deferred(&self) -> bool {
+        !matches!(self, Self::Failed { .. } | Self::Settled(_))
+    }
 }
 
 pub(crate) type ContextValues = (Map<String, Value>, Map<String, Value>);
@@ -93,6 +107,7 @@ impl Ran {
             chain: Chain::default(),
             batch: BatchChanges::default(),
             context: None,
+            __deferred: crate::defer::__Taken::default(),
         }
     }
 
@@ -213,6 +228,7 @@ impl Payload {
                 chain,
                 batch,
                 context: Some((values.logged.clone(), values.hidden().clone())),
+                __deferred: crate::defer::__take(),
             }
         })
         .await
@@ -286,7 +302,7 @@ impl Payload {
                 }
                 payload.attempt(place).await
             };
-            let ran = if let Some(unique) = unique {
+            let mut ran = if let Some(unique) = unique {
                 let lock = unique.lock(&payload.job)?;
                 let Some(ran) = lock.get(|| async { Ok(attempt().await) }).await? else {
                     return Ok(false);
@@ -295,6 +311,8 @@ impl Payload {
             } else {
                 attempt().await
             };
+            // Laravel runs a sync job's deferred callbacks with its dispatcher's...
+            std::mem::take(&mut ran.__deferred).adopt();
             let context = ran.context.as_ref();
             let finished = self.finish(&ran.outcome, ran.chain, ran.batch, context).await;
             if events {

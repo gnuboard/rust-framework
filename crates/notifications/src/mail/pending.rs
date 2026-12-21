@@ -466,8 +466,14 @@ impl Job for Deliver {
     }
 
     async fn handle(self, attempt: &Attempt) -> Result<()> {
-        let email = Email::decrypt(&self.email)?;
+        let mut email = Email::decrypt(&self.email)?;
         let current = MailManager::of(&Context::expect("laravel::mail delivery")).current();
+        // An email that didn't choose its sender is from the worker's default sender, which
+        // `MailManager::configure` may have changed since the email was queued, as PHP Laravel's
+        // worker builds the queued mailable again with the mailer's current global "from"...
+        if email.default_from {
+            email.from = crate::mail::address::into_ascii(current.config.from.clone());
+        }
 
         delivery::settle(attempt, current.mailer(&self.mailer)?.deliver(email).await)
     }

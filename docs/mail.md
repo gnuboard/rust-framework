@@ -9,6 +9,7 @@
     - [SMTP](#smtp)
     - [Mailgun](#mailgun)
     - [Failing over](#failing-over)
+    - [Round robin](#round-robin)
     - [Defining your own mailers](#defining-your-own-mailers)
     - [Changing mail settings while running](#changing-mail-settings-while-running)
 - [Writing mailables](#writing-mailables)
@@ -61,6 +62,7 @@ Each mailer sends email through a transport:
 | `mailgun` | Sends through [Mailgun's API](#mailgun). |
 | `log` | Writes each email to the application log instead of sending. |
 | `failover` | Tries mailers in order until one succeeds when [failing over](#failing-over). |
+| `roundrobin` | Spreads email over several mailers in turn, as described under [round robin](#round-robin). You define it yourself. |
 
 The `log` mailer is the default, so a new application sends nothing until you choose a provider. Keep it for local development. It logs each email's sender, recipients, subject, and plain-text body at `info`, and the HTML body at `debug`, so you can read what your application would have sent.
 
@@ -134,7 +136,7 @@ MAIL_USERNAME=mailer
 MAIL_PASSWORD=secret
 ```
 
-The connection is encrypted from the start when `MAIL_SCHEME` is `smtps` or the port is 465. Otherwise it starts plain and switches to TLS with `STARTTLS` when the server offers it. With any other scheme than `smtp` or `smtps`, such as a mistyped one, every send fails before the mailer connects. Either way, the server's certificate must name `MAIL_HOST` and come from a public certificate authority, or the email isn't sent. If your mail server's certificate comes from a private authority that the operating system trusts, call `trust_system_roots` on its `Smtp` settings. With a username, the mailer logs in with `AUTH LOGIN` or `AUTH PLAIN`. `MAIL_EHLO_DOMAIN` sets the domain the mailer names itself with, which defaults to the host of `APP_URL`. To set a timeout, or to define another SMTP mailer, add one in the mail configuration with `Smtp::new("smtp.example.com", 587)`.
+The connection is encrypted from the start when `MAIL_SCHEME` is `smtps` or the port is 465. Otherwise it starts plain and switches to TLS with `STARTTLS` when the server offers it. With any other scheme than `smtp` or `smtps`, such as a mistyped one, every send fails before the mailer connects. Either way, the server's certificate must name `MAIL_HOST` and come from a public certificate authority, or the email isn't sent. If your mail server's certificate comes from a private authority that the operating system trusts, call `trust_system_roots` on its `Smtp` settings. With a username, the mailer logs in with the first of `CRAM-MD5`, `LOGIN`, `PLAIN`, and `XOAUTH2` that the server offers, as PHP Laravel does, and tries the next after a refusal. For `XOAUTH2`, `MAIL_PASSWORD` holds the OAuth access token. A server that offers no login gets the email without one, and the mailer logs a warning. `MAIL_EHLO_DOMAIN` sets the domain the mailer names itself with, which defaults to the host of `APP_URL`. To set a timeout, or to define another SMTP mailer, add one in the mail configuration with `Smtp::new("smtp.example.com", 587)`.
 
 <a name="mailgun"></a>
 ### Mailgun
@@ -161,6 +163,24 @@ To fail over in a different order, or between other mailers, [define your own](#
 
 ```rust
 mail.add_mailer("failover", MailerConfig::failover(["ses", "resend"]));
+```
+
+As PHP Laravel's failover mailer does, a failover mailer then skips the mailer that failed for 60 seconds, and keeps sending through the mailer that worked until that one fails too. When every mailer has failed within that period, the send fails without trying any. To change the period, call `retry_after`:
+
+```rust
+mail.add_mailer(
+    "failover",
+    MailerConfig::failover(["ses", "resend"]).retry_after(Duration::from_secs(300)),
+);
+```
+
+<a name="round-robin"></a>
+### Round robin
+
+A round-robin mailer spreads email over several mailers, sending each email through the next one in turn. It starts from a random mailer, so processes that each send a few emails still share the load. When a mailer fails, it tries the next one and skips the failed mailer for 60 seconds, or the period that `retry_after` sets, as PHP Laravel's `roundrobin` mailer does:
+
+```rust
+mail.add_mailer("roundrobin", MailerConfig::round_robin(["ses", "resend"]));
 ```
 
 <a name="defining-your-own-mailers"></a>
