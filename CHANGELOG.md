@@ -66,6 +66,9 @@ A failover mailer now skips a mailer that failed for 60 seconds and keeps sendin
 * A route's `constraints()` [returns the patterns of its constrained parameters](docs/routing.md#listing-your-routes), including its groups', and `laravel::routing::routes()` returns the application's route table where there's no `Application` at hand, as PHP Laravel's `Route::getRoutes()` does.
 * `db::when(condition, value).when(..).otherwise(value)` builds [a `case` expression](docs/queries.md#comparing-columns-and-values) that compiles to the same `case when .. then .. else .. end` on every database, so queries can select, filter, and order by a value chosen row by row without raw SQL.
 * `Disk::bucket_exists` and `storage::bucket_exists` [check a disk's bucket](docs/filesystem.md#checking-the-bucket) with S3's `HeadBucket` request on S3 and Laravel Cloud disks: `true` when the bucket answers, `false` when it doesn't exist, and an error when the credentials may not reach it.
+* `Env::dotenv_entries(dir)` returns [the variables that the application's environment file sets](docs/configuration.md#a-file-for-each-environment), read by the same rules as the application reads them, so a program the application starts can receive them, as PHP Laravel's child processes do. `Env::environment_file_path(dir)` returns the file.
+* `schema().databases()` [lists the databases on the server](docs/schema.md#creating-and-dropping-databases), leaving out MySQL's and MariaDB's own databases, as PHP Laravel's `Schema::getSchemas` does there, and PostgreSQL's template databases.
+* Every command accepts [`--env=<name>`](docs/console.md#the-environment-option), as PHP Laravel's console does: the application reads `.env.<name>` instead of `.env` when it exists, and runs in that environment. A command can no longer define an `--env` argument of its own.
 
 ### Changed
 
@@ -73,6 +76,8 @@ A failover mailer now skips a mailer that failed for 60 seconds and keeps sendin
 * `Console::is_interactive` returns `true` in a test that [scripts answers](docs/console.md#testing-commands), so you can test what a command asks only when someone is there to answer.
 * Route parameters such as `{user}` no longer accept a value with [an encoded slash](docs/routing.md#encoded-slashes). Read the [upgrade guide](docs/upgrade.md#unreleased) if your routes need one.
 * `Auth::validate` now works on routes without a session, such as stateless `/api/*` login endpoints and routes authenticated by a `RequestGuard`, whenever the application registers a session guard for the user type.
+* When the process's `APP_ENV` names an environment and [a file for it](docs/configuration.md#a-file-for-each-environment), such as `.env.production`, sits next to `.env`, the application reads that file instead of `.env`, as PHP Laravel does.
+* An [`AnyMorph`](docs/model-relationships.md#the-morph-map) type column that reads more than 1,024 names outside the morph map no longer fails the query: the process keeps the first 1,024 names, and each later value owns its name. So `MorphType` is no longer `Copy`: clone it where you copied it. `MorphType::name` and `AnyMorph::name` now borrow the name instead of returning a `&'static str`, `MorphType::is` takes `&self`, and `MorphKey::morph` is no longer `const`. See the [upgrade guide](docs/upgrade.md#unreleased).
 
 ### Fixed
 

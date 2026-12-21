@@ -19,8 +19,9 @@ use super::morph::{__MorphVariant, __Variant, __find};
 use super::{IntoMorph, IntoMorphParent, Model, ModelKey, Morph, MorphParent, MorphType, Variant};
 use crate::Result;
 
-/// How many names that the morph map doesn't hold the type columns may read, before a query that
-/// reads another such name fails. The names stay in memory for the life of the process.
+/// How many names that the morph map doesn't hold the process keeps, for the life of the process,
+/// so that the type columns that read them share one copy. A type column that reads another such
+/// name owns its copy instead, which goes away with the value.
 const MAX_UNKNOWN_NAMES: usize = 1024;
 
 /// One model that [`register_morph`] registered.
@@ -167,7 +168,7 @@ fn variants<K: ModelKey>() -> Vec<&'static dyn __MorphVariant<AnyMorph<K>>> {
 }
 
 /// Returns `name` as a `&'static str`, keeping it for the life of the process, or `None` when the
-/// process already keeps [`MAX_UNKNOWN_NAMES`] names.
+/// process already keeps [`MAX_UNKNOWN_NAMES`] other names.
 fn unknown_name(name: &str) -> Option<&'static str> {
     let mut names = UNKNOWN_NAMES.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(name) = names.get(name) {
@@ -223,9 +224,13 @@ fn unknown_name(name: &str) -> Option<&'static str> {
 /// map holds but that no longer exists leaves the relation empty, as for an enum.
 /// [`enforce_morph_map`] makes unknown names fail instead.
 ///
+/// The process keeps the first 1,024 names outside the map that the type columns read, for its
+/// life, so that the values that read them share one copy. A value that reads another such name
+/// owns its copy, so reading the names of many removed packages never fails and never keeps them.
+///
 /// The value serializes as its model, or as `null` when it's unresolved.
 pub struct AnyMorph<K> {
-    morph: &'static str,
+    morph: MorphType<AnyMorph<K>>,
     key: K,
     model: Option<Box<dyn Morphed>>,
 }
@@ -264,8 +269,8 @@ impl<N: Model + Serialize + fmt::Debug> Morphed for N {
 impl<K> AnyMorph<K> {
     /// Returns the morph name that the type column holds, such as `post`.
     #[must_use]
-    pub const fn name(&self) -> &'static str {
-        self.morph
+    pub fn name(&self) -> &str {
+        self.morph.name()
     }
 
     /// Returns the key that the key column holds.
@@ -342,11 +347,11 @@ impl<K: ModelKey> MorphType<AnyMorph<K>> {
     /// a model that a package outside the map names. [`parse`](Self::parse) returns only the names
     /// that the map holds.
     ///
-    /// Returns `None` when the map doesn't hold `name` and either [`enforce_morph_map`] is on or
-    /// the process already keeps the most names outside the map that it keeps, 1,024.
+    /// Returns `None` only when the map doesn't hold `name` and [`enforce_morph_map`] is on. The
+    /// process keeps the first 1,024 names outside the map, and the value owns any other.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        AnyMorph::<K>::__read_name(name).map(Self::named)
+        AnyMorph::<K>::__read_name(name)
     }
 }
 
@@ -359,26 +364,26 @@ impl<K: ModelKey> Morph for AnyMorph<K> {
         Cow::Owned(variants::<K>())
     }
 
-    fn __read_name(name: &str) -> Option<&'static str> {
+    fn __read_name(name: &str) -> Option<MorphType<Self>> {
         if let Some(variant) = variants::<K>().into_iter().find(|variant| variant.morph_name() == name) {
-            return Some(variant.morph_name());
+            return Some(MorphType::named(variant.morph_name()));
         }
         if morph_map_enforced() {
             return None;
         }
-        unknown_name(name)
+        Some(unknown_name(name).map_or_else(|| MorphType::owned(name), MorphType::<Self>::named))
     }
 
     fn __unresolved(morph: MorphType<Self>, key: K) -> Option<Self> {
         Some(Self {
-            morph: morph.name(),
+            morph,
             key,
             model: None,
         })
     }
 
     fn morph(&self) -> MorphType<Self> {
-        MorphType::named(self.morph)
+        self.morph.clone()
     }
 
     fn key(&self) -> &K {
@@ -391,7 +396,7 @@ impl<K: ModelKey, N: Model<Key = K> + Serialize + fmt::Debug> Variant<N> for Any
 impl<K: ModelKey, N: Model<Key = K> + Serialize + fmt::Debug> From<N> for AnyMorph<K> {
     fn from(model: N) -> Self {
         Self {
-            morph: N::META.morph,
+            morph: MorphType::named(N::META.morph),
             key: N::META.key.get(&model).clone(),
             model: Some(Box::new(model)),
         }
@@ -413,7 +418,7 @@ impl<K: ModelKey> IntoMorphParent<AnyMorph<K>> for &AnyMorph<K> {
 impl<K: Clone> Clone for AnyMorph<K> {
     fn clone(&self) -> Self {
         Self {
-            morph: self.morph,
+            morph: self.morph.clone(),
             key: self.key.clone(),
             model: self.model.as_ref().map(|model| model.clone_box()),
         }
@@ -442,5 +447,26 @@ impl<K> Serialize for AnyMorph<K> {
                 .serialize(serializer),
             None => serializer.serialize_none(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_past_the_kept_ones_are_owned_by_their_values() {
+        let names: Vec<String> = (0..MAX_UNKNOWN_NAMES + 76)
+            .map(|i| format!("Tests\\Unknown{i}\\Thing"))
+            .collect();
+
+        for name in &names {
+            let morph = MorphType::<AnyMorph<i64>>::from_name(name).expect("an unknown name reads");
+            assert_eq!(morph.name(), name.as_str());
+            assert_eq!(MorphType::<AnyMorph<i64>>::from_name(name), Some(morph));
+        }
+
+        let kept = UNKNOWN_NAMES.lock().unwrap_or_else(PoisonError::into_inner).len();
+        assert!(kept <= MAX_UNKNOWN_NAMES, "the process keeps {kept} names");
     }
 }

@@ -170,7 +170,7 @@ async fn an_any_morph_loads_the_models_of_the_morph_map_and_reads_other_names_un
                 ]
             );
             assert_eq!(
-                attachments[2].attachable_type.map(MorphType::name),
+                attachments[2].attachable_type.as_ref().map(MorphType::name),
                 Some("Modules\\Gone\\Models\\Thing")
             );
             let first = attachments[0].attachable().first().await?.expect("article 1");
@@ -208,7 +208,7 @@ async fn an_any_morph_loads_the_models_of_the_morph_map_and_reads_other_names_un
             );
 
             let gone = MorphType::<AnyMorph<i64>>::from_name("Modules\\Gone\\Models\\Thing");
-            assert_eq!(gone.map(MorphType::name), Some("Modules\\Gone\\Models\\Thing"));
+            assert_eq!(gone.as_ref().map(MorphType::name), Some("Modules\\Gone\\Models\\Thing"));
             assert_eq!(MorphType::<AnyMorph<i64>>::parse("Modules\\Gone\\Models\\Thing"), None);
 
             model::enforce_morph_map(true);
@@ -230,6 +230,40 @@ async fn an_any_morph_loads_the_models_of_the_morph_map_and_reads_other_names_un
             );
             assert_eq!(listed?.len(), 2);
 
+            // More names outside the map than the process keeps, 1,024, still read: the values
+            // past the limit own their names.
+            let overflow: Vec<String> = (0..1100)
+                .map(|i| format!("Modules\\Overflow{i}\\Models\\Thing"))
+                .collect();
+            for name in &overflow {
+                let morph = MorphType::<AnyMorph<i64>>::from_name(name);
+                assert_eq!(morph.as_ref().map(MorphType::name), Some(name.as_str()));
+            }
+            db::table("attachments")
+                .insert(
+                    overflow
+                        .iter()
+                        .map(|name| db::values! { name: "overflow", attachable_type: name.clone(), attachable_id: 1 })
+                        .collect::<Vec<_>>(),
+                )
+                .await?;
+            let read = Attachment::query()
+                .filter(Attachment::name.eq("overflow"))
+                .with(Attachment::attachable)
+                .order_by(Attachment::id)
+                .get()
+                .await?;
+            assert_eq!(read.len(), 1100);
+            for (attachment, name) in read.iter().zip(&overflow) {
+                assert_eq!(
+                    attachment.attachable_type.as_ref().map(MorphType::name),
+                    Some(name.as_str())
+                );
+                let target = attachment.attachable.as_ref().expect("an unresolved value");
+                assert!(!target.is_resolved());
+                assert_eq!((target.name(), *target.key()), (name.as_str(), 1));
+            }
+
             Ok(())
         })
         .await
@@ -248,7 +282,10 @@ async fn an_any_morph_relation_writes_finds_and_serializes_the_models_of_the_mor
 
             let through = create!(article.attachments() { name: "through" }).await?;
             assert_eq!(
-                (through.attachable_type.map(MorphType::name), through.attachable_id),
+                (
+                    through.attachable_type.as_ref().map(MorphType::name),
+                    through.attachable_id
+                ),
                 (Some("map_article"), Some(1))
             );
 
@@ -257,7 +294,7 @@ async fn an_any_morph_relation_writes_finds_and_serializes_the_models_of_the_mor
                 attachable: &photo
             })
             .await?;
-            assert_eq!(direct.attachable_type.map(MorphType::name), Some("map_photo"));
+            assert_eq!(direct.attachable_type.as_ref().map(MorphType::name), Some("map_photo"));
             update!(direct { attachable: &article }).await?;
             assert_eq!(direct.attachable_type, Some(MorphType::of::<Article>()));
 

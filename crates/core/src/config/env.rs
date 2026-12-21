@@ -54,7 +54,14 @@ impl Env {
     /// Returns the process's environment, plus the variables that the `.env` file in the working
     /// directory sets. A variable already set in the process takes precedence over `.env`.
     ///
-    /// If `.env` can't be read or contains a syntax error, `from_process` loads none of its
+    /// When the process's `APP_ENV` names an environment, such as `production`, and the working
+    /// directory has a file for it, such as `.env.production`, that file takes the place of `.env`,
+    /// as in PHP Laravel. A command line option `--env=<name>` (or `--env <name>`) comes first, as
+    /// PHP Laravel's console option does: the file for that name takes the place of `.env` when it
+    /// exists, and the environment, `APP_ENV`, is that name whether or not the file exists.
+    /// [`Env::environment_file_path`] returns the file that `from_process` reads.
+    ///
+    /// If the file can't be read or contains a syntax error, `from_process` loads none of its
     /// variables, and [`Env::validate`] reports the problem.
     ///
     /// `from_process` leaves the process's environment unchanged, so applications created in
@@ -64,7 +71,62 @@ impl Env {
     /// variables.
     #[must_use]
     pub fn from_process() -> Self {
-        Self::from_process_and_files(&[(".env", PathBuf::from(".env"))], true)
+        Self::from_process_in(Path::new(""), &Selection::of_process())
+    }
+
+    fn from_process_in(dir: &Path, selection: &Selection) -> Self {
+        let path = environment_file(dir, selection);
+        let label = path
+            .file_name()
+            .map_or_else(|| ".env".into(), |name| name.to_string_lossy().into_owned());
+        let mut env = Self::from_process_and_files(&[(label.as_str(), path)], true);
+        // The console option names the environment over the process and the file, as PHP Laravel's `detectEnvironment` does...
+        if let Some(name) = &selection.argument {
+            env.vars.insert("APP_ENV".to_owned(), name.clone());
+        }
+        env
+    }
+
+    /// Returns the path of the environment file that the application reads in `dir`: the file for
+    /// the environment that the command line option `--env` names, when `dir` has one, or else the
+    /// file for the environment that the process's `APP_ENV` names, such as `.env.production`,
+    /// when `dir` has one, or `.env` otherwise. PHP Laravel's `LoadEnvironmentVariables` picks the
+    /// file the same way, and `APP_ENV` inside `.env` doesn't count, because the choice is made
+    /// before the file is read.
+    ///
+    /// The returned file needn't exist.
+    #[must_use]
+    pub fn environment_file_path(dir: impl AsRef<Path>) -> PathBuf {
+        environment_file(dir.as_ref(), &Selection::of_process())
+    }
+
+    /// Returns the variables that the environment file in `dir` sets, in the order they first
+    /// appear, read as the application reads its own: from the file that
+    /// [`Env::environment_file_path`] picks, by PHP Laravel's rules for values that span lines,
+    /// quotes, escapes, comments, `export`, and `${NAME}` references, which read the process's
+    /// environment and then earlier lines. The values are the file's own, so the process's
+    /// environment doesn't replace them.
+    ///
+    /// Use it to hand the application's settings to a program it starts, as PHP Laravel's child
+    /// processes receive them:
+    ///
+    /// ```no_run
+    /// use laravel::config::Env;
+    ///
+    /// # fn example() -> Result<(), laravel::config::InvalidEnv> {
+    /// let vars = Env::dotenv_entries(&laravel::config().app.base_path)?;
+    /// std::process::Command::new("worker").envs(vars);
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// A missing file sets no variables.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`InvalidEnv`] when the file can't be read or contains a syntax error. The
+    /// error names the file and the line, but never includes a value.
+    pub fn dotenv_entries(dir: impl AsRef<Path>) -> Result<Vec<(String, String)>, InvalidEnv> {
+        dotenv_entries_in(dir.as_ref(), &Selection::of_process())
     }
 
     fn from_process_and_files(files: &[(&str, PathBuf)], keep_dotenv: bool) -> Self {
@@ -352,6 +414,81 @@ impl fmt::Display for InvalidEnv {
 
 impl std::error::Error for InvalidEnv {}
 
+/// What picks the environment file: the command line option `--env` and the process's `APP_ENV`.
+#[derive(Default)]
+struct Selection {
+    argument: Option<String>,
+    app_env: Option<String>,
+}
+
+impl Selection {
+    fn of_process() -> Self {
+        Self {
+            argument: env_argument(std::env::args_os().skip(1)),
+            app_env: std::env::var("APP_ENV").ok(),
+        }
+    }
+}
+
+/// The value of the option `--env=<name>` or `--env <name>` among command line arguments, as PHP
+/// Laravel's `EnvironmentDetector::getEnvironmentArgument` reads it: the first `--env` counts, and
+/// one at the end, without a value, names no environment.
+fn env_argument(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Option<String> {
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        let Some(argument) = argument.to_str() else {
+            continue;
+        };
+        if argument == "--env" {
+            return arguments.next()?.into_string().ok();
+        }
+        if let Some(name) = argument.strip_prefix("--env=") {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+/// The environment file in `dir`, as PHP Laravel's
+/// `LoadEnvironmentVariables::checkForSpecificEnvironmentFile` picks it: the file for the `--env`
+/// option's environment, then the file for `APP_ENV`'s, each when it exists, then `.env`.
+fn environment_file(dir: &Path, selection: &Selection) -> PathBuf {
+    if let Some(name) = &selection.argument {
+        let path = dir.join(format!(".env.{name}"));
+        if path.is_file() {
+            return path;
+        }
+    }
+    if let Some(name) = selection.app_env.as_deref().and_then(environment_name) {
+        let path = dir.join(format!(".env.{name}"));
+        if path.is_file() {
+            return path;
+        }
+    }
+    dir.join(".env")
+}
+
+/// The name that `APP_ENV` gives the environment file's suffix, as PHP Laravel's `Env::get` reads
+/// the variable, or `None` when PHP reads it as no environment: empty, `null`, `false`, or `0`.
+fn environment_name(value: &str) -> Option<String> {
+    match value.to_ascii_lowercase().as_str() {
+        // PHP reads `true` as a boolean, which becomes `1` in the file name...
+        "true" | "(true)" => return Some("1".to_owned()),
+        "false" | "(false)" | "empty" | "(empty)" | "null" | "(null)" => return None,
+        _ => {}
+    }
+    let value = unquote(value);
+    (!value.is_empty() && value != "0").then(|| value.to_owned())
+}
+
+fn dotenv_entries_in(dir: &Path, selection: &Selection) -> Result<Vec<(String, String)>, InvalidEnv> {
+    super::dotenv::read(&environment_file(dir, selection))
+        .map(Option::unwrap_or_default)
+        .map_err(|problem| InvalidEnv {
+            problems: vec![problem],
+        })
+}
+
 fn parse<T: FromStr>(value: &str) -> Result<T, T::Err> {
     value.parse().or_else(|error| match boolean(value) {
         Some(boolean) => boolean.parse().map_err(|_| error),
@@ -564,6 +701,166 @@ mod tests {
             broken.get::<String>("LARAVEL_FROM_DOTENV"),
             None,
             "malformed .env.testing doesn't fall back to .env"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A directory of its own for each test, under the system's temporary directory.
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("laravel-env-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_environment_file_follows_app_env_as_in_php_laravel() {
+        let dir = temp_dir("app-env");
+        std::fs::write(dir.join(".env"), "LARAVEL_FROM=dotenv\n").unwrap();
+        std::fs::write(dir.join(".env.production"), "LARAVEL_FROM=production\n").unwrap();
+        std::fs::write(dir.join(".env.1"), "LARAVEL_FROM=one\n").unwrap();
+
+        let file = |app_env: Option<&str>| {
+            environment_file(&dir, &by_app_env(app_env))
+                .file_name()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(file(Some("production")), ".env.production");
+        assert_eq!(
+            file(Some("'production'")),
+            ".env.production",
+            "PHP removes matching quotes"
+        );
+        assert_eq!(file(Some("staging")), ".env", "a missing file falls back to .env");
+        assert_eq!(file(Some("TRUE")), ".env.1", "PHP reads true as 1");
+        for none in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("(null)"),
+            Some("empty"),
+            Some("\"\""),
+        ] {
+            assert_eq!(file(none), ".env", "{none:?} names no environment");
+        }
+        std::fs::create_dir(dir.join(".env.folder")).unwrap();
+        assert_eq!(file(Some("folder")), ".env", "only a file counts");
+
+        let production = Env::from_process_in(&dir, &by_app_env(Some("production")));
+        assert_eq!(production.get::<String>("LARAVEL_FROM").as_deref(), Some("production"));
+        let local = Env::from_process_in(&dir, &by_app_env(Some("local")));
+        assert_eq!(local.get::<String>("LARAVEL_FROM").as_deref(), Some("dotenv"));
+
+        std::fs::write(dir.join(".env.production"), "BROKEN LINE\n").unwrap();
+        let broken = Env::from_process_in(&dir, &by_app_env(Some("production")));
+        let error = broken
+            .validate()
+            .expect_err("a malformed .env.production fails validation");
+        assert!(error.to_string().contains(".env.production"), "{error}");
+        assert_eq!(
+            broken.get::<String>("LARAVEL_FROM"),
+            None,
+            "it doesn't fall back to .env"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dotenv_entries_read_the_environment_file_by_php_laravels_rules() {
+        let dir = temp_dir("entries");
+        assert_eq!(
+            dotenv_entries_in(&dir, &Selection::default()),
+            Ok(Vec::new()),
+            "a missing file sets nothing"
+        );
+
+        std::fs::write(
+            dir.join(".env"),
+            "# settings\nexport LARAVEL_NAME=\"Acme Support\"\nLARAVEL_GREETING=\"Hi from ${LARAVEL_NAME}\nsee you\" # bye\nLARAVEL_PATH=a #b\nLARAVEL_RAW='${LARAVEL_NAME}'\nLARAVEL_NAME=Acme\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join(".env.staging"), "LARAVEL_NAME=staging\n").unwrap();
+
+        assert_eq!(
+            dotenv_entries_in(&dir, &by_app_env(Some("local"))).unwrap(),
+            [
+                ("LARAVEL_NAME".to_owned(), "Acme".to_owned()),
+                (
+                    "LARAVEL_GREETING".to_owned(),
+                    "Hi from Acme Support\nsee you".to_owned()
+                ),
+                ("LARAVEL_PATH".to_owned(), "a".to_owned()),
+                ("LARAVEL_RAW".to_owned(), "${LARAVEL_NAME}".to_owned()),
+            ]
+        );
+        assert_eq!(
+            dotenv_entries_in(&dir, &by_app_env(Some("staging"))).unwrap(),
+            [("LARAVEL_NAME".to_owned(), "staging".to_owned())]
+        );
+
+        std::fs::write(dir.join(".env"), "LARAVEL_SECRET=\"open\n").unwrap();
+        let error = dotenv_entries_in(&dir, &Selection::default()).unwrap_err().to_string();
+        assert!(error.contains(".env") && error.contains("LARAVEL_SECRET"), "{error}");
+        assert!(!error.contains("open"), "the error never shows a value: {error}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn by_app_env(app_env: Option<&str>) -> Selection {
+        Selection {
+            argument: None,
+            app_env: app_env.map(str::to_owned),
+        }
+    }
+
+    #[rstest]
+    #[case::with_equals(&["migrate", "--env=staging"], Some("staging"))]
+    #[case::with_a_space(&["--env", "staging", "migrate"], Some("staging"))]
+    #[case::the_first_counts(&["--env=one", "--env=two"], Some("one"))]
+    #[case::empty(&["--env="], Some(""))]
+    #[case::at_the_end(&["migrate", "--env"], None)]
+    #[case::none(&["migrate", "--environment=x", "-e"], None)]
+    fn the_env_option_reads_as_in_php_laravel(#[case] arguments: &[&str], #[case] expected: Option<&str>) {
+        assert_eq!(
+            env_argument(arguments.iter().map(std::ffi::OsString::from)).as_deref(),
+            expected
+        );
+    }
+
+    #[test]
+    fn the_env_option_picks_the_file_before_app_env_and_names_the_environment() {
+        let dir = temp_dir("env-option");
+        std::fs::write(dir.join(".env"), "LARAVEL_FROM=dotenv\nAPP_ENV=local\n").unwrap();
+        std::fs::write(dir.join(".env.production"), "LARAVEL_FROM=production\n").unwrap();
+        std::fs::write(dir.join(".env.staging"), "LARAVEL_FROM=staging\n").unwrap();
+        let selection = |argument: &str, app_env: Option<&str>| Selection {
+            argument: Some(argument.to_owned()),
+            app_env: app_env.map(str::to_owned),
+        };
+
+        let staging = Env::from_process_in(&dir, &selection("staging", Some("production")));
+        assert_eq!(staging.get::<String>("LARAVEL_FROM").as_deref(), Some("staging"));
+        assert_eq!(staging.get::<String>("APP_ENV").as_deref(), Some("staging"));
+
+        // Without a file for the option, `APP_ENV` picks the file, but the option still names the environment...
+        let testing = Env::from_process_in(&dir, &selection("testing", Some("production")));
+        assert_eq!(testing.get::<String>("LARAVEL_FROM").as_deref(), Some("production"));
+        assert_eq!(testing.get::<String>("APP_ENV").as_deref(), Some("testing"));
+        let bare = Env::from_process_in(&dir, &selection("testing", None));
+        assert_eq!(bare.get::<String>("LARAVEL_FROM").as_deref(), Some("dotenv"));
+        assert_eq!(
+            bare.get::<String>("APP_ENV").as_deref(),
+            Some("testing"),
+            "over `.env`'s `APP_ENV`"
+        );
+
+        assert_eq!(
+            dotenv_entries_in(&dir, &selection("staging", None)).unwrap(),
+            [("LARAVEL_FROM".to_owned(), "staging".to_owned())]
         );
 
         let _ = std::fs::remove_dir_all(&dir);

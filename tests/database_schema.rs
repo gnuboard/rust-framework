@@ -2499,6 +2499,9 @@ async fn sqlite_databases_are_files_under_the_base_path() -> laravel::Result<()>
     tx.rollback().await?;
     assert!(!file.exists());
 
+    let error = db.schema().databases().await.unwrap_err();
+    assert!(error.to_string().contains("a SQLite database is a file"), "{error}");
+
     Ok(())
 }
 
@@ -2530,14 +2533,53 @@ async fn mysql_creates_and_drops_databases_from_a_server_connection() -> laravel
     let again = server.schema().create_database(name).await;
     assert!(again.is_err(), "a database that exists isn't created again");
 
+    let listed = server.schema().databases().await?;
+    assert!(listed.iter().any(|listed| listed == name), "{listed:?}");
+    assert!(
+        !listed
+            .iter()
+            .any(|listed| ["information_schema", "mysql", "performance_schema", "sys"].contains(&listed.as_str())),
+        "the server's own databases are left out: {listed:?}"
+    );
+    let mut sorted = listed.clone();
+    sorted.sort();
+    assert_eq!(listed, sorted);
+
     server.schema().drop_database_if_exists(name).await?;
     server.schema().drop_database_if_exists(name).await?;
+    assert!(!server.schema().databases().await?.iter().any(|listed| listed == name));
     let left: Option<String> = server
         .query("select schema_name from information_schema.schemata where schema_name = ?")
         .bind(name)
         .scalar()
         .await?;
     assert!(left.is_none());
+    server.close().await;
+
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_lists_the_databases_on_the_server() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let (server_url, _) = url.rsplit_once('/').expect("the URL names a database");
+    let server = connect(&format!("{server_url}/postgres"));
+    let name = "laravel_schema_listed";
+
+    server.schema().drop_database_if_exists(name).await?;
+    server.schema().create_database(name).await?;
+    let listed = server.schema().databases().await?;
+    assert!(listed.iter().any(|listed| listed == name), "{listed:?}");
+    assert!(listed.iter().any(|listed| listed == "postgres"), "{listed:?}");
+    assert!(
+        !listed.iter().any(|listed| listed.starts_with("template")),
+        "the template databases are left out: {listed:?}"
+    );
+
+    server.schema().drop_database_if_exists(name).await?;
+    assert!(!server.schema().databases().await?.iter().any(|listed| listed == name));
     server.close().await;
 
     Ok(())

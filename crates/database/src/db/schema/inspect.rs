@@ -559,6 +559,57 @@ impl<'a> Schema<'a> {
         })
     }
 
+    /// Return the names of the databases on the connection's server, in order, such as to find
+    /// the databases that a test runner created with [`create_database`](Schema::create_database).
+    ///
+    /// On MySQL and MariaDB, the list leaves out the server's own databases, `information_schema`,
+    /// `mysql`, `ndbinfo`, `performance_schema`, and `sys`, as PHP Laravel's `Schema::getSchemas`
+    /// does there. On PostgreSQL, it leaves out the template databases. The connection needn't
+    /// select a database.
+    ///
+    /// ```no_run
+    /// # async fn example(server: &laravel::db::Connection) -> laravel::Result<()> {
+    /// for name in server.schema().databases().await? {
+    ///     if name.starts_with("app_testing_") {
+    ///         server.schema().drop_database_if_exists(name).await?;
+    ///     }
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the query fails. Also returns an error on SQLite, where a database
+    /// is a file rather than a name on a server.
+    #[track_caller]
+    pub fn databases(self) -> BoxFuture<'a, Result<Vec<String>>> {
+        let location = Location::caller();
+        let mut on = self.on;
+        Box::pin(async move {
+            let sql = match on.driver() {
+                Driver::Postgres => {
+                    "select datname::text as name from pg_database where not datistemplate order by datname"
+                }
+                Driver::MySql | Driver::MariaDb => {
+                    "select schema_name as `name` from information_schema.schemata \
+                     where schema_name not in ('information_schema', 'mysql', 'ndbinfo', 'performance_schema', 'sys') \
+                     order by schema_name"
+                }
+                Driver::Sqlite => {
+                    return Err(crate::error::fail(
+                        "SQLite has no database server to list databases from; a SQLite database is a file",
+                    )
+                    .at(location));
+                }
+            };
+            let rows = on.query(sql.into()).at(location).select().await?;
+            rows.iter()
+                .map(|row| row.try_get::<String>("name"))
+                .collect::<Result<Vec<String>>>()
+                .map_err(|error: crate::Error| error.at(location))
+        })
+    }
+
     /// Return the tables, ordered by schema and name.
     ///
     /// On PostgreSQL, these are the tables of the schemas on the search path. On MySQL and MariaDB,

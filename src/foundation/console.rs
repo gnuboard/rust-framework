@@ -355,9 +355,22 @@ async fn finish(shared: &Arc<App>, interrupted: impl Future<Output = ()>) {
 }
 
 fn default_to_serve(arguments: &mut Vec<OsString>) {
-    let input = arguments
-        .iter()
-        .position(|argument| !crate::console::is_global_option(argument));
+    let mut input = None;
+    let mut at = 0;
+    while at < arguments.len() {
+        let argument = &arguments[at];
+        if argument == "--env" && at + 1 < arguments.len() {
+            // `--env <name>`: the name is the option's, not a command...
+            at += 2;
+        } else if crate::console::is_global_option(argument)
+            || argument.to_str().is_some_and(|argument| argument.starts_with("--env="))
+        {
+            at += 1;
+        } else {
+            input = Some(at);
+            break;
+        }
+    }
     if input.is_none_or(|index| {
         arguments[index].to_str().is_some_and(|argument| {
             argument.starts_with('-') && !matches!(argument, "-h" | "--help" | "-V" | "--version")
@@ -407,6 +420,28 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serve_is_the_command_after_the_env_option() {
+        let with = |arguments: &[&str]| {
+            let mut arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
+            default_to_serve(&mut arguments);
+            arguments
+        };
+
+        assert_eq!(with(&["--env=staging"]), ["--env=staging", "serve"]);
+        assert_eq!(with(&["--env", "staging"]), ["--env", "staging", "serve"]);
+        assert_eq!(
+            with(&["--env", "staging", "--port=9000"]),
+            ["--env", "staging", "serve", "--port=9000"]
+        );
+        assert_eq!(with(&["--env", "staging", "migrate"]), ["--env", "staging", "migrate"]);
+        assert_eq!(
+            with(&["-q", "--env=staging", "migrate"]),
+            ["-q", "--env=staging", "migrate"]
+        );
+        assert_eq!(with(&["--env"]), ["serve", "--env"], "an `--env` without a name");
+    }
     use crate::config::logging::LogChannel;
     use crate::event::{self, Event};
     use std::net::SocketAddr;

@@ -10,15 +10,29 @@ use super::{Console, ConsoleInternals as _, Verbosity};
 /// The global options every command accepts, as long and short names.
 const GLOBAL_OPTIONS: [(&str, char); 3] = [("no-interaction", 'n'), ("quiet", 'q'), ("verbose", 'v')];
 
-/// Where the global options sit in help: after a command's own options, as `-q`, `-v`, `-n`, and
-/// then clap's generated `-h`, which sorts at 999.
+/// The option that names the environment, as PHP Laravel's console has. The application reads it
+/// from the command line as it starts, to pick its `.env` file and environment, so commands only
+/// accept it.
+const ENV_OPTION: &str = "env";
+
+/// Where the global options sit in help: after a command's own options, as `--env`, `-q`, `-v`,
+/// `-n`, and then clap's generated `-h`, which sorts at 999.
+const ENV_ORDER: usize = 995;
 const QUIET_ORDER: usize = 996;
 const VERBOSE_ORDER: usize = 997;
 const NO_INTERACTION_ORDER: usize = 998;
 
 /// The global options' definitions, shown after a command's own options.
-pub(super) fn global_options() -> [clap::Arg; 3] {
+pub(super) fn global_options() -> [clap::Arg; 4] {
     [
+        clap::Arg::new(ENV_OPTION)
+            .long(ENV_OPTION)
+            .value_name("ENV")
+            .num_args(0..=1)
+            .global(true)
+            .display_order(ENV_ORDER)
+            .help("The environment the command should run under")
+            .action(clap::ArgAction::Set),
         clap::Arg::new("no-interaction")
             .long("no-interaction")
             .short('n')
@@ -110,6 +124,13 @@ fn invoked<'a>(mut command: &'a mut clap::Command, arguments: &[OsString]) -> &'
 
 pub(super) fn validate_global_options(command: &clap::Command) -> Result<(), String> {
     for argument in command.get_arguments() {
+        if is_env_option(argument) {
+            return Err(format!(
+                "command `{}` defines argument `{}`, which conflicts with the console's reserved `--env` option; the application reads `--env` as it starts, to pick its environment, so remove the argument",
+                command.get_name(),
+                argument.get_id(),
+            ));
+        }
         if is_reserved_option(argument) {
             return Err(format!(
                 "command `{}` defines argument `{}`, which conflicts with the console's reserved quiet, verbose, or no-interaction options; remove it and use `Console::verbosity()` or `Console::is_interactive()` instead",
@@ -132,6 +153,16 @@ fn is_global_long(name: &str) -> bool {
 
 fn is_global_short(flag: char) -> bool {
     GLOBAL_OPTIONS.iter().any(|(_, short)| *short == flag)
+}
+
+fn is_env_option(argument: &clap::Arg) -> bool {
+    argument.get_id().as_str() == ENV_OPTION
+        || argument.get_long() == Some(ENV_OPTION)
+        || argument
+            .get_all_aliases()
+            .into_iter()
+            .flatten()
+            .any(|alias| alias == ENV_OPTION)
 }
 
 fn is_reserved_option(argument: &clap::Arg) -> bool {

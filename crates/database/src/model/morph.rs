@@ -50,15 +50,12 @@ pub trait Morph: Clone + fmt::Debug + Serialize + Send + Sync + Sized + 'static 
         Cow::Borrowed(Self::__VARIANTS)
     }
 
-    /// Returns the morph name that a type column read from the database holds, or `None` when the
+    /// Returns the morph type that a type column read from the database holds, or `None` when the
     /// query should fail because no model has the name.
     #[doc(hidden)]
     #[must_use]
-    fn __read_name(name: &str) -> Option<&'static str> {
-        Self::__variants()
-            .iter()
-            .find(|variant| variant.morph_name() == name)
-            .map(|variant| variant.morph_name())
+    fn __read_name(name: &str) -> Option<MorphType<Self>> {
+        MorphType::parse(name)
     }
 
     /// Returns the value of a relation whose type column names no model of `__variants`, or
@@ -109,14 +106,31 @@ pub trait Variant<N>: From<N> {}
 /// # Ok(()) }
 /// ```
 pub struct MorphType<E> {
-    name: &'static str,
+    name: MorphName,
     morph: PhantomData<fn() -> E>,
+}
+
+/// The text of a [`MorphType`]: a model's morph name, or a name the process keeps, or, for an
+/// `AnyMorph` column that reads more names outside the morph map than the process keeps, a name
+/// that the value owns.
+#[derive(Clone)]
+enum MorphName {
+    Static(&'static str),
+    Owned(Arc<str>),
 }
 
 impl<E> MorphType<E> {
     pub(super) const fn named(name: &'static str) -> Self {
         Self {
-            name,
+            name: MorphName::Static(name),
+            morph: PhantomData,
+        }
+    }
+
+    /// Returns a morph type that owns `name`, so that the process doesn't keep it.
+    pub(super) fn owned(name: &str) -> Self {
+        Self {
+            name: MorphName::Owned(Arc::from(name)),
             morph: PhantomData,
         }
     }
@@ -132,17 +146,28 @@ impl<E> MorphType<E> {
 
     /// Returns the morph name, such as `post`.
     #[must_use]
-    pub const fn name(self) -> &'static str {
-        self.name
+    pub fn name(&self) -> &str {
+        match &self.name {
+            MorphName::Static(name) => name,
+            MorphName::Owned(name) => name,
+        }
     }
 
     /// Returns whether this is the morph name of `N`.
     #[must_use]
-    pub fn is<N: Model>(self) -> bool
+    pub fn is<N: Model>(&self) -> bool
     where
         E: Variant<N>,
     {
-        self.name == N::META.morph
+        self.name() == N::META.morph
+    }
+
+    /// The name as a value for a query.
+    fn text(&self) -> Cow<'static, str> {
+        match &self.name {
+            MorphName::Static(name) => Cow::Borrowed(*name),
+            MorphName::Owned(name) => Cow::Owned(String::from(&**name)),
+        }
     }
 }
 
@@ -159,15 +184,16 @@ impl<E: Morph> MorphType<E> {
 
 impl<E> Clone for MorphType<E> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            name: self.name.clone(),
+            morph: PhantomData,
+        }
     }
 }
 
-impl<E> Copy for MorphType<E> {}
-
 impl<E> PartialEq for MorphType<E> {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name
+        self.name() == other.name()
     }
 }
 
@@ -175,25 +201,25 @@ impl<E> Eq for MorphType<E> {}
 
 impl<E> Hash for MorphType<E> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.name.hash(state);
+        self.name().hash(state);
     }
 }
 
 impl<E> fmt::Debug for MorphType<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.name.fmt(formatter)
+        fmt::Debug::fmt(self.name(), formatter)
     }
 }
 
 impl<E> fmt::Display for MorphType<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.name)
+        formatter.write_str(self.name())
     }
 }
 
 impl<E> Serialize for MorphType<E> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.name)
+        serializer.serialize_str(self.name())
     }
 }
 
@@ -224,27 +250,25 @@ fn short_name<T>() -> &'static str {
 impl<E: Morph> Decode for MorphType<E> {
     fn decode(row: &Row, index: usize) -> Result<Self> {
         let name = String::decode(row, index)?;
-        E::__read_name(&name)
-            .map(Self::named)
-            .ok_or_else(|| crate::Error::msg(unknown::<E>(&name)))
+        E::__read_name(&name).ok_or_else(|| crate::Error::msg(unknown::<E>(&name)))
     }
 }
 
 impl<E> From<MorphType<E>> for Value<'_> {
     fn from(value: MorphType<E>) -> Self {
-        Value::Text(Some(Cow::Borrowed(value.name)))
+        Value::Text(Some(value.text()))
     }
 }
 
 impl<E> From<&MorphType<E>> for Value<'_> {
     fn from(value: &MorphType<E>) -> Self {
-        Value::Text(Some(Cow::Borrowed(value.name)))
+        Value::Text(Some(value.text()))
     }
 }
 
 impl<E> From<&&MorphType<E>> for Value<'_> {
     fn from(value: &&MorphType<E>) -> Self {
-        Value::Text(Some(Cow::Borrowed(value.name)))
+        Value::Text(Some(value.text()))
     }
 }
 
@@ -284,7 +308,7 @@ type Target<K> = (
 /// Returns the morph type and key of a parent's `#[morph_to]` relation, or `None` when its
 /// columns are NULL.
 fn target<K: MorphField>(parent: &K::Parent) -> Option<Target<K>> {
-    let morph = *K::TYPE.get(parent).key()?;
+    let morph = K::TYPE.get(parent).key()?.clone();
     let key = K::ID.get(parent).key()?.clone();
     Some((morph, key))
 }
@@ -940,11 +964,11 @@ impl<K: MorphField> MorphEager<K> {
         use_write_connection: bool,
         location: &'static Location<'static>,
     ) -> Result<()> {
-        let mut keys: HashMap<&'static str, Vec<<K::Enum as Morph>::Key>> = HashMap::new();
+        let mut keys: HashMap<MorphType<K::Enum>, Vec<<K::Enum as Morph>::Key>> = HashMap::new();
         let mut seen = HashSet::new();
         for (morph, key) in parents.iter().filter_map(|parent| target::<K>(parent)) {
-            if seen.insert((morph, key.clone())) {
-                keys.entry(morph.name()).or_default().push(key);
+            if seen.insert((morph.clone(), key.clone())) {
+                keys.entry(morph).or_default().push(key);
             }
         }
 
@@ -956,7 +980,7 @@ impl<K: MorphField> MorphEager<K> {
         let variants = <K::Enum as Morph>::__variants();
         let listed: HashSet<&'static str> = variants.iter().map(|variant| variant.morph_name()).collect();
         for variant in variants.iter() {
-            let Some(keys) = keys.remove(variant.morph_name()) else {
+            let Some(keys) = keys.remove(&MorphType::named(variant.morph_name())) else {
                 continue;
             };
             let query = self.query_of(variant.model());
@@ -970,8 +994,8 @@ impl<K: MorphField> MorphEager<K> {
 
         for parent in parents {
             let model = target::<K>(parent).and_then(|(morph, key)| {
-                if listed.contains(morph.name()) {
-                    found.get(&(morph.name(), key)).cloned()
+                if let Some(&name) = listed.get(morph.name()) {
+                    found.get(&(name, key)).cloned()
                 } else {
                     <K::Enum as Morph>::__unresolved(morph, key)
                 }
@@ -1372,8 +1396,8 @@ pub struct MorphKey<E: Morph> {
 impl<E: Morph> MorphKey<E> {
     /// Returns the morph name of the model the row links, such as `post`.
     #[must_use]
-    pub const fn morph(&self) -> MorphType<E> {
-        self.morph
+    pub fn morph(&self) -> MorphType<E> {
+        self.morph.clone()
     }
 
     /// Returns the key of the model the row links.
@@ -1395,7 +1419,7 @@ impl<E: Morph> MorphKey<E> {
 impl<E: Morph> Clone for MorphKey<E> {
     fn clone(&self) -> Self {
         Self {
-            morph: self.morph,
+            morph: self.morph.clone(),
             key: self.key.clone(),
         }
     }
@@ -1432,7 +1456,7 @@ struct MorphKeyJson<T, K> {
 impl<E: Morph> Serialize for MorphKey<E> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
         MorphKeyJson {
-            morph: self.morph,
+            morph: &self.morph,
             id: &self.key,
         }
         .serialize(serializer)

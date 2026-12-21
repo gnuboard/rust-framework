@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Environment configuration](#environment-configuration)
+    - [A file for each environment](#a-file-for-each-environment)
     - [Determining the current environment](#determining-the-current-environment)
 - [Configuration files](#config-files)
     - [Reading environment variables](#reading-environment-variables)
@@ -42,6 +43,20 @@ GREETING='Hello, ${NAME}'
 ```
 
 In double quotes, a backslash starts an escape, such as `\"` or `\n`, so write a backslash itself as `\\`. When you assign a variable more than once, the last assignment wins.
+
+<a name="a-file-for-each-environment"></a>
+### A file for each environment
+
+When the process's `APP_ENV` names an environment and a file for it sits next to `.env`, Laravel reads that file instead of `.env`, as PHP Laravel does. For example, a server started with `APP_ENV=production` reads `.env.production` when it exists, and `.env` otherwise. Only the process's `APP_ENV` picks the file, not one inside `.env`, because Laravel picks it before reading it. A [console option](console.md#the-environment-option) `--env=<name>` comes first: the application reads `.env.<name>` when it exists, and runs in the `<name>` environment, as `APP_ENV`, whether or not the file exists. `Env::environment_file_path(dir)` returns the file that the application reads in a directory.
+
+To hand the file's variables to a program your application starts, as PHP Laravel's child processes receive them, read them with `Env::dotenv_entries`. It picks the file the same way and reads it by the same rules, including values over several lines and `${NAME}` references:
+
+```rust
+use laravel::config::Env;
+
+let vars = Env::dotenv_entries(&laravel::config().app.base_path)?;
+std::process::Command::new("worker").envs(vars).spawn()?;
+```
 
 <a name="determining-the-current-environment"></a>
 ### Determining the current environment

@@ -9,6 +9,7 @@
 - [Registering commands](#registering-commands)
 - [Writing output](#writing-output)
     - [Styled text](#styled-text)
+    - [The environment option](#the-environment-option)
     - [Quiet and verbose output](#quiet-and-verbose-output)
 - [Prompting for input](#prompting-for-input)
     - [Validating answers](#validating-answers)
@@ -411,6 +412,17 @@ console.markup(format!(
 ```
 
 Colors accept ANSI names (`red`), [Tailwind CSS colors](https://tailwindcss.com/docs/colors) (`emerald-400`), or hex codes (`#ff8800`). Always wrap untrusted or user-supplied text with `escape_markup` so `<` characters are not parsed as tags.
+
+<a name="the-environment-option"></a>
+### The environment option
+
+Every command also accepts `--env=<name>`, or `--env <name>`, which runs the application in that environment, as PHP Laravel's `--env` option does. The application reads the option as it starts, before your configuration: it reads `.env.<name>` instead of `.env` when that file exists, and its environment, `APP_ENV`, is `<name>` either way. See [a file for each environment](configuration.md#a-file-for-each-environment):
+
+```shell
+laravel migrate --env=staging
+```
+
+The option belongs to the console, so a command can't define an `--env` argument of its own. The option counts only on the process's command line: a command that you [call from your code](#calling-commands) runs in the environment of the application that calls it.
 
 <a name="quiet-and-verbose-output"></a>
 ### Quiet and verbose output

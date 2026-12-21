@@ -29,9 +29,22 @@ When upgrading across multiple versions, apply each version section between your
 
 **What to search for:** `Redis {`, `Cors {`, `Smtp {`, `Server {`
 
+#### `--env` is a console option
+
+Every command now accepts [`--env=<name>`](console.md#the-environment-option), which picks the application's environment and `.env` file, as in PHP Laravel. A command that defines an argument named `env`, or a long option `--env`, now stops the application at startup. Rename the argument.
+
+**What to search for:** `long = "env"`, `env:` fields of command structs, `Arg::new("env")`
+
+#### `MorphType` is no longer `Copy`
+
+A type column of an `AnyMorph` relation may now own the name it read, so that reading many names outside the morph map never fails, and `MorphType` is `Clone` but no longer `Copy`. Clone a `MorphType` where you used a copy, such as after moving it out of a model. `MorphType::name` and `AnyMorph::name` borrow the name, so call them on a reference: write `attachable_type.as_ref().map(MorphType::name)` instead of `attachable_type.map(MorphType::name)`, and `to_owned()` the name to keep it longer. `MorphType::is` takes `&self`, and `MorphKey::morph` is no longer `const`.
+
+**What to search for:** `MorphType::name`, `.name()` on a type column, `MorphType<` in a `Copy` type
+
 ### Behavioral changes and optional cleanups
 
 - **Encoded slashes in route parameters.** A route such as `/users/{user}` no longer matches a value with an encoded slash, such as `/users/a%2Fb`, as in PHP Laravel. A handler that uses the value as a file name, for example, can't be led to another directory. If a route needs such values, [allow them](routing.md#encoded-slashes) with `where_matches("user", ".*")`, or use a wildcard parameter.
+- **A `.env` file for each environment.** When the process's `APP_ENV` names an environment, such as `production`, and a file for it, such as `.env.production`, sits next to `.env`, Laravel now reads that file instead of `.env`, as PHP Laravel does. If you keep such a file for another purpose, rename it, or set the variables in the process's environment.
 - **`.env` syntax.** Laravel now reads `.env` by the same rules as PHP Laravel. Check your file for lines that read differently:
     - `$NAME` without braces stays as written. Write `${NAME}` to refer to a variable.
     - `${NAME}` stays as written when the variable isn't set, instead of becoming empty.

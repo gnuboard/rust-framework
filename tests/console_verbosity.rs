@@ -348,3 +348,47 @@ fn command_definitions_cannot_shadow_global_options() {
         );
     }
 }
+
+#[tokio::test]
+async fn every_command_accepts_the_env_option_which_the_application_reads_as_it_starts() {
+    for command in [
+        "--env=staging inspect:output",
+        "--env staging inspect:output",
+        "inspect:output --env=staging",
+        "inspect:output --env staging",
+        "inspect:output --env",
+    ] {
+        app().command(command).await.assert_successful();
+    }
+    for command in ["--env=staging", "--env staging", "--env staging -q", "--env"] {
+        app()
+            .command(command)
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("requires the application's binary");
+    }
+}
+
+#[test]
+fn command_definitions_cannot_shadow_the_env_option() {
+    #[derive(clap::Parser)]
+    #[command(name = "shadow-env")]
+    struct ShadowEnv {
+        #[arg(long)]
+        env: Option<String>,
+    }
+    #[laravel::console::command]
+    impl ShadowEnv {
+        async fn handle(self) {
+            let _ = self.env;
+        }
+    }
+    let error = Application::configure()
+        .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<ShadowEnv>();
+        })
+        .try_create()
+        .unwrap_err();
+    assert!(error.to_string().contains("reserved `--env` option"), "{error}");
+}

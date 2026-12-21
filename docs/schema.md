@@ -555,6 +555,18 @@ The name is one quoted identifier, and the connection's table prefix doesn't app
 
 On SQLite, a database is a file. The name is its path, relative to the application's base path as a connection's file is. `create_database` writes an empty file there and fails when a file is already at that path (PHP Laravel overwrites it; failing keeps a wrongly named database from being emptied, as on the server databases), and `drop_database_if_exists` deletes the file when it exists. Call them on the connection's schema, not a transaction's.
 
+`databases` lists the databases on the server by name, in order, such as to find and drop the ones a test runner made:
+
+```rust
+for name in server.schema().databases().await? {
+    if name.starts_with("app_testing_") {
+        server.schema().drop_database_if_exists(name).await?;
+    }
+}
+```
+
+On MySQL and MariaDB, the list leaves out the server's own databases (`information_schema`, `mysql`, `ndbinfo`, `performance_schema`, and `sys`), as PHP Laravel's `Schema::getSchemas` does there. On PostgreSQL, where `getSchemas` lists a database's schemas instead, `databases` lists the databases and leaves out the template databases. SQLite has no server to ask, so `databases` fails there.
+
 <a name="inspecting-the-schema"></a>
 ## Inspecting the schema
 

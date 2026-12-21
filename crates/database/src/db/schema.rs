@@ -297,9 +297,10 @@ impl<'a> Schema<'a> {
     /// the change fails when the database exists, and on PostgreSQL inside a transaction.
     ///
     /// On SQLite, a database is a file: the name is its path, relative to the application's base
-    /// path as a connection's file is, and awaiting the change writes an empty file there,
-    /// replacing any file with that path, as PHP Laravel does. Call it on the connection's schema,
-    /// not a transaction's.
+    /// path as a connection's file is, and awaiting the change writes an empty file there. It
+    /// fails when a file is already at that path, where PHP Laravel overwrites the file, so that a
+    /// wrongly named database is never emptied, as on the server databases. Call it on the
+    /// connection's schema, not a transaction's.
     ///
     /// [`SchemaOptions`]: crate::config::database::SchemaOptions
     ///
