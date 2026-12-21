@@ -58,6 +58,8 @@ let vars = Env::dotenv_entries(&laravel::config().app.base_path)?;
 std::process::Command::new("worker").envs(vars).spawn()?;
 ```
 
+To read one named file by the same rules, without picking a file by the environment, use `Env::dotenv_file_entries(path)`. For example, a testing application reads `.env.testing` whatever the environment, and this reads the same file.
+
 <a name="determining-the-current-environment"></a>
 ### Determining the current environment
 

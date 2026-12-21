@@ -129,6 +129,30 @@ impl Env {
         dotenv_entries_in(dir.as_ref(), &Selection::of_process())
     }
 
+    /// Returns the variables that the environment file at `path` sets, read by the same rules as
+    /// [`Env::dotenv_entries`], from that file only: unlike [`Env::dotenv_entries`], it doesn't
+    /// pick a file by the environment. Use it for a file the application reads besides the one
+    /// for its environment, such as `.env.testing`, which a testing application reads whatever
+    /// the environment:
+    ///
+    /// ```no_run
+    /// use laravel::config::Env;
+    ///
+    /// # fn example() -> Result<(), laravel::config::InvalidEnv> {
+    /// let testing = Env::dotenv_file_entries(laravel::config().app.base_path.join(".env.testing"))?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// A missing file sets no variables.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`InvalidEnv`] when the file can't be read or contains a syntax error. The
+    /// error names the file and the line, but never includes a value.
+    pub fn dotenv_file_entries(path: impl AsRef<Path>) -> Result<Vec<(String, String)>, InvalidEnv> {
+        file_entries(path.as_ref())
+    }
+
     fn from_process_and_files(files: &[(&str, PathBuf)], keep_dotenv: bool) -> Self {
         let mut env: Self = std::env::vars_os()
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
@@ -482,7 +506,11 @@ fn environment_name(value: &str) -> Option<String> {
 }
 
 fn dotenv_entries_in(dir: &Path, selection: &Selection) -> Result<Vec<(String, String)>, InvalidEnv> {
-    super::dotenv::read(&environment_file(dir, selection))
+    file_entries(&environment_file(dir, selection))
+}
+
+fn file_entries(path: &Path) -> Result<Vec<(String, String)>, InvalidEnv> {
+    super::dotenv::read(path)
         .map(Option::unwrap_or_default)
         .map_err(|problem| InvalidEnv {
             problems: vec![problem],
@@ -765,6 +793,34 @@ mod tests {
             None,
             "it doesn't fall back to .env"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dotenv_file_entries_read_only_the_named_file() {
+        let dir = temp_dir("file-entries");
+        let testing = dir.join(".env.testing");
+        assert_eq!(
+            Env::dotenv_file_entries(&testing),
+            Ok(Vec::new()),
+            "a missing file sets nothing"
+        );
+
+        std::fs::write(dir.join(".env"), "LARAVEL_FROM=dotenv\n").unwrap();
+        std::fs::write(&testing, "LARAVEL_BASE=t\nLARAVEL_FROM=\"${LARAVEL_BASE}-testing\"\n").unwrap();
+        assert_eq!(
+            Env::dotenv_file_entries(&testing).unwrap(),
+            [
+                ("LARAVEL_BASE".to_owned(), "t".to_owned()),
+                ("LARAVEL_FROM".to_owned(), "t-testing".to_owned()),
+            ],
+            "the named file only, by the same rules as dotenv_entries"
+        );
+
+        std::fs::write(&testing, "BROKEN LINE WITHOUT EQUALS\n").unwrap();
+        let error = Env::dotenv_file_entries(&testing).expect_err("a malformed file fails");
+        assert!(error.to_string().contains(".env.testing"), "{error}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
