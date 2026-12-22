@@ -1227,6 +1227,7 @@ pub struct IndexDefinition {
     pub(crate) columns: Vec<String>,
     pub(crate) name: Option<String>,
     pub(crate) language: Option<String>,
+    pub(crate) parser: Option<String>,
     pub(crate) algorithm: Option<String>,
     pub(crate) online: bool,
     pub(crate) lock: Option<Lock>,
@@ -1267,6 +1268,7 @@ impl IndexDefinition {
             columns,
             name: None,
             language: None,
+            parser: None,
             algorithm: None,
             online: false,
             lock: None,
@@ -1287,6 +1289,22 @@ impl IndexDefinition {
     /// searches use the index.
     pub fn language(&mut self, language: impl Into<String>) -> &mut Self {
         self.language = Some(language.into());
+        self
+    }
+
+    /// Set the parser that splits the text of a [`full_text`](Blueprint::full_text) index into
+    /// words on MySQL, such as `ngram` for languages written without spaces between words. Other
+    /// databases ignore this setting, including MariaDB, which has no `ngram` parser.
+    ///
+    /// ```no_run
+    /// # async fn example(tx: &mut laravel::db::Transaction<'_>) -> laravel::Result<()> {
+    /// tx.schema().alter("posts", |table| {
+    ///     table.full_text(["title", "body"]).parser("ngram");
+    /// }).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn parser(&mut self, parser: impl Into<String>) -> &mut Self {
+        self.parser = Some(parser.into());
         self
     }
 

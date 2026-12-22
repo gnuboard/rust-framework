@@ -633,6 +633,15 @@ impl Ddl {
                 )));
             }
         };
+        let parser = match (&index.parser, index.kind) {
+            (None, _) => None,
+            (Some(parser), IndexKind::FullText) => Some(sql_name(parser)?),
+            (Some(_), _) => {
+                return Err(crate::error::fail(format!(
+                    "`parser` applies only to `full_text`, not to `{name}`"
+                )));
+            }
+        };
         let mut sql = match (self.driver, index.kind) {
             (_, IndexKind::Primary) => unreachable!("primary keys aren't indexes here"),
             (Driver::Postgres, IndexKind::Unique) if index.online => {
@@ -678,7 +687,11 @@ impl Ddl {
                 format!("alter table {table} add index {quoted}({columns}){using}")
             }
             (Driver::MySql | Driver::MariaDb, IndexKind::FullText) => {
-                format!("alter table {table} add fulltext {quoted}({columns})")
+                let with_parser = parser
+                    .filter(|_| self.driver == Driver::MySql)
+                    .map(|parser| format!(" with parser {parser}"))
+                    .unwrap_or_default();
+                format!("alter table {table} add fulltext {quoted}({columns}){with_parser}")
             }
             (Driver::MySql | Driver::MariaDb, IndexKind::Spatial) => {
                 format!("alter table {table} add spatial index {quoted}({columns})")

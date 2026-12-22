@@ -386,6 +386,12 @@ table.index(["user_id", "created_at"]).descending("created_at");
 
 On PostgreSQL, full-text indexes use the `english` text search configuration by default. To use a different configuration, chain `.language("simple")` on the index and pass the same language to [`db::search`](queries.md#full-text-search) so queries can use the index.
 
+On MySQL, a full-text index splits text into words at spaces by default. For languages written without spaces between words, chain `.parser("ngram")`. Other databases ignore the parser:
+
+```rust
+table.full_text(["title", "body"]).parser("ngram");
+```
+
 <a name="renaming-and-dropping-indexes"></a>
 ### Renaming and dropping indexes
 

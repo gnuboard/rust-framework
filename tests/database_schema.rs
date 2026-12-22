@@ -415,6 +415,44 @@ fn index_columns_take_lengths_and_orders_per_driver() {
 
 #[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
 #[test]
+fn full_text_parsers_apply_on_mysql_alone() {
+    let ngram = |table: &mut Blueprint| {
+        table
+            .full_text(["title", "body"])
+            .name("posts_text")
+            .parser("ngram")
+            .lock(Lock::Shared);
+    };
+    assert_eq!(
+        sql(&mysql().schema().alter("posts", ngram)),
+        ["alter table `posts` add fulltext `posts_text`(`title`, `body`) with parser ngram, lock=shared"]
+    );
+    assert_eq!(
+        sql(&mariadb().schema().alter("posts", ngram)),
+        ["alter table `posts` add fulltext `posts_text`(`title`, `body`), lock=shared"]
+    );
+    assert_eq!(
+        sql(&postgres().schema().alter("posts", |table| {
+            table.full_text("body").parser("ngram");
+        })),
+        [r#"create index "posts_body_fulltext" on "posts" using gin ((to_tsvector('english', coalesce("body", ''))))"#]
+    );
+    assert_eq!(
+        error(&mysql().schema().alter("posts", |table| {
+            table.full_text("body").parser("ngram; drop table posts");
+        })),
+        "`ngram; drop table posts` must contain only letters, digits, and `_`"
+    );
+    assert_eq!(
+        error(&mysql().schema().alter("posts", |table| {
+            table.index("title").parser("ngram");
+        })),
+        "`parser` applies only to `full_text`, not to `posts_title_index`"
+    );
+}
+
+#[cfg(all(feature = "database-mysql", feature = "database-postgres"))]
+#[test]
 fn index_column_options_fail_where_they_dont_apply() {
     assert_eq!(
         error(&mysql().schema().alter("posts", |table| {
