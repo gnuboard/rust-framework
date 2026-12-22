@@ -2357,7 +2357,7 @@ async fn switched_app(configured: bool, frames: &Arc<Mutex<Vec<usize>>>) -> Appl
         })
         .with_errors(move |errors, _| {
             errors
-                .report_all(move |error| frames.lock().unwrap().push(error.stack_frames().len()))
+                .report_all(move |error| frames.lock().unwrap().push(called_functions(error)))
                 .render_fallback(|_, _, status| {
                     assert!(status != 418, "the secret renderer failed");
                     None::<laravel::http::Response>
@@ -2367,6 +2367,12 @@ async fn switched_app(configured: bool, frames: &Arc<Mutex<Vec<usize>>>) -> Appl
     app.scope(async || laravel::config::replace_app_debug(!configured))
         .await;
     app
+}
+
+/// The steps of the recorded call stack. Without one, `frames` gives only the error's location,
+/// which names no function.
+fn called_functions(error: &laravel::Error) -> usize {
+    error.frames().iter().filter(|frame| frame.function.is_some()).count()
 }
 
 #[tokio::test]

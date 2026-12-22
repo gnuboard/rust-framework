@@ -1088,6 +1088,25 @@ impl Expr {
         self.like_text("%", text.as_ref(), "%")
     }
 
+    /// Match rows where this expression contains `text`, telling upper and lower case apart on every
+    /// database.
+    ///
+    /// The `%`, `_`, and `\` characters in `text` match only themselves.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let matches = db::table("coupons").filter(col("code").contains_case_sensitive("SUMMER_"));
+    /// ```
+    pub fn contains_case_sensitive(self, text: impl AsRef<str>) -> Condition {
+        match self.contains(text) {
+            Condition(ConditionKind::Like(value, pattern, escape, _)) => {
+                Condition(ConditionKind::Like(value, pattern, escape, Case::Sensitive))
+            }
+            condition => condition,
+        }
+    }
+
     /// Match literal text with [`contains`](Self::contains) when supplied, or skip the filter for `None`.
     ///
     /// ```

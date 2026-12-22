@@ -256,7 +256,13 @@ Because ignored parameters aren't covered by the signature, anyone can modify th
 
 If your application runs behind a load balancer that terminates TLS, [trust the load balancer](middleware.md#trusting-proxies). Otherwise every request appears to arrive over `http`, and a URL signed for `https` fails its signature check.
 
-A URL that PHP Laravel signed with `absolute: false` has a signature that covers only its path and query string. To validate one, use `ValidateSignature::relative()`, or `ValidateSignature::ignore([..]).relative()`.
+A URL that PHP Laravel signed with `absolute: false` has a signature that covers only its path and query string. To validate one, use `ValidateSignature::relative()`, or `ValidateSignature::ignore([..]).relative()`. In a handler, `request.has_valid_relative_signature([..])` makes the same check, ignoring the query parameters you name.
+
+To sign one, pass an encoded path to `url::signed_path`. An `expires` query parameter holds the Unix time the URL stops working:
+
+```rust
+let url = laravel::url::signed_path("/files/1?expires=2000000000")?;
+```
 
 <a name="responding-to-invalid-signed-routes"></a>
 ### Responding to invalid signed routes

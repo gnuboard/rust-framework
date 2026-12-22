@@ -326,6 +326,57 @@ async fn relative_signatures_cover_the_path_and_the_query_alone() {
         .assert_forbidden();
 }
 
+#[tokio::test]
+async fn a_signed_path_validates_on_any_host_until_it_expires() {
+    async fn check(request: Request) -> String {
+        request.has_valid_relative_signature(["size"]).to_string()
+    }
+
+    let key = Encrypter::generate_key(Cipher::Aes256Cbc);
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config({
+            let key = key.clone();
+            move |config, _| {
+                config.app.key = Some(key);
+                config.session.driver = Driver::Memory;
+            }
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/files/{file}", check);
+            });
+        })
+        .create();
+    let sign = async |path: &str| app.scope(async || laravel::url::signed_path(path)).await;
+
+    // PHP Laravel signs the same text, so either application can check the other's URLs...
+    let unsigned = "/files/a%20b?expires=4000000000&name=c";
+    let signature = laravel::crypt::hmac::sign(key.as_bytes(), [unsigned]);
+    let url = sign(unsigned).await.unwrap();
+    assert_eq!(url, format!("{unsigned}&signature={signature}"));
+
+    app.get(&url).await.assert_see("true");
+    app.get(&url).header("host", "LOCALHOST:80").await.assert_see("true");
+    app.get(format!("{url}&size=small")).await.assert_see("true");
+    app.get(format!("{url}&other=1")).await.assert_see("false");
+    app.get(url.replace("name=c", "name=d")).await.assert_see("false");
+
+    app.get(sign("/files/1").await.unwrap()).await.assert_see("true");
+    app.get(sign("/files/1?expires=1").await.unwrap())
+        .await
+        .assert_see("false");
+
+    for path in [
+        "files/1",
+        "//evil.test/files/1",
+        "https://evil.test/files/1",
+        "/files/1?signature=0",
+    ] {
+        assert!(sign(path).await.is_err(), "{path}");
+    }
+}
+
 async fn hidden(request: Request) -> String {
     unsubscribe(request).await
 }

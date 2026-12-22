@@ -257,6 +257,8 @@ db::table("coupons").filter(col("code").like_case_sensitive("SUMMER%"));
 
 On SQLite, its pattern must be a value (like a string) rather than another column.
 
+`contains_case_sensitive` is `contains` with the same distinction, for literal text rather than a pattern.
+
 `is_null` and `is_not_null` check for `NULL` and `NOT NULL`. Comparing with `None` (an `Option` field, for example) also writes `is null`:
 
 ```rust

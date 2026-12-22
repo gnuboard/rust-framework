@@ -106,6 +106,7 @@ pub mod head;
 pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
+pub mod lang;
 pub mod logging;
 pub mod lottery;
 pub mod mail;

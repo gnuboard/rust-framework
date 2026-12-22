@@ -449,6 +449,14 @@ impl<M, T: __Text> Column<M, T> {
         self.expr().like_text("%", text.as_ref(), "%")
     }
 
+    /// Matches rows where the column contains `text`, telling upper and lower case apart on every
+    /// database.
+    ///
+    /// The condition is the same as [`Expr::contains_case_sensitive`].
+    pub fn contains_case_sensitive(self, text: impl AsRef<str>) -> Condition {
+        self.expr().contains_case_sensitive(text)
+    }
+
     /// Matches literal text with [`contains`](Self::contains) when supplied, or skips the filter for `None`.
     ///
     /// ```

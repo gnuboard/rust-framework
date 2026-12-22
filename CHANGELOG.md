@@ -26,6 +26,8 @@ A failover mailer now skips a mailer that failed for 60 seconds and keeps sendin
 
 ### Added
 
+* [`url::signed_path`](docs/urls.md) signs a path and its query string without the scheme and host, as PHP Laravel's `absolute: false` does, and `Request::has_valid_relative_signature` checks one in a handler.
+* `contains_case_sensitive` matches literal text and tells upper and lower case apart [on every database](docs/queries.md).
 * Models may implement [`saved` and `deleted` hooks](docs/models.md#after-write-hooks), which run after a create, update, or restore saved the model and after a delete removed its row, at the moments Eloquent fires its `saved` and `deleted` events.
 * [`AnyMorph`](docs/model-relationships.md#the-morph-map) lets a `#[morph_to]` relationship hold any model of the morph map that packages fill with `model::register_morph::<N>()` as they boot, as PHP Laravel's `Relation::morphMap` does. A row that names a model the map doesn't hold reads as an unresolved value instead of failing the query, unless `model::enforce_morph_map(true)`.
 * `schema().create_database(name)` and `schema().drop_database_if_exists(name)` [create and drop databases](docs/schema.md#creating-and-dropping-databases) from a server connection, as PHP Laravel's `Schema::createDatabase` and `Schema::dropDatabaseIfExists` do, with the schema options' character set and collation on MySQL and MariaDB, the encoding on PostgreSQL, and a file on SQLite.

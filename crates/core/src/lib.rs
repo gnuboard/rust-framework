@@ -35,6 +35,7 @@ pub mod hash;
 pub mod html;
 #[doc(hidden)]
 pub mod http;
+pub mod lang;
 #[doc(hidden)]
 pub mod logging;
 pub mod lottery;

@@ -1589,6 +1589,20 @@ async fn case_sensitive_matches() -> laravel::Result<()> {
     assert_eq!(matching(col("code").like_case_sensitive("[V%")).await?, ["[VIP]"]);
     assert!(matching(col("code").like_case_sensitive("_VIP?")).await?.is_empty());
 
+    // Literal text, where `%`, `_`, `*`, and `[` match only themselves...
+    assert_eq!(matching(col("code").contains_case_sensitive("ummer")).await?.len(), 3);
+    assert_eq!(
+        matching(col("code").contains_case_sensitive("MMER")).await?,
+        ["SUMMER25"]
+    );
+    assert_eq!(
+        matching(col("code").contains_case_sensitive("r_S")).await?,
+        ["Summer_Sale"]
+    );
+    assert_eq!(matching(col("code").contains_case_sensitive("0*O")).await?, ["50*OFF"]);
+    assert_eq!(matching(col("code").contains_case_sensitive("[V")).await?, ["[VIP]"]);
+    assert!(matching(col("code").contains_case_sensitive("%")).await?.is_empty());
+
     Ok(())
 }
 

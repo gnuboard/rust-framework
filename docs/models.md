@@ -536,6 +536,7 @@ Here are all of the comparison and ordering methods available on typed columns:
 | `is_null()`, `is_not_null()` | `Option<T>` columns | `is null`, `is not null` |
 | `like(pattern)` | `String` and `Option<String>` columns | `like`, where `%` and `_` are wildcards |
 | `like_case_sensitive(pattern)` | `String` and `Option<String>` columns | Case-sensitive `like` across all databases |
+| `contains_case_sensitive(text)` | `String` and `Option<String>` columns | Case-sensitive `contains` across all databases |
 | `starts_with`, `ends_with`, `contains` | `String` and `Option<String>` columns | `like`, where `%` and `_` in the text match only themselves |
 | `is_past()`, `is_future()` | `Timestamp` and `Option<Timestamp>` columns | `<` or `>` the [current time](queries.md#dates) |
 | `is_today()`, `is_before_today()`, `is_after_today()` | `Timestamp` and `Option<Timestamp>` columns | The column's date `=`, `<`, or `>` today's date in UTC |

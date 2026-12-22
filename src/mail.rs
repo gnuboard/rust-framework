@@ -45,10 +45,12 @@
 //!
 //! [mail guide]: https://github.com/laravel/rust-framework/blob/0.x/docs/mail.md
 
+#[doc(hidden)]
+pub use laravel_notifications::mail::__subject;
 pub(crate) use laravel_notifications::mail::*;
 #[doc(inline)]
 pub use laravel_notifications::mail::{
     Address, Attachment, Body, Drivers, Email, MailFake, MailManager, Mailable, MailerDefinition, Message, PendingMail,
     PendingQueue, PendingSend, QueuedEmail, Recipients, SentEmail, SentMessage, Transport, TransportOption, build,
-    fake, mailer, manager, queue, render, resend, send, send_background, to,
+    fake, locale, mailer, manager, queue, render, resend, send, send_background, to,
 };

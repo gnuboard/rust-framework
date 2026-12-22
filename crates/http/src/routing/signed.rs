@@ -101,6 +101,50 @@ pub fn temporary_signed_route_to(
     sign_route(&context, handler, parameters, Some(expiration.into().time()))
 }
 
+/// A signed relative URL: `path`, a path with an optional query string, and a `signature` query
+/// parameter. The signature covers the path and the query string but not the scheme and host, so
+/// the URL works on every host that serves the application.
+///
+/// The URL stops working at the Unix time in an `expires` query parameter, when `path` has one. The
+/// path and the query string are signed as they are, so percent-encode them first.
+///
+/// Protect the route with [`ValidateSignature::relative`](super::ValidateSignature::relative), or
+/// check a request with
+/// [`Request::has_valid_relative_signature`](crate::http::Request::has_valid_relative_signature).
+///
+/// ```no_run
+/// # fn handler() -> laravel::Result<()> {
+/// // A relative URL such as /files/1?expires=2000000000&signature=...
+/// let url = laravel::url::signed_path("/files/1?expires=2000000000")?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Fails when there's no `APP_KEY` to sign with, when `path` doesn't start with one `/`, or when
+/// its query string already has a `signature`.
+///
+/// # Panics
+///
+/// Panics outside an application [`Context`](crate::context::Context).
+#[track_caller]
+pub fn signed_path(path: &str) -> Result<String> {
+    let context = Context::expect("laravel::url::signed_path()");
+
+    if !path.starts_with('/') || path.starts_with("//") {
+        return Err(crate::error::fail(format!(
+            "`{path}` can't be signed as a relative URL: start it with one `/`"
+        )));
+    }
+    let query = path.split_once('?').map_or("", |(_, query)| query);
+    if query.split('&').any(|part| decode(part).0 == SIGNATURE) {
+        return Err(crate::error::fail(format!("`{path}` already has a `{SIGNATURE}`")));
+    }
+
+    sign_path(&context.config().app, "", path)
+}
+
 fn sign_route(
     context: &Context,
     handler: HandlerId,

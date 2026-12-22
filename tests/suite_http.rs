@@ -23,6 +23,7 @@ mod http_client_retries;
 mod http_client_uploads;
 mod inertia;
 mod internal_requests;
+mod localization;
 mod middleware_aliases;
 mod middleware_functions;
 mod path_encoding;

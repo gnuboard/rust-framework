@@ -198,6 +198,19 @@ impl Request {
         self.validate_signature(&[]).is_ok()
     }
 
+    /// Whether the application [signed](crate::url::signed_path) the path and the query string of
+    /// the request's URL, and the signature hasn't expired. Query parameters named in `ignore` may
+    /// be added or changed.
+    pub fn has_valid_relative_signature<I, S>(&self, ignore: I) -> bool
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let ignore: Vec<String> = ignore.into_iter().map(Into::into).collect();
+
+        self.validate_relative_signature(&ignore).is_ok()
+    }
+
     #[doc(hidden)]
     pub fn validate_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
         signed::verify(

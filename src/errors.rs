@@ -55,7 +55,7 @@
 //! the status, so the error handler reports it and ends the response early.
 
 #[doc(inline)]
-pub use laravel_core::error::{HttpError, StackFrame};
+pub use laravel_core::error::HttpError;
 #[doc(hidden)]
 pub use laravel_http::errors::__Status;
 pub(crate) use laravel_http::errors::*;

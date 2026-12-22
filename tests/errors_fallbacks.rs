@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use laravel::Application;
 use laravel::config::Env;
-use laravel::errors::StackFrame;
+use laravel::errors::Frame;
 use laravel::http::middleware::NormalizeCacheControl;
 use laravel::http::{IntoResponse, Json, Response, StatusCode};
 use laravel::routing::Router;
@@ -141,7 +141,7 @@ async fn the_allow_header_is_part_of_the_error_and_follows_laravels_order() {
 
 #[tokio::test]
 async fn errors_keep_their_call_stack_in_debug_mode() {
-    let frames: Arc<Mutex<Vec<StackFrame>>> = Arc::default();
+    let frames: Arc<Mutex<Vec<Frame>>> = Arc::default();
     let seen = Arc::clone(&frames);
     let app = Application::configure()
         .replace_env(Env::from_iter([("APP_DEBUG", "true")]))
@@ -155,7 +155,7 @@ async fn errors_keep_their_call_stack_in_debug_mode() {
         .with_errors(move |errors, _| {
             let seen = Arc::clone(&seen);
             errors.respond(move |response: Response, error, _request| {
-                *seen.lock().unwrap() = error.stack_frames();
+                *seen.lock().unwrap() = error.frames();
                 response
             });
         })

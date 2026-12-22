@@ -554,7 +554,6 @@ Inside reporters, responders, and tests, you may inspect a `laravel::Error` with
 | `downcast_ref::<PaymentError>()` | The underlying `PaymentError`, if it is one. |
 | `chain()` | Its context messages, followed by the error and its causes. |
 | `location()` | Where it was created (for example, `src/http/handlers/orders.rs:42:31`). |
-| `stack_frames()` | The call stack where it was created, as the debug page reads it. Laravel records it only in [debug mode](#debug-mode). |
 | `frames()` | Structured stack `Frame` values (`function`, `file`, `line`, `column`, `in_app`), most recent call first, or a single frame from `location()`. |
 
 The errors that Laravel creates have types of their own, so you may tell them apart the same way:

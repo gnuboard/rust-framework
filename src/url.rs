@@ -26,5 +26,6 @@
 pub use laravel_http::url::__private;
 #[doc(inline)]
 pub use laravel_http::url::{
-    InvalidSignature, RouteParam, RouteParams, route, signed_route, temporary_signed_route, to, vendor_asset,
+    InvalidSignature, RouteParam, RouteParams, route, signed_path, signed_route, temporary_signed_route, to,
+    vendor_asset,
 };

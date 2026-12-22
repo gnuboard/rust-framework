@@ -368,34 +368,6 @@ impl Error {
         self.0.location
     }
 
-    /// Returns the call stack where the error was created, innermost frame first, as the debug
-    /// page reads it. Laravel's debug JSON shows the same steps as its `trace`.
-    ///
-    /// An application records the stack as [`frames`](Self::frames) describes: in debug mode, or
-    /// with [`Errors::capture_backtraces`](crate::errors::Errors::capture_backtraces), and only for
-    /// server errors and panics. Unlike `frames`, the list is empty when no stack was recorded.
-    ///
-    /// ```
-    /// let error = laravel::Error::msg("the disk is full");
-    ///
-    /// assert!(error.stack_frames().is_empty(), "no application records it here");
-    /// ```
-    #[must_use]
-    pub fn stack_frames(&self) -> Vec<StackFrame> {
-        self.0
-            .trace
-            .as_deref()
-            .map(Trace::frames)
-            .unwrap_or_default()
-            .iter()
-            .map(|frame| StackFrame {
-                function: frame.function.clone(),
-                file: frame.file.clone(),
-                line: frame.line,
-            })
-            .collect()
-    }
-
     /// Returns the backtrace captured where the wrapped error was created.
     ///
     /// It returns `None` unless the `RUST_BACKTRACE` or `RUST_LIB_BACKTRACE` environment variable
@@ -454,19 +426,6 @@ impl Error {
 
         Vec::new()
     }
-}
-
-/// A step of the call stack where an [`Error`] was created, from [`Error::stack_frames`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct StackFrame {
-    /// The function, such as `app::http::orders::store`, when the binary names it.
-    pub function: Option<String>,
-    /// The source file, when the binary's debug information names it. A dependency's file starts
-    /// at its crate's directory.
-    pub file: Option<String>,
-    /// The line in the source file.
-    pub line: Option<u32>,
 }
 
 /// What Laravel's own crates read from and configure on an [`Error`].
