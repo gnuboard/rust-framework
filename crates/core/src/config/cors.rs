@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use http::{HeaderName, HeaderValue, Method};
 
@@ -137,7 +138,14 @@ impl<T> Allowed<T> {
 #[derive(Clone)]
 pub struct OriginPattern {
     pattern: String,
-    regex: regex::Regex,
+    allows: Allows,
+}
+
+/// How a pattern decides on an origin.
+#[derive(Clone)]
+enum Allows {
+    Regex(regex::Regex),
+    Function(Arc<dyn Fn(&str) -> bool + Send + Sync>),
 }
 
 impl OriginPattern {
@@ -154,16 +162,38 @@ impl OriginPattern {
         match regex::Regex::new(&format!("^(?:{pattern})$")) {
             Ok(regex) => Self {
                 pattern: pattern.to_owned(),
-                regex,
+                allows: Allows::Regex(regex),
             },
             Err(error) => panic!("`{pattern}` isn't a valid origin pattern: {error}"),
+        }
+    }
+
+    /// Allows the origins that `allows` returns `true` for, for patterns that the `regex` crate
+    /// doesn't take, such as a PCRE pattern with a lookahead. `pattern` names the function: two
+    /// patterns with the same name are equal.
+    ///
+    /// ```
+    /// use laravel::config::cors::OriginPattern;
+    ///
+    /// let pattern = OriginPattern::from_fn("example.com", |origin| origin.ends_with(".example.com"));
+    ///
+    /// assert!(pattern.matches("https://app.example.com"));
+    /// ```
+    #[must_use]
+    pub fn from_fn(pattern: impl Into<String>, allows: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            pattern: pattern.into(),
+            allows: Allows::Function(Arc::new(allows)),
         }
     }
 
     /// Returns whether the whole origin matches the pattern.
     #[must_use]
     pub fn matches(&self, origin: &str) -> bool {
-        self.regex.is_match(origin)
+        match &self.allows {
+            Allows::Regex(regex) => regex.is_match(origin),
+            Allows::Function(allows) => allows(origin),
+        }
     }
 
     /// Returns the pattern as it was given, without the anchors that `new` adds.
@@ -190,6 +220,17 @@ impl fmt::Debug for OriginPattern {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_function_decides_on_origins_and_its_name_tells_patterns_apart() {
+        let pattern = OriginPattern::from_fn("apps", |origin| origin == "https://app.example.com");
+
+        assert!(pattern.matches("https://app.example.com"));
+        assert!(!pattern.matches("https://app.example.com.attacker.dev"));
+        assert_eq!(pattern.as_str(), "apps");
+        assert_eq!(pattern, OriginPattern::from_fn("apps", |_| false));
+        assert_ne!(pattern, OriginPattern::new("app"));
+    }
 
     #[test]
     fn patterns_match_whole_origins() {

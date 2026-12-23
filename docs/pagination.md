@@ -27,7 +27,7 @@ Returning an entire database table in a single response quickly becomes impracti
 <a name="paginating-query-results"></a>
 ### Paginating query results
 
-To paginate a query, call `paginate` with the number of items you want per page. Laravel calculates the limit and offset from the request's `page` query parameter. Always include an explicit `order_by` clause so rows stay on consistent pages across requests. For example, this handler returns 15 subscribers per page as JSON:
+To paginate a query, call `paginate` with the number of items you want per page. Laravel calculates the limit and offset from the request's `page` query parameter, or from the `page` in the request's body when your application has already read a body that has one. Always include an explicit `order_by` clause so rows stay on consistent pages across requests. For example, this handler returns 15 subscribers per page as JSON:
 
 ```rust
 use laravel::db;

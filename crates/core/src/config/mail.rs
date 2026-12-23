@@ -467,6 +467,12 @@ pub struct Smtp {
     /// Whether to also trust the certificate authorities that the operating system trusts, as PHP
     /// does. The default is `false`, which trusts only the web's public authorities.
     pub system_roots: bool,
+    /// Whether to switch to TLS with `STARTTLS` when the server offers it. The default is `true`.
+    pub auto_tls: bool,
+    /// Whether to refuse to send over a connection that isn't encrypted. The default is `false`.
+    pub require_tls: bool,
+    /// Whether to check the server's certificate. The default is `true`.
+    pub verify_peer: bool,
 }
 
 impl Smtp {
@@ -482,6 +488,9 @@ impl Smtp {
             timeout: None,
             local_domain: None,
             system_roots: false,
+            auto_tls: true,
+            require_tls: false,
+            verify_peer: true,
         }
     }
 
@@ -508,6 +517,9 @@ impl Smtp {
             timeout: None,
             local_domain: env.get("MAIL_EHLO_DOMAIN").or(app_host),
             system_roots: false,
+            auto_tls: true,
+            require_tls: false,
+            verify_peer: true,
         }
     }
 
@@ -555,9 +567,36 @@ impl Smtp {
         self
     }
 
+    /// Refuses to log in or send unless the connection is encrypted, as the `require_tls` option of
+    /// PHP Laravel's mail configuration does.
+    #[must_use]
+    pub const fn require_tls(mut self) -> Self {
+        self.require_tls = true;
+        self
+    }
+
+    /// Doesn't use the `STARTTLS` that a server offers, as an `auto_tls` of `false` does in PHP
+    /// Laravel's mail configuration. The login and the email then cross the network unencrypted,
+    /// unless the scheme is `smtps`.
+    #[must_use]
+    pub const fn without_auto_tls(mut self) -> Self {
+        self.auto_tls = false;
+        self
+    }
+
+    /// Accepts any certificate, as a `verify_peer` of `false` does in PHP Laravel's mail
+    /// configuration. Anyone between the application and the server can then read the login and the
+    /// email. For a private authority, prefer [`trust_system_roots`](Self::trust_system_roots).
+    #[must_use]
+    pub const fn without_peer_verification(mut self) -> Self {
+        self.verify_peer = false;
+        self
+    }
+
     /// Whether the connection is encrypted from the start, as Symfony's mailer decides it: the
     /// scheme is `smtps`, the port is 465, or the port is unset and the host isn't `localhost`.
-    /// Without a scheme, an `encryption` of `tls` means `smtps` on port 465 alone.
+    /// Without a scheme, an `encryption` of `tls` means `smtps` on port 465 alone. Without
+    /// [`auto_tls`](Self::auto_tls), the scheme `smtp` starts plain on every port.
     #[must_use]
     pub fn uses_implicit_tls(&self) -> bool {
         let scheme = match self.scheme.as_deref().filter(|scheme| !scheme.is_empty()) {
@@ -565,6 +604,10 @@ impl Smtp {
             None if self.encryption.as_deref() == Some("tls") && self.port == 465 => "smtps",
             None => "",
         };
+
+        if !self.auto_tls {
+            return scheme.eq_ignore_ascii_case("smtps") || (scheme.is_empty() && self.port == 465);
+        }
 
         scheme.eq_ignore_ascii_case("smtps") || self.port == 465 || (self.port == 0 && self.host != "localhost")
     }
@@ -848,6 +891,11 @@ mod tests {
         assert!(smtp(465).uses_implicit_tls());
         assert!(smtp(465).encryption("tls").uses_implicit_tls());
         assert!(smtp(2465).scheme("smtps").uses_implicit_tls());
+        // Without automatic TLS, only `smtps` counts, which port 465 stands for without a scheme...
+        assert!(smtp(465).without_auto_tls().uses_implicit_tls());
+        assert!(smtp(2465).scheme("smtps").without_auto_tls().uses_implicit_tls());
+        assert!(!smtp(465).scheme("smtp").without_auto_tls().uses_implicit_tls());
+        assert!(!smtp(0).without_auto_tls().uses_implicit_tls());
 
         assert_eq!(smtp(0).effective_port(), 465);
         assert_eq!(Smtp::new("localhost", 0).effective_port(), 25);

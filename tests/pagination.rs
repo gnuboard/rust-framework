@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col, values};
-use laravel::http::Json;
+use laravel::http::{Json, Request};
 use laravel::inertia::{ProvidesScrollMetadata, ScrollMetadata};
 use laravel::model::{BelongsTo, model};
 use laravel::pagination::{CursorPaginator, Paginator};
@@ -82,6 +82,13 @@ fn app() -> Application {
         })
         .with_routing(|routing, _| {
             routing.web(|route| {
+                route.post("/books/read", async |mut request: Request| {
+                    request.load_input().await?;
+                    Ok::<_, laravel::Error>(Json(json!({
+                        "page": db::table("books").select(["title"]).order_by("id").paginate::<Row>(2).await?,
+                        "manual": laravel::pagination::current_page(),
+                    })))
+                });
                 route.get("/books/manual", async || {
                     let page = laravel::pagination::current_page();
                     Json(Paginator::new(vec![page], 10, 3, page))
@@ -255,6 +262,26 @@ async fn a_query_reads_its_page_from_the_request_and_links_every_page() {
             "total": 7,
         })
     );
+}
+
+#[tokio::test]
+async fn a_page_in_a_body_already_read_wins_over_the_query_parameter() {
+    let app = app();
+    seed(&app).await;
+
+    for (body, expected) in [
+        (json!({ "page": 3 }), 3),
+        (json!({ "page": "3" }), 3),
+        (json!({ "page": 3.0 }), 3),
+        (json!({ "page": 2.5 }), 1),
+        (json!({ "page": null }), 1),
+        (json!({ "page": [3] }), 1),
+        (json!({ "other": 3 }), 2),
+    ] {
+        let read = app.post("/books/read?page=2").json(&body).await.assert_ok().json();
+        assert_eq!(read["page"]["current_page"], expected, "{body}");
+        assert_eq!(read["manual"], expected, "{body}");
+    }
 }
 
 #[tokio::test]

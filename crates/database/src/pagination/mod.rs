@@ -10,6 +10,7 @@ use std::future::IntoFuture;
 use futures_util::future::BoxFuture;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Serialize, Serializer};
+use serde_json::Value;
 
 use crate::context::{Context, Internals};
 
@@ -68,8 +69,9 @@ const MAX_ROWS: u64 = i64::MAX as u64;
 /// [`Paginator`] yourself.
 ///
 /// `current_page` reads the parameter the same way [`paginate`](crate::db::Builder::paginate)
-/// does. If the parameter is missing, or isn't a whole number of at least 1, the page is 1. Pages
-/// stop at `u32::MAX`, so an offset such as `(page - 1) * 15` can't overflow.
+/// does. A `page` in a request body that the application has already read wins over the query
+/// parameter, as in PHP Laravel. If the parameter is missing, or isn't a whole number of at least 1,
+/// the page is 1. Pages stop at `u32::MAX`, so an offset such as `(page - 1) * 15` can't overflow.
 ///
 /// ```
 /// assert_eq!(laravel::pagination::current_page(), 1);
@@ -161,12 +163,29 @@ struct Urls {
     query: Vec<(String, String)>,
     /// The current request's query parameters, for `with_query_string`.
     request_query: Vec<(String, String)>,
+    /// The value of `name` in the request's body, when the application has read a body that has it.
+    /// A value that isn't text, a number, or a boolean is empty, which asks for the first page.
+    body: Option<String>,
 }
 
 impl Urls {
     /// URLs from the current request's URL, or from the application's URL outside a request.
     fn current(name: &str) -> Self {
         let context = Context::current();
+        let body = context
+            .as_ref()
+            .and_then(Context::request)
+            .and_then(|request| request.form_input()?.remove(name))
+            .map(|value| match value {
+                Value::String(text) => text,
+                // PHP reads `2.0` as `2`...
+                Value::Number(number) => match number.as_f64() {
+                    Some(float) if number.is_f64() => float.to_string(),
+                    _ => number.to_string(),
+                },
+                Value::Bool(true) => "1".to_owned(),
+                _ => String::new(),
+            });
         let (path, request_query) = match context.as_ref().and_then(Context::request) {
             Some(request) => (
                 laravel_core::http::url::join(request.origin(), request.path()),
@@ -180,11 +199,16 @@ impl Urls {
             path,
             query: Vec::new(),
             request_query,
+            body,
         }
     }
 
-    /// The current request's value for the query parameter `name`.
+    /// The current request's value for `name`: the body's, as PHP Laravel's `$request->input()`
+    /// prefers it, or else the query parameter's.
     fn requested(&self) -> Option<&str> {
+        if let Some(body) = &self.body {
+            return Some(body);
+        }
         self.request_query
             .iter()
             .find(|(key, _)| *key == self.name)
