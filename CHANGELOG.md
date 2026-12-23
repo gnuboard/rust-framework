@@ -46,6 +46,7 @@ A failover mailer now skips a mailer that failed for 60 seconds and keeps sendin
 * `SERVER_VALIDATE_LISTS_LIKE_PHP_LARAVEL` checks [the items of a list that failed its own rules](docs/validation.md#database-records), and orders their errors, as PHP Laravel does.
 * `mail::manager().configure(..)` [changes mailers and the sender](docs/mail.md#changing-mail-settings-while-running) while the application runs, such as after an administrator saves an SMTP server. Failover mailers use the new settings too.
 * `mail::build` sends one email with [settings that aren't saved yet](docs/mail.md#trying-settings-before-saving-them), and `mail::to(..).from(..)` sets one email's sender.
+* `Smtp::peer_fingerprint_of`, `source_ip`, and `max_per_second` [choose a mail server's certificate, the address to connect from, and how many emails go out each second](docs/mail.md#smtp). `require_tls`, `without_auto_tls`, and `without_peer_verification` choose how the connection is encrypted.
 * `Smtp::trust_system_roots` accepts a mail server's certificate from an authority that the operating system trusts.
 * `REDIS_PREFIX` adds [a prefix to every Redis key and channel](docs/redis.md#key-prefix), so applications can share a server. Laravel puts it where PHP Laravel's `phpredis` client does.
 * `put_with_options` and `write_stream_with_options` store [a `Content-Type`, `Content-Disposition`, and `Cache-Control`](docs/filesystem.md#headers-of-stored-files) with a file on S3 and Laravel Cloud disks.

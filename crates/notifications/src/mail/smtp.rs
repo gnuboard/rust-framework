@@ -1,26 +1,32 @@
 //! The `smtp` transport: an SMTP client for one message at a time.
 
 use std::fmt::Write as _;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, KeyInit, Mac};
-use md5::Md5;
+use md5::{Digest as _, Md5};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use super::{Email, SentMessage, Transport};
-use crate::config::mail::Smtp;
+use crate::config::mail::{PeerFingerprint, Smtp};
 use crate::foundation::telemetry::MAIL_TARGET;
 use crate::queue::delivery::Refused;
 use crate::{Error, Result};
+
+/// The longest wait between two emails that a limit on the emails of each second makes: a day.
+const LONGEST_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How long connecting, and each command's reply, may take unless the mailer sets a timeout.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -38,6 +44,8 @@ pub(super) struct SmtpTransport {
     settings: Smtp,
     /// The certificate authorities that a server's certificate may come from.
     roots: fn() -> RootCertStore,
+    /// When the next email may go, with a limit on the emails of each second.
+    next_send: Mutex<Option<Instant>>,
 }
 
 impl SmtpTransport {
@@ -48,7 +56,11 @@ impl SmtpTransport {
             web_roots
         };
 
-        Self { settings, roots }
+        Self {
+            settings,
+            roots,
+            next_send: Mutex::const_new(None),
+        }
     }
 
     fn timeout(&self) -> Duration {
@@ -58,6 +70,45 @@ impl SmtpTransport {
     /// The authorities to check the server's certificate against, or `None` to accept any.
     fn trust(&self) -> Option<fn() -> RootCertStore> {
         self.settings.verify_peer.then_some(self.roots)
+    }
+
+    /// Waits for this email's turn when the mailer limits how many it sends each second. Emails
+    /// sent at the same time take turns one interval apart.
+    async fn wait_for_turn(&self) {
+        let Some(rate) = self.settings.max_per_second.filter(|rate| *rate > 0.0) else {
+            return;
+        };
+        let interval = Duration::try_from_secs_f64(rate.recip()).unwrap_or(LONGEST_INTERVAL);
+        let turn = {
+            let mut next_send = self.next_send.lock().await;
+            let now = Instant::now();
+            let turn = next_send.map_or(now, |next| next.max(now));
+            *next_send = Some(turn + interval.min(LONGEST_INTERVAL));
+            turn
+        };
+
+        tokio::time::sleep_until(turn).await;
+    }
+
+    /// Encrypts the connection, and checks the server's certificate as the settings ask.
+    async fn encrypt(&self, tcp: TcpStream) -> Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        let host = self.settings.host.as_str();
+        let stream = encrypt(host, tcp, self.timeout(), self.trust()).await?;
+        // Nothing but the handshake has crossed the connection yet...
+        let certificate = stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(<[CertificateDer<'_>]>::first);
+        for expected in &self.settings.peer_fingerprints {
+            if !certificate.is_some_and(|certificate| has_fingerprint(certificate, expected)) {
+                return Err(refused(format!(
+                    "the certificate of the SMTP server `{host}` doesn't have the expected fingerprint"
+                )));
+            }
+        }
+
+        Ok(stream)
     }
 
     async fn deliver(&self, envelope: &Envelope<'_>) -> Result<()> {
@@ -74,12 +125,15 @@ impl SmtpTransport {
         }
         let (host, port) = (settings.host.as_str(), settings.effective_port());
         let timeout = self.timeout();
-        let tcp = within(timeout, TcpStream::connect((host, port)))
+        let source = settings.source_ip.as_deref().filter(|address| !address.is_empty());
+        let source = source.map(source_address).transpose()?;
+        self.wait_for_turn().await;
+        let tcp = within(timeout, connect(host, port, source))
             .await
             .map_err(|error| unreachable_server(host, port, &error))?;
 
         if settings.uses_implicit_tls() {
-            let mut connection = Connection::new(encrypt(host, tcp, timeout, self.trust()).await?, timeout);
+            let mut connection = Connection::new(self.encrypt(tcp).await?, timeout);
             connection.expect(&[220]).await?;
             let capabilities = connection.hello(&settings.ehlo_domain()).await?;
 
@@ -100,7 +154,7 @@ impl SmtpTransport {
         }
 
         connection.command("STARTTLS", &[220]).await?;
-        let mut connection = Connection::new(encrypt(host, connection.stream, timeout, self.trust()).await?, timeout);
+        let mut connection = Connection::new(self.encrypt(connection.stream).await?, timeout);
         let capabilities = connection.hello(&settings.ehlo_domain()).await?;
 
         self.converse(&mut connection, &capabilities, envelope).await
@@ -165,7 +219,7 @@ impl Transport for SmtpTransport {
             message: &message,
         };
         for address in std::iter::once(&envelope.sender).chain(&envelope.recipients) {
-            if address.contains(['\r', '\n', '<', '>', ' ']) {
+            if !fits_in_a_command(address) {
                 return Err(refused(format!("`{address}` isn't an address an SMTP server accepts")));
             }
         }
@@ -439,6 +493,92 @@ async fn within<T>(timeout: Duration, operation: impl Future<Output = std::io::R
             format!("no answer within {} seconds", timeout.as_secs()),
         )),
     }
+}
+
+/// Whether an address can stand between the angle brackets of a command. Only a quoted name before
+/// the `@` may hold spaces, as in `"jane doe"@example.com`.
+fn fits_in_a_command(address: &str) -> bool {
+    let quoted = || {
+        address.rsplit_once('@').is_some_and(|(name, domain)| {
+            name.len() > 2 && name.starts_with('"') && name.ends_with('"') && !domain.contains(' ')
+        })
+    };
+
+    !address.contains(['\r', '\n', '<', '>']) && (!address.contains(' ') || quoted())
+}
+
+/// The address that a mailer's `source_ip` names. An IPv6 address may be in brackets, as PHP wants
+/// it.
+fn source_address(written: &str) -> Result<IpAddr> {
+    let address = written
+        .strip_prefix('[')
+        .and_then(|address| address.strip_suffix(']'))
+        .unwrap_or(written);
+
+    address.parse().map_err(|_| {
+        refused(format!(
+            "the SMTP mailer connects from `{}`, which isn't an IP address",
+            written.escape_debug()
+        ))
+    })
+}
+
+/// Connects to the server, from the `source` address when there's one. The server's addresses of
+/// the other IP version are then passed over.
+async fn connect(host: &str, port: u16, source: Option<IpAddr>) -> std::io::Result<TcpStream> {
+    let Some(source) = source else {
+        return TcpStream::connect((host, port)).await;
+    };
+
+    let mut failure = None;
+    for address in tokio::net::lookup_host((host, port)).await? {
+        if address.is_ipv4() != source.is_ipv4() {
+            continue;
+        }
+        let socket = if source.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        socket.bind(SocketAddr::new(source, 0))?;
+        match socket.connect(address).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => failure = Some(error),
+        }
+    }
+
+    Err(failure.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            format!("the server has no address that `{source}` can connect to"),
+        )
+    }))
+}
+
+/// Whether a certificate has a fingerprint, compared as PHP compares its `peer_fingerprint`: in
+/// either case, and never when the algorithm is unknown.
+fn has_fingerprint(certificate: &[u8], expected: &PeerFingerprint) -> bool {
+    let algorithm = match (expected.algorithm.as_deref(), expected.digest.len()) {
+        (Some(algorithm), _) => algorithm.to_ascii_lowercase(),
+        (None, 32) => "md5".to_owned(),
+        (None, 40) => "sha1".to_owned(),
+        (None, _) => return false,
+    };
+    let digest = match algorithm.as_str() {
+        "md5" => Md5::digest(certificate).to_vec(),
+        "sha1" => sha1::Sha1::digest(certificate).to_vec(),
+        "sha224" => sha2::Sha224::digest(certificate).to_vec(),
+        "sha256" => sha2::Sha256::digest(certificate).to_vec(),
+        "sha384" => sha2::Sha384::digest(certificate).to_vec(),
+        "sha512" => sha2::Sha512::digest(certificate).to_vec(),
+        _ => return false,
+    };
+    let actual = digest.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+
+    actual.eq_ignore_ascii_case(&expected.digest)
 }
 
 /// The web's certificate authorities.
@@ -717,6 +857,7 @@ mod tests {
         SmtpTransport {
             settings: settings.credentials("mailer", "s3cret"),
             roots,
+            next_send: Mutex::const_new(None),
         }
         .deliver(&envelope)
         .await
@@ -1026,6 +1167,7 @@ mod tests {
         let error = SmtpTransport {
             settings: Smtp::new("127.0.0.1", port).credentials("mailer", ""),
             roots: test_roots,
+            next_send: Mutex::const_new(None),
         }
         .deliver(&envelope)
         .await
@@ -1108,6 +1250,128 @@ mod tests {
             deliver(settings, web_roots).await.unwrap();
 
             assert!(received.await.unwrap().contains(&"(TLS)".to_owned()), "{scheme}");
+        }
+    }
+
+    /// The fingerprint of the test server's certificate.
+    fn fingerprint(digest: fn(&[u8]) -> Vec<u8>) -> String {
+        let certificate = include_bytes!("../../../reverb/src/reverb/testdata/localhost.pem");
+        let certificate = CertificateDer::from_pem_slice(certificate).unwrap();
+
+        hex::encode(digest(&certificate))
+    }
+
+    // What PHP 8.3's `peer_fingerprint` stream option accepts and refuses...
+    #[tokio::test]
+    async fn a_certificate_must_have_every_expected_fingerprint() {
+        let md5 = fingerprint(|bytes| Md5::digest(bytes).to_vec());
+        let sha1 = fingerprint(|bytes| sha1::Sha1::digest(bytes).to_vec());
+        let sha256 = fingerprint(|bytes| sha2::Sha256::digest(bytes).to_vec());
+        let with_colons = sha1
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| std::str::from_utf8(pair).unwrap())
+            .collect::<Vec<_>>()
+            .join(":");
+        let zeros = "0".repeat(40);
+        let smtp = || Smtp::new("localhost", 0).without_peer_verification();
+
+        for (settings, accepted) in [
+            (smtp().peer_fingerprint(&md5), true),
+            (smtp().peer_fingerprint(&sha1), true),
+            (smtp().peer_fingerprint(sha1.to_uppercase()), true),
+            (smtp().peer_fingerprint_of("sha256", &sha256), true),
+            (smtp().peer_fingerprint_of("SHA1", &sha1).peer_fingerprint(&md5), true),
+            (smtp().peer_fingerprint(with_colons), false),
+            (smtp().peer_fingerprint(&sha256), false),
+            (smtp().peer_fingerprint(&zeros), false),
+            (smtp().peer_fingerprint(""), false),
+            (smtp().peer_fingerprint_of("nope", &sha256), false),
+            (
+                smtp().peer_fingerprint_of("sha256", &sha256).peer_fingerprint(&zeros),
+                false,
+            ),
+            // A fingerprint doesn't stand in for the authority...
+            (Smtp::new("localhost", 0).peer_fingerprint(&sha1), false),
+        ] {
+            for (tls, scheme) in [
+                (Tls::FromTheStart, "smtps"),
+                (Tls::OnceAsked("220 2.0.0 Ready to start TLS"), "smtp"),
+            ] {
+                let (port, received) = server(tls, LOGGED_IN).await;
+                let expected = format!("{scheme} {:?}", settings.peer_fingerprints);
+                let settings = Smtp {
+                    port,
+                    ..settings.clone().scheme(scheme)
+                };
+
+                assert_eq!(deliver(settings, web_roots).await.is_ok(), accepted, "{expected}");
+                let logged_in = received.await.unwrap().contains(&login());
+                assert_eq!(logged_in, accepted, "{expected}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mailer_connects_from_its_source_address() {
+        for (source, peer) in [("127.0.0.2", "127.0.0.2"), ("", "127.0.0.1")] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let sending = tokio::spawn(deliver(Smtp::new("127.0.0.1", port).source_ip(source), web_roots));
+
+            let (connection, from) = listener.accept().await.unwrap();
+            assert_eq!(from.ip().to_string(), peer, "{source}");
+            drop(connection);
+            assert!(sending.await.unwrap().is_err());
+        }
+
+        let (port, received) = server(Tls::Never, LOGGED_IN).await;
+        for (source, message) in [
+            ("office", "`office`, which isn't an IP address"),
+            ("[::1]", "no address that `::1` can connect to"),
+        ] {
+            let error = deliver(Smtp::new("127.0.0.1", port).source_ip(source), web_roots)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(message), "{error}");
+        }
+        received.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn emails_past_the_limit_of_a_second_wait_for_their_turn() {
+        let waited = async |limit: Option<f64>| {
+            let transport = SmtpTransport::new(Smtp {
+                max_per_second: limit,
+                ..Smtp::new("mail.test", 25)
+            });
+            let start = Instant::now();
+            transport.wait_for_turn().await;
+            tokio::join!(transport.wait_for_turn(), transport.wait_for_turn());
+            start.elapsed().as_millis()
+        };
+
+        // Three emails at two a second leave at 0, 0.5, and 1 seconds. Tokio's timer rounds up...
+        assert!((1000..1010).contains(&waited(Some(2.0)).await));
+        assert!((4000..4010).contains(&waited(Some(0.5)).await));
+        for unlimited in [None, Some(0.0), Some(-1.0), Some(f64::NAN)] {
+            assert_eq!(waited(unlimited).await, 0, "{unlimited:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_quoted_name_may_hold_spaces() {
+        for (address, fits) in [
+            ("taylor@laravel.com", true),
+            ("\"jane doe\"@example.com", true),
+            ("jane doe@example.com", false),
+            ("\"jane doe\"@exam ple.com", false),
+            ("\"jane> doe\"@example.com", false),
+            ("\"jane\r\ndoe\"@example.com", false),
+            ("\" @example.com", false),
+        ] {
+            assert_eq!(fits_in_a_command(address), fits, "{address:?}");
         }
     }
 

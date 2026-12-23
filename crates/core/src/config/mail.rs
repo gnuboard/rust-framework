@@ -473,6 +473,25 @@ pub struct Smtp {
     pub require_tls: bool,
     /// Whether to check the server's certificate. The default is `true`.
     pub verify_peer: bool,
+    /// The fingerprints that the server's certificate must have, all of them. The default is none,
+    /// which leaves the certificate to [`verify_peer`](Self::verify_peer) alone.
+    pub peer_fingerprints: Vec<PeerFingerprint>,
+    /// The IP address of this machine to connect from, or `None` to leave it to the system.
+    pub source_ip: Option<String>,
+    /// How many emails the mailer sends each second at most. `None`, or a number that isn't above
+    /// zero, sets no limit.
+    pub max_per_second: Option<f64>,
+}
+
+/// A fingerprint that an SMTP server's certificate must have: the digest of the certificate, in
+/// hexadecimal without colons.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerFingerprint {
+    /// The digest's algorithm, such as `sha256`. `None` tells it from the digest's length, as PHP
+    /// does: MD5 with 32 digits, or SHA-1 with 40.
+    pub algorithm: Option<String>,
+    /// The digest, in either case.
+    pub digest: String,
 }
 
 impl Smtp {
@@ -491,6 +510,9 @@ impl Smtp {
             auto_tls: true,
             require_tls: false,
             verify_peer: true,
+            peer_fingerprints: Vec::new(),
+            source_ip: None,
+            max_per_second: None,
         }
     }
 
@@ -520,6 +542,9 @@ impl Smtp {
             auto_tls: true,
             require_tls: false,
             verify_peer: true,
+            peer_fingerprints: Vec::new(),
+            source_ip: None,
+            max_per_second: None,
         }
     }
 
@@ -590,6 +615,55 @@ impl Smtp {
     #[must_use]
     pub const fn without_peer_verification(mut self) -> Self {
         self.verify_peer = false;
+        self
+    }
+
+    /// Sends only to a server whose certificate has this MD5 or SHA-1 fingerprint, as the
+    /// `peer_fingerprint` option of PHP Laravel's mail configuration does. The certificate must
+    /// also pass the other checks, so a self-signed one needs
+    /// [`without_peer_verification`](Self::without_peer_verification) too. Prefer SHA-256, with
+    /// [`peer_fingerprint_of`](Self::peer_fingerprint_of).
+    #[must_use]
+    pub fn peer_fingerprint(mut self, digest: impl Into<String>) -> Self {
+        self.peer_fingerprints.push(PeerFingerprint {
+            algorithm: None,
+            digest: digest.into(),
+        });
+        self
+    }
+
+    /// Sends only to a server whose certificate has this fingerprint by `algorithm`: `md5`, `sha1`,
+    /// `sha224`, `sha256`, `sha384`, or `sha512`. With several fingerprints, the certificate must
+    /// have them all.
+    ///
+    /// ```
+    /// use laravel::config::mail::Smtp;
+    ///
+    /// let smtp = Smtp::new("mail.internal", 587)
+    ///     .without_peer_verification()
+    ///     .peer_fingerprint_of("sha256", "7d1a54127b222502f5b79b5fb0803061152a44f92b37e23c6527baf665d4da9a");
+    /// ```
+    #[must_use]
+    pub fn peer_fingerprint_of(mut self, algorithm: impl Into<String>, digest: impl Into<String>) -> Self {
+        self.peer_fingerprints.push(PeerFingerprint {
+            algorithm: Some(algorithm.into()),
+            digest: digest.into(),
+        });
+        self
+    }
+
+    /// Connects from this IP address, on a machine that has several.
+    #[must_use]
+    pub fn source_ip(mut self, address: impl Into<String>) -> Self {
+        self.source_ip = Some(address.into());
+        self
+    }
+
+    /// Sends at most this many emails each second, such as `0.5` for one every two seconds. An
+    /// email past the limit waits for its turn. Each process counts its own emails.
+    #[must_use]
+    pub const fn max_per_second(mut self, emails: f64) -> Self {
+        self.max_per_second = Some(emails);
         self
     }
 
@@ -664,6 +738,12 @@ impl fmt::Debug for Smtp {
             .field("timeout", &self.timeout)
             .field("local_domain", &self.local_domain)
             .field("system_roots", &self.system_roots)
+            .field("auto_tls", &self.auto_tls)
+            .field("require_tls", &self.require_tls)
+            .field("verify_peer", &self.verify_peer)
+            .field("peer_fingerprints", &self.peer_fingerprints)
+            .field("source_ip", &self.source_ip)
+            .field("max_per_second", &self.max_per_second)
             .finish()
     }
 }
