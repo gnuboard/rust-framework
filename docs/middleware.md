@@ -404,7 +404,7 @@ On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anyth
 > [!WARNING]
 > If requests pass through more than one proxy, such as a CDN in front of your load balancer, `"*"` reports the address of the proxy before the last one. List the networks of every proxy instead, so Laravel skips them all and finds the client.
 
-A request's URL takes its scheme from `X-Forwarded-Proto` and its host from `X-Forwarded-Host`. PHP Laravel also takes the port from `X-Forwarded-Port`. To do the same, call `trust_forwarded_port`. Behind a proxy that listens on port 8443, `request.origin()` is then `https://example.com:8443`:
+A request's URL takes its scheme from `X-Forwarded-Proto` and its host from `X-Forwarded-Host`. A scheme of `on`, `ssl`, or `1` means `https`, as in PHP Laravel. PHP Laravel also takes the port from `X-Forwarded-Port`. To do the same, call `trust_forwarded_port`. Behind a proxy that listens on port 8443, `request.origin()` is then `https://example.com:8443`:
 
 ```rust
 middleware.trust_proxies(["10.0.0.0/8"]).trust_forwarded_port();

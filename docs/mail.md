@@ -117,6 +117,8 @@ laravel-rust = { version = "0.1", features = ["ses"] }
 
 The `ses` mailer reads `AWS_DEFAULT_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_SESSION_TOKEN`. Without them, it uses the AWS SDK's defaults, like a server's IAM role. `SES_CONFIGURATION_SET` sends every email with that configuration set:
 
+Behind a firewall, set `HTTPS_PROXY` to the proxy that requests to SES go through. `NO_PROXY` lists the hosts to connect to directly.
+
 ```ini
 MAIL_MAILER=ses
 AWS_DEFAULT_REGION=us-east-1

@@ -1295,8 +1295,13 @@ pub fn lazy_origin(headers: &HeaderMap, uri: &Uri) -> LazyOrigin {
             .filter(|value| !value.is_empty())
     };
 
+    // Some proxies report HTTPS as `on`, `ssl`, or `1`, which PHP Laravel reads as HTTPS too...
     let scheme = first_forwarded(X_FORWARDED_PROTO)
-        .filter(|scheme| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        .and_then(|scheme| match scheme.to_ascii_lowercase().as_str() {
+            "https" | "on" | "ssl" | "1" => Some("https"),
+            "http" => Some("http"),
+            _ => None,
+        })
         .or_else(|| uri.scheme_str())
         .unwrap_or("http");
 
@@ -1400,6 +1405,21 @@ mod tests {
     #[case::bad_ipv6("[evil.com]", false)]
     fn hosts_are_validated(#[case] host: &str, #[case] valid: bool) {
         assert_eq!(is_valid_host(host), valid);
+    }
+
+    #[rstest]
+    #[case::https("HTTPS", "https://example.com")]
+    #[case::on("on", "https://example.com")]
+    #[case::ssl("SSL", "https://example.com")]
+    #[case::one("1", "https://example.com")]
+    #[case::http("http", "http://example.com")]
+    #[case::off("off", "http://example.com")]
+    fn the_root_reads_each_way_a_proxy_reports_https(#[case] scheme: &str, #[case] expected: &str) {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "example.com".parse().unwrap());
+        headers.insert("x-forwarded-proto", scheme.parse().unwrap());
+
+        assert_eq!(origin(&headers, &Uri::from_static("/")), expected);
     }
 
     #[test]

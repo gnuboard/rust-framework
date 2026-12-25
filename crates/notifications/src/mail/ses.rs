@@ -1,8 +1,10 @@
 use aws_sdk_sesv2::Client;
-use aws_sdk_sesv2::config::{BehaviorVersion, Credentials, Region};
+use aws_sdk_sesv2::config::{BehaviorVersion, Credentials, Region, SharedHttpClient};
 use aws_sdk_sesv2::error::DisplayErrorContext;
 use aws_sdk_sesv2::primitives::Blob;
 use aws_sdk_sesv2::types::{Destination, EmailContent, MessageTag, RawMessage};
+use aws_smithy_http_client::Connector;
+use aws_smithy_http_client::proxy::ProxyConfig;
 use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use tokio::sync::OnceCell;
 
@@ -28,11 +30,8 @@ impl SesTransport {
     async fn client(&self) -> &Client {
         self.client
             .get_or_init(|| async {
-                let mut loader = aws_config::defaults(BehaviorVersion::latest()).http_client(
-                    aws_smithy_http_client::Builder::new()
-                        .tls_provider(Provider::Rustls(CryptoMode::AwsLc))
-                        .build_https(),
-                );
+                let mut loader =
+                    aws_config::defaults(BehaviorVersion::latest()).http_client(http_client(ProxyConfig::from_env()));
                 if let Some(region) = &self.settings.region {
                     loader = loader.region(Region::new(region.clone()));
                 }
@@ -53,6 +52,20 @@ impl SesTransport {
             })
             .await
     }
+}
+
+/// An HTTPS client that goes through a proxy when one is set, as the clients of the other mailers
+/// do with `HTTPS_PROXY` and `NO_PROXY`.
+fn http_client(proxy: ProxyConfig) -> SharedHttpClient {
+    aws_smithy_http_client::Builder::new().build_with_connector_fn(move |settings, components| {
+        let mut connector = Connector::builder().proxy_config(proxy.clone());
+        connector.set_connector_settings(settings.cloned());
+        if let Some(components) = components {
+            connector.set_sleep_impl(components.sleep_impl());
+        }
+
+        connector.tls_provider(Provider::Rustls(CryptoMode::AwsLc)).build()
+    })
 }
 
 impl Transport for SesTransport {
@@ -106,5 +119,43 @@ impl Transport for SesTransport {
             })?;
 
         Ok(output.message_id.map_or_else(SentMessage::default, SentMessage::new))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_proxy_carries_the_request_to_ses() {
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = proxy.local_addr().unwrap();
+        let asked = tokio::spawn(async move {
+            let (mut stream, _) = proxy.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await.unwrap();
+
+            String::from_utf8(request).unwrap()
+        });
+        let config = aws_sdk_sesv2::Config::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .region(Region::new("us-east-1"))
+            .credentials_provider(Credentials::new("key", "secret", None, None, "laravel"))
+            .http_client(http_client(ProxyConfig::all(format!("http://{address}")).unwrap()))
+            .retry_config(aws_sdk_sesv2::config::retry::RetryConfig::disabled())
+            .build();
+
+        assert!(Client::from_conf(config).get_account().send().await.is_err());
+        let asked = asked.await.unwrap();
+        assert!(
+            asked.starts_with("CONNECT email.us-east-1.amazonaws.com:443 "),
+            "{asked}"
+        );
     }
 }
